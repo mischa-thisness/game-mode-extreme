@@ -1,0 +1,204 @@
+﻿param([Parameter(ValueFromRemainingArguments = $true)][string[]]$ArgsList)
+
+$ErrorActionPreference = 'Stop'
+
+if (-not $ArgsList -or $ArgsList.Count -eq 0) { $ArgsList = @("status") }
+$first = $ArgsList[0].TrimStart('-').ToLowerInvariant()
+
+if ($first -in @("help", "h")) {
+@"
+Game Mode Extreme v3 CLI (m-legion-win — Game-Only Full Lockdown + OC + AI Telemetry)
+
+Usage:
+  gaming-mode ui | settings    Open the native Windows 11 Game Mode Extreme settings app
+  gaming-mode status           Show live state (OFF / LOCKDOWN), displays, games, Apollo/Audio guards
+  gaming-mode dry-run          Inspect exact apps, displays & services Lockdown will pause (no changes)
+  gaming-mode telemetry        Print live RTX 5090 NVML, Lenovo EC CPU/Fan, RAM & GPU OC telemetry
+  gaming-mode sessions         List recorded game telemetry sessions & bottleneck diagnoses
+  gaming-mode purge-ram        Run one-shot Windows Standby RAM purge right now
+  gaming-mode toggle           Toggle Full Gaming Lockdown ON / Restore Full Desktop OFF
+  gaming-mode on | lockdown    Engage Full Gaming Lockdown immediately (manual)
+  gaming-mode off | restore    Restore Full Desktop immediately (Exit Gaming Mode)
+  gaming-mode reload           Reload C:\Users\Mischa\.config\gaming-mode\config.json
+  gaming-mode log              Tail recent watcher daemon log entries
+  gaming-mode json <cmd>       Print raw JSON response for any command
+"@ | Write-Output
+    exit 0
+}
+
+if ($first -in @("ui", "settings", "app", "open")) {
+    $exe = "C:\Users\Mischa\Projects\GameModeExtremeWin\publish\GameModeExtreme.exe"
+    if (Test-Path $exe) {
+        Start-Process -FilePath $exe
+        Write-Output "Opened Game Mode Extreme"
+        exit 0
+    } else {
+        Write-Error "GameModeExtreme.exe not found at $exe"
+        exit 1
+    }
+}
+
+if ($first -eq "log") {
+    $logPath = Join-Path $env:USERPROFILE ".local\state\gaming-mode\watcher.log"
+    if (Test-Path $logPath) {
+        Get-Content $logPath -Tail 40
+    } else {
+        Write-Output "No watcher log found at $logPath"
+    }
+    exit 0
+}
+
+$rawJson = $false
+if ($first -eq "json") {
+    $rawJson = $true
+    $ArgsList = @($ArgsList | Select-Object -Skip 1)
+    if ($ArgsList.Count -eq 0) { $ArgsList = @("status") }
+}
+
+$cmd = ($ArgsList -join " ").TrimStart('-')
+$pipeName = "LegionGamingMode_v2"
+$utf8 = [System.Text.UTF8Encoding]::new($false)
+
+function Invoke-GamingPipe([string]$command, [int]$timeoutMs = 2500) {
+    $client = [System.IO.Pipes.NamedPipeClientStream]::new(".", $pipeName, [System.IO.Pipes.PipeDirection]::InOut)
+    try {
+        $client.Connect($timeoutMs)
+        $req = $utf8.GetBytes($command + "`n")
+        $client.Write($req, 0, $req.Length)
+        $client.Flush()
+
+        $ms = [System.IO.MemoryStream]::new()
+        $buf = New-Object byte[] 4096
+        while (($n = $client.Read($buf, 0, $buf.Length)) -gt 0) {
+            $ms.Write($buf, 0, $n)
+        }
+        return $utf8.GetString($ms.ToArray()).Trim()
+    } finally {
+        $client.Dispose()
+    }
+}
+
+$respText = $null
+try {
+    $respText = Invoke-GamingPipe -command $cmd -timeoutMs 2000
+} catch {
+    try {
+        schtasks.exe /Run /TN "\LegionGamingModeWatcher" 2>$null | Out-Null
+        Start-Sleep -Milliseconds 1500
+        $respText = Invoke-GamingPipe -command $cmd -timeoutMs 3500
+    } catch {
+        Write-Error "LegionGamingModeWatcher daemon is not reachable ($($_.Exception.Message))."
+        exit 1
+    }
+}
+
+if ($rawJson) {
+    Write-Output $respText
+    exit 0
+}
+
+try {
+    $obj = $respText | ConvertFrom-Json
+} catch {
+    Write-Output $respText
+    exit 0
+}
+
+if (-not $obj.ok) {
+    Write-Error ("Gaming Mode error: " + $obj.error)
+    exit 1
+}
+
+if ($obj.message) {
+    Write-Output $obj.message
+    exit 0
+}
+
+if ($cmd -in @("dry-run", "inspect")) {
+    Write-Output ("Current State: " + $obj.state.ToUpper() + " (Game-Only Lockdown — launchers alone do nothing)")
+    Write-Output ("Active Games : " + ($(if ($obj.active_games.Count) { $obj.active_games -join ", " } else { "none" })))
+    Write-Output ("Apollo Guard : " + ($(if ($obj.apollo_streaming) { "ACTIVE STREAM ($($obj.apollo_reason)) — will preserve Apollo, displays & audio" } else { "idle (safe to stop Apollo, switch display & switch audio)" })))
+    if ($obj.audio_info -and $obj.audio_info.ok) {
+        $curOut = $obj.audio_info.default_render.role0.name
+        $curIn  = $obj.audio_info.default_capture.role0.name
+        $tOut   = if ($obj.audio_info.target_output) { $obj.audio_info.target_output.name } else { "NOT PLUGGED IN" }
+        $tIn    = if ($obj.audio_info.target_input)  { $obj.audio_info.target_input.name }  else { "NOT PLUGGED IN" }
+        Write-Output "Audio Out    : '$curOut' -> '$tOut'"
+        Write-Output "Audio In     : '$curIn' -> '$tIn'"
+    }
+    Write-Output "Displays     :"
+    foreach ($d in $obj.displays) {
+        $tag = if ($d.is_virtual) { "VIRTUAL" } elseif ($d.is_internal) { "INTERNAL" } else { "EXTERNAL" }
+        Write-Output ("  - [$tag] $($d.name) ($($d.gdi), $($d.hz) Hz)")
+    }
+    Write-Output "Will Pause / Apply on Game Launch:"
+    foreach ($item in $obj.would_stop_on_lockdown) {
+        Write-Output ("  * " + $item)
+    }
+    exit 0
+}
+
+if ($cmd -eq "status") {
+    $stateLabel = $obj.state.ToUpper()
+    $src = if ($obj.source) { " ($($obj.source))" } else { "" }
+    $sup = if ($obj.manual_suppressed) { " [manual_suppressed]" } else { "" }
+    Write-Output "Gaming Mode : $stateLabel$src$sup | Uptime: $($obj.uptime_sec)s"
+    Write-Output ("Active Games: " + ($(if ($obj.active_games.Count) { $obj.active_games -join ", " } else { "none (launchers untouched)" })))
+    $dispStr = ($obj.displays | ForEach-Object {
+        $t = if ($_.virtual) { "virt" } elseif ($_.internal) { "int" } else { "ext" }
+        "$($_.name) [$t $($_.hz)Hz]"
+    }) -join " + "
+    Write-Output "Displays    : $dispStr"
+    Write-Output ("Apollo      : " + ($(if ($obj.apollo_streaming) { "STREAMING ($($obj.apollo_status))" } else { $obj.apollo_status })))
+    if ($obj.snapshot -and ($obj.snapshot.PSObject.Properties.Count -gt 0)) {
+        $paused = @()
+        if ($obj.snapshot.display_switched_external) { $paused += "internal-display" }
+        if ($obj.snapshot.audio_switched_headphones) { $paused += "audio->headphones" }
+        if ($obj.snapshot.exit_node) { $paused += "vpn($($obj.snapshot.exit_node))" }
+        foreach ($p in $obj.snapshot.PSObject.Properties) {
+            if ($p.Name.EndsWith("_stopped") -and $p.Value -eq $true) {
+                $paused += $p.Name.Replace("_stopped", "")
+            }
+        }
+        Write-Output ("Paused      : " + ($paused -join ", "))
+    }
+    exit 0
+}
+
+if ($cmd -eq "telemetry") {
+    $nv = $obj.nvml; $w = $obj.wmi; $r = $obj.ram; $oc = $obj.gpu_oc
+    Write-Output "Power Mode : $($obj.power_mode)"
+    if ($nv -and $nv.ok) {
+        Write-Output ("RTX 5090   : $($nv.gpu_temp_c)C | $($nv.gpu_power_w)W / 175W | Core $($nv.gpu_core_mhz) MHz | VRAM $($nv.gpu_mem_mhz) MHz | Util $($nv.gpu_util_pct)% | VRAM $([math]::Round($nv.vram_used_mb/1024,1))/24 GB")
+    }
+    if ($w -and $w.ok) {
+        Write-Output ("CPU / Fans : $($w.cpu_temp)C ($($obj.cpu_util_pct)%) | Fan1 $($w.fan1_rpm) RPM | Fan2 $($w.fan2_rpm) RPM | EC Limits PL2=$($w.cpu_pl2)W PL1=$($w.cpu_pl1)W Cross=$($w.cpu_cross)W")
+    }
+    if ($r) {
+        Write-Output ("System RAM : $([math]::Round($r.used_mb/1024,1)) / $([math]::Round($r.total_mb/1024,0)) GB ($($r.load_pct)% used)")
+    }
+    if ($oc -and $oc.ok) {
+        Write-Output ("GPU OC     : NVAPI P0 $($oc.core_mhz)/$($oc.mem_mhz) MHz | LLT gpu_oc=$($oc.llt_gpu_oc_enabled) (+$($oc.llt_core_mhz)/+$($oc.llt_mem_mhz) @ $($oc.llt_volt_cap_mv)mV)")
+    }
+    exit 0
+}
+
+if ($cmd -eq "sessions") {
+    if (-not $obj.sessions -or $obj.sessions.Count -eq 0) {
+        Write-Output "No recorded game sessions yet. Launch a game (or 3DMark Demo) to record your first session."
+        exit 0
+    }
+    foreach ($s in $obj.sessions) {
+        $sm = $s.summary
+        $bot = if ($s.diagnosis) { $s.diagnosis.primary_bottleneck } else { "-" }
+        Write-Output ("{0,-28} | {1,5:F1}m | GPU {2,2:F0}C/{3,3:F0}W | CPU {4,2:F0}C | {5}" -f $s.game_name, ($sm.duration_sec/60.0), $sm.max_gpu_temp_c, $sm.avg_gpu_power_w, $sm.max_cpu_temp_c, $bot)
+    }
+    exit 0
+}
+
+if ($cmd -eq "purge-ram") {
+    Write-Output "Standby RAM Purged: +$($obj.freed_mb) MB reclaimed (NTSTATUS=$($obj.ntstatus))"
+    exit 0
+}
+
+Write-Output ($obj | ConvertTo-Json -Depth 6)

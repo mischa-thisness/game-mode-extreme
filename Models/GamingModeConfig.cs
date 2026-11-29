@@ -1,0 +1,178 @@
+using System.IO;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Microsoft.Win32;
+
+namespace GameModeExtremeWin.Models;
+
+public sealed class GamingActionsConfig
+{
+    [JsonPropertyName("power_mode")] public string PowerMode { get; set; } = "extreme";
+    [JsonPropertyName("restore_power_mode")] public bool RestorePowerMode { get; set; } = true;
+    [JsonPropertyName("pause_tailscale_exit_node")] public bool PauseTailscaleExitNode { get; set; } = true;
+    [JsonPropertyName("pause_hex")] public bool PauseHex { get; set; } = true;
+    [JsonPropertyName("disable_internal_display")] public bool DisableInternalDisplay { get; set; } = true;
+    [JsonPropertyName("stop_apollo")] public bool StopApollo { get; set; } = true;
+    [JsonPropertyName("stop_warpkm")] public bool StopWarpKm { get; set; } = true;
+    [JsonPropertyName("stop_keysight")] public bool StopKeySight { get; set; } = true;
+    [JsonPropertyName("stop_desklux")] public bool StopDeskLux { get; set; } = true;
+    [JsonPropertyName("stop_pixelwin")] public bool StopPixelWin { get; set; } = true;
+    [JsonPropertyName("stop_beam")] public bool StopBeam { get; set; } = true;
+    [JsonPropertyName("switch_audio_to_headphones")] public bool SwitchAudioToHeadphones { get; set; } = true;
+    [JsonPropertyName("gaming_audio_output_match")] public string GamingAudioOutputMatch { get; set; } = "Headphones (Realtek(R) Audio)";
+    [JsonPropertyName("gaming_audio_input_match")] public string GamingAudioInputMatch { get; set; } = "Microphone (Realtek(R) Audio)";
+    [JsonPropertyName("stop_antigravity")] public bool StopAntigravity { get; set; } = true;
+    [JsonPropertyName("stop_powertoys")] public bool StopPowerToys { get; set; } = true;
+    [JsonPropertyName("stop_spacewin")] public bool StopSpaceWin { get; set; } = true;
+    [JsonPropertyName("stop_raycast")] public bool StopRaycast { get; set; } = true;
+    [JsonPropertyName("stop_1password")] public bool Stop1Password { get; set; } = true;
+    [JsonPropertyName("stop_beeper")] public bool StopBeeper { get; set; } = true;
+    [JsonPropertyName("stop_chrome")] public bool StopChrome { get; set; } = true;
+    [JsonPropertyName("stop_wsearch")] public bool StopWSearch { get; set; } = true;
+    [JsonPropertyName("stop_adb")] public bool StopAdb { get; set; } = true;
+    [JsonPropertyName("stop_cross_device")] public bool StopCrossDevice { get; set; } = true;
+    [JsonPropertyName("restore_all_on_exit")] public bool RestoreAllOnExit { get; set; } = true;
+}
+
+public sealed class HardwareTuningConfig
+{
+    [JsonPropertyName("gpu_oc_enabled")] public bool GpuOcEnabled { get; set; } = false;
+    [JsonPropertyName("gpu_core_offset_mhz")] public int GpuCoreOffsetMhz { get; set; } = 0;
+    [JsonPropertyName("gpu_mem_offset_mhz")] public int GpuMemOffsetMhz { get; set; } = 0;
+    [JsonPropertyName("gpu_volt_cap_mv")] public int GpuVoltCapMv { get; set; } = 950;
+    [JsonPropertyName("lock_vram_p0")] public bool LockVramP0 { get; set; } = false;
+    [JsonPropertyName("custom_power_limits_enabled")] public bool CustomPowerLimitsEnabled { get; set; } = false;
+    [JsonPropertyName("cpu_pl2_watts")] public int CpuPl2Watts { get; set; } = 195;
+    [JsonPropertyName("cpu_pl1_watts")] public int CpuPl1Watts { get; set; } = 150;
+    [JsonPropertyName("cpu_cross_load_watts")] public int CpuCrossLoadWatts { get; set; } = 90;
+    [JsonPropertyName("cpu_temp_limit_c")] public int CpuTempLimitC { get; set; } = 100;
+    [JsonPropertyName("gpu_temp_limit_c")] public int GpuTempLimitC { get; set; } = 87;
+    [JsonPropertyName("fan_full_speed")] public bool FanFullSpeed { get; set; } = false;
+    [JsonPropertyName("lock_win_key")] public bool LockWinKey { get; set; } = false;
+    [JsonPropertyName("lock_touchpad")] public bool LockTouchpad { get; set; } = false;
+    [JsonPropertyName("purge_standby_ram")] public bool PurgeStandbyRam { get; set; } = true;
+    [JsonPropertyName("boost_game_priority")] public bool BoostGamePriority { get; set; } = true;
+    [JsonPropertyName("pin_launchers_to_ecores")] public bool PinLaunchersToECores { get; set; } = true;
+}
+
+public sealed class TelemetryConfig
+{
+    [JsonPropertyName("record_sessions")] public bool RecordSessions { get; set; } = true;
+    [JsonPropertyName("record_fps_etw")] public bool RecordFpsEtw { get; set; } = true;
+    [JsonPropertyName("sample_interval_sec")] public double SampleIntervalSec { get; set; } = 1.0;
+    [JsonPropertyName("max_saved_sessions")] public int MaxSavedSessions { get; set; } = 40;
+}
+
+public sealed class PerGameProfile
+{
+    [JsonPropertyName("enabled")] public bool Enabled { get; set; } = true;
+    [JsonPropertyName("name")] public string Name { get; set; } = "";
+    [JsonPropertyName("label")] public string Label { get; set; } = "Custom";
+    [JsonPropertyName("actions")] public Dictionary<string, object?> Actions { get; set; } = new();
+    [JsonPropertyName("tuning")] public Dictionary<string, object?> Tuning { get; set; } = new();
+}
+
+public sealed class GamingModeConfig
+{
+    [JsonPropertyName("version")] public int Version { get; set; } = 3;
+    [JsonPropertyName("mode")] public string Mode { get; set; } = "game_only_lockdown";
+    [JsonPropertyName("enabled")] public bool Enabled { get; set; } = true;
+    [JsonPropertyName("poll_interval_sec")] public double PollIntervalSec { get; set; } = 2.0;
+    [JsonPropertyName("game_start_confirm_sec")] public double GameStartConfirmSec { get; set; } = 2.0;
+    [JsonPropertyName("game_exit_debounce_sec")] public double GameExitDebounceSec { get; set; } = 15.0;
+    [JsonPropertyName("game_path_roots")] public List<string> GamePathRoots { get; set; } = new()
+    {
+        @"d:\games\", @"\steamapps\common\", @"\epic games\", @"\xboxgames\",
+        @"\gog galaxy\games\", @"\ubisoft game launcher\games\", @"\ea games\",
+    };
+    [JsonPropertyName("ignore_game_path_substrings")] public List<string> IgnoreGamePathSubstrings { get; set; } = new()
+    {
+        @"\steamworks shared\", @"\steam controller configs\", @"\_commonredist\",
+        @"\directx\", @"\vcredist\", @"\epic games\launcher\", @"\ubisoft game launcher\cache\",
+    };
+    [JsonPropertyName("ignore_game_exes")] public List<string> IgnoreGameExes { get; set; } = new()
+    {
+        "steam.exe", "steamwebhelper.exe", "steamservice.exe", "steamerrorreporter.exe",
+        "steamerrorreporter64.exe", "gameoverlayui.exe", "gameoverlayui64.exe", "streaming_client.exe",
+        "write_minidump.exe", "epicgameslauncher.exe", "epicwebhelper.exe", "crashreportclient.exe",
+        "crashpad_handler.exe", "unitycrashhandler64.exe", "unitycrashhandler32.exe", "unrealcefsubprocess.exe",
+        "easyanticheat_eos_setup.exe", "easyanticheat_setup.exe", "vcredist_x64.exe", "vcredist_x86.exe",
+        "vc_redist.x64.exe", "vc_redist.x86.exe", "dxsetup.exe", "ueprereqsetup_x64.exe",
+        "setup.exe", "unins000.exe", "installscript.exe", "systeminfosetupassistant.exe"
+    };
+    [JsonPropertyName("ignore_steam_appids")] public List<int> IgnoreSteamAppIds { get; set; } = new()
+    {
+        228980, 431960, 1070560, 1391110, 1493710, 1628350
+    };
+    [JsonPropertyName("extra_game_exes")] public List<string> ExtraGameExes { get; set; } = new();
+    [JsonPropertyName("actions")] public GamingActionsConfig Actions { get; set; } = new();
+    [JsonPropertyName("tuning")] public HardwareTuningConfig Tuning { get; set; } = new();
+    [JsonPropertyName("telemetry")] public TelemetryConfig Telemetry { get; set; } = new();
+    [JsonPropertyName("profiles")] public Dictionary<string, PerGameProfile> Profiles { get; set; } = new();
+
+    public static string ConfigDir => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "gaming-mode");
+    public static string ConfigPath => Path.Combine(ConfigDir, "config.json");
+    public static string StateDir => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "state", "gaming-mode");
+    public static string LogPath => Path.Combine(StateDir, "watcher.log");
+    public static string SessionsDir => Path.Combine(StateDir, "sessions");
+    public static string BriefPath => Path.Combine(StateDir, "latest_ai_brief.md");
+
+    private static readonly JsonSerializerOptions JsonOpts = new()
+    {
+        WriteIndented = true,
+        PropertyNameCaseInsensitive = true,
+    };
+
+    public static GamingModeConfig Load()
+    {
+        try
+        {
+            if (File.Exists(ConfigPath))
+            {
+                var raw = File.ReadAllText(ConfigPath);
+                var cfg = JsonSerializer.Deserialize<GamingModeConfig>(raw, JsonOpts);
+                if (cfg != null)
+                {
+                    cfg.Version = 3;
+                    cfg.Actions ??= new GamingActionsConfig();
+                    cfg.Tuning ??= new HardwareTuningConfig();
+                    cfg.Telemetry ??= new TelemetryConfig();
+                    cfg.Profiles ??= new Dictionary<string, PerGameProfile>();
+                    cfg.GamePathRoots ??= new List<string>();
+                    cfg.IgnoreGamePathSubstrings ??= new List<string>();
+                    cfg.IgnoreGameExes ??= new List<string>();
+                    cfg.IgnoreSteamAppIds ??= new List<int>();
+                    cfg.ExtraGameExes ??= new List<string>();
+                    return cfg;
+                }
+            }
+        }
+        catch { }
+        return new GamingModeConfig();
+    }
+
+    public void Save()
+    {
+        Directory.CreateDirectory(ConfigDir);
+        Version = 3;
+        var json = JsonSerializer.Serialize(this, JsonOpts);
+        var tmp = ConfigPath + ".tmp";
+        File.WriteAllText(tmp, json);
+        File.Move(tmp, ConfigPath, overwrite: true);
+    }
+
+    public static bool IsWindowsBuiltInGameModeOn()
+    {
+        try
+        {
+            using var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\GameBar");
+            if (k == null) return true;
+            var val = k.GetValue("AutoGameModeEnabled");
+            if (val == null) return true;
+            return Convert.ToInt32(val) != 0;
+        }
+        catch { return true; }
+    }
+}

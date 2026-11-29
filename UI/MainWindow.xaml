@@ -1,0 +1,1242 @@
+<Window x:Class="GameModeExtremeWin.UI.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Game Mode Extreme"
+        Width="1080"
+        Height="760"
+        MinWidth="900"
+        MinHeight="640"
+        WindowStartupLocation="CenterScreen"
+        Background="#FF1C1F26"
+        Foreground="#F5F7FA"
+        FontFamily="Segoe UI Variable Text, Segoe UI"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
+        Loaded="Window_Loaded">
+
+    <Window.Resources>
+        <SolidColorBrush x:Key="AccentBrush" Color="#60CDFF"/>
+        <SolidColorBrush x:Key="AccentHoverBrush" Color="#7DD7FF"/>
+        <SolidColorBrush x:Key="AccentSoftBrush" Color="#2460CDFF"/>
+        <SolidColorBrush x:Key="PurpleBrush" Color="#B692FF"/>
+        <SolidColorBrush x:Key="PurpleSoftBrush" Color="#24B692FF"/>
+        <SolidColorBrush x:Key="GreenBrush" Color="#6CCB5F"/>
+        <SolidColorBrush x:Key="GreenSoftBrush" Color="#246CCB5F"/>
+        <SolidColorBrush x:Key="AmberBrush" Color="#FFB900"/>
+        <SolidColorBrush x:Key="AmberSoftBrush" Color="#26FFB900"/>
+        <SolidColorBrush x:Key="DangerBrush" Color="#FF99A4"/>
+        <SolidColorBrush x:Key="DangerSoftBrush" Color="#26FF6B6B"/>
+
+        <SolidColorBrush x:Key="CardBg" Color="#0FFFFFFF"/>
+        <SolidColorBrush x:Key="CardBorder" Color="#18FFFFFF"/>
+        <SolidColorBrush x:Key="TextPrimary" Color="#F5F7FA"/>
+        <SolidColorBrush x:Key="TextSecondary" Color="#B0B7C3"/>
+        <SolidColorBrush x:Key="TextMuted" Color="#808896"/>
+
+        <!-- Native Windows 11 Pill ToggleSwitch -->
+        <Style x:Key="Win11Toggle" TargetType="CheckBox">
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CheckBox">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock x:Name="StateLabel" Text="Off" FontSize="13" Foreground="{StaticResource TextSecondary}"
+                                       VerticalAlignment="Center" Margin="0,0,10,0" Width="24" TextAlignment="Right"/>
+                            <Border x:Name="Track" Width="40" Height="20" CornerRadius="10" Background="Transparent" BorderBrush="#9EFFFFFF" BorderThickness="1">
+                                <Ellipse x:Name="Thumb" Width="12" Height="12" Fill="#D8FFFFFF" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="3,0,0,0"/>
+                            </Border>
+                        </StackPanel>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="StateLabel" Property="Text" Value="On"/>
+                                <Setter TargetName="StateLabel" Property="Foreground" Value="{StaticResource TextPrimary}"/>
+                                <Setter TargetName="Track" Property="Background" Value="{StaticResource AccentBrush}"/>
+                                <Setter TargetName="Track" Property="BorderBrush" Value="{StaticResource AccentBrush}"/>
+                                <Setter TargetName="Thumb" Property="Fill" Value="#0A121C"/>
+                                <Setter TargetName="Thumb" Property="HorizontalAlignment" Value="Right"/>
+                                <Setter TargetName="Thumb" Property="Margin" Value="0,0,3,0"/>
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Track" Property="Opacity" Value="0.88"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.4"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="Win11Button" TargetType="Button">
+            <Setter Property="Background" Value="#14FFFFFF"/>
+            <Setter Property="Foreground" Value="{StaticResource TextPrimary}"/>
+            <Setter Property="BorderBrush" Value="#20FFFFFF"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="13,6"/>
+            <Setter Property="FontSize" Value="12.8"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#1FFFFFFF"/></Trigger>
+                            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Bd" Property="Background" Value="#0EFFFFFF"/></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.45"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="Win11AccentButton" TargetType="Button" BasedOn="{StaticResource Win11Button}">
+            <Setter Property="Background" Value="{StaticResource AccentBrush}"/>
+            <Setter Property="Foreground" Value="#08131E"/>
+            <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="1" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="{StaticResource AccentHoverBrush}"/></Trigger>
+                            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Bd" Property="Opacity" Value="0.82"/></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.45"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="NavItemButton" TargetType="Button">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{StaticResource TextSecondary}"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="HorizontalContentAlignment" Value="Left"/>
+            <Setter Property="Padding" Value="12,8.5"/>
+            <Setter Property="Margin" Value="0,1.5"/>
+            <Setter Property="FontSize" Value="13.2"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#14FFFFFF"/>
+                                <Setter Property="Foreground" Value="{StaticResource TextPrimary}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="Win11TextBox" TargetType="TextBox">
+            <Setter Property="Background" Value="#10FFFFFF"/>
+            <Setter Property="Foreground" Value="{StaticResource TextPrimary}"/>
+            <Setter Property="CaretBrush" Value="{StaticResource AccentBrush}"/>
+            <Setter Property="BorderBrush" Value="#26FFFFFF"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="10,6"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="6">
+                            <ScrollViewer x:Name="PART_ContentHost" Margin="2,0"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource AccentBrush}"/>
+                                <Setter TargetName="Bd" Property="Background" Value="#16FFFFFF"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="Win11ComboBox" TargetType="ComboBox">
+            <Setter Property="Foreground" Value="{StaticResource TextPrimary}"/>
+            <Setter Property="Background" Value="#14FFFFFF"/>
+            <Setter Property="BorderBrush" Value="#24FFFFFF"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="10,6,28,6"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="SnapsToDevicePixels" Value="True"/>
+            <Setter Property="ItemContainerStyle">
+                <Setter.Value>
+                    <Style TargetType="ComboBoxItem">
+                        <Setter Property="Foreground" Value="#F5F7FA"/>
+                        <Setter Property="Background" Value="Transparent"/>
+                        <Setter Property="Padding" Value="10,7"/>
+                        <Setter Property="FontSize" Value="13"/>
+                        <Setter Property="Template">
+                            <Setter.Value>
+                                <ControlTemplate TargetType="ComboBoxItem">
+                                    <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="5" Margin="4,1" Padding="{TemplateBinding Padding}">
+                                        <ContentPresenter/>
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Bd" Property="Background" Value="#22FFFFFF"/></Trigger>
+                                        <Trigger Property="IsSelected" Value="True"><Setter TargetName="Bd" Property="Background" Value="#2C60CDFF"/></Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
+                    </Style>
+                </Setter.Value>
+            </Setter>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBox">
+                        <Grid>
+                            <ToggleButton x:Name="ToggleButton" IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"
+                                          Focusable="False" ClickMode="Press" Cursor="Hand">
+                                <ToggleButton.Template>
+                                    <ControlTemplate TargetType="ToggleButton">
+                                        <Border x:Name="Bd" Background="#14FFFFFF" BorderBrush="#24FFFFFF" BorderThickness="1" CornerRadius="6">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="28"/></Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="1" FontFamily="Segoe Fluent Icons" Text="&#xE70D;" FontSize="10" Foreground="#B0B7C3" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                            </Grid>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#1EFFFFFF"/></Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </ToggleButton.Template>
+                            </ToggleButton>
+                            <ContentPresenter x:Name="ContentSite" IsHitTestVisible="False" Content="{TemplateBinding SelectionBoxItem}"
+                                              ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}" Margin="10,6,28,6" VerticalAlignment="Center" HorizontalAlignment="Left"/>
+                            <Popup x:Name="Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}" AllowsTransparency="True" Focusable="False" PopupAnimation="Slide">
+                                <Border MinWidth="{TemplateBinding ActualWidth}" MaxHeight="260" Background="#F6252932" BorderBrush="#2EFFFFFF" BorderThickness="1" CornerRadius="8" Margin="0,4,0,0" Padding="0,4">
+                                    <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel IsItemsHost="True"/></ScrollViewer>
+                                </Border>
+                            </Popup>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="Win11Slider" TargetType="Slider">
+            <Setter Property="IsMoveToPointEnabled" Value="True"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Slider">
+                        <Grid Height="24" VerticalAlignment="Center">
+                            <Border Height="4" CornerRadius="2" Background="#2BFFFFFF" VerticalAlignment="Center"/>
+                            <Track x:Name="PART_Track" VerticalAlignment="Center">
+                                <Track.DecreaseRepeatButton>
+                                    <RepeatButton Command="Slider.DecreaseLarge" Focusable="False">
+                                        <RepeatButton.Template>
+                                            <ControlTemplate TargetType="RepeatButton">
+                                                <Border Height="4" CornerRadius="2,0,0,2" Background="{StaticResource AccentBrush}" VerticalAlignment="Center"/>
+                                            </ControlTemplate>
+                                        </RepeatButton.Template>
+                                    </RepeatButton>
+                                </Track.DecreaseRepeatButton>
+                                <Track.IncreaseRepeatButton>
+                                    <RepeatButton Command="Slider.IncreaseLarge" Focusable="False">
+                                        <RepeatButton.Template><ControlTemplate TargetType="RepeatButton"><Border Height="4" Background="Transparent"/></ControlTemplate></RepeatButton.Template>
+                                    </RepeatButton>
+                                </Track.IncreaseRepeatButton>
+                                <Track.Thumb>
+                                    <Thumb Width="18" Height="18" Cursor="Hand">
+                                        <Thumb.Template>
+                                            <ControlTemplate TargetType="Thumb">
+                                                <Grid>
+                                                    <Ellipse Fill="#363B46" Stroke="#44FFFFFF" StrokeThickness="1"/>
+                                                    <Ellipse Width="10" Height="10" Fill="{StaticResource AccentBrush}"/>
+                                                </Grid>
+                                            </ControlTemplate>
+                                        </Thumb.Template>
+                                    </Thumb>
+                                </Track.Thumb>
+                            </Track>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style TargetType="ScrollBar">
+            <Setter Property="Width" Value="8"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ScrollBar">
+                        <Grid Background="Transparent">
+                            <Track x:Name="PART_Track" IsDirectionReversed="True">
+                                <Track.Thumb>
+                                    <Thumb>
+                                        <Thumb.Template><ControlTemplate TargetType="Thumb"><Border CornerRadius="4" Background="#2EFFFFFF" Margin="1,2"/></ControlTemplate></Thumb.Template>
+                                    </Thumb>
+                                </Track.Thumb>
+                            </Track>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="248"/>
+            <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+
+        <!-- Left Windows 11 Settings NavigationView Rail -->
+        <Border Grid.Column="0" Background="#08FFFFFF" BorderBrush="#12FFFFFF" BorderThickness="0,0,1,0" Padding="14,16,14,14">
+            <DockPanel LastChildFill="True">
+                <StackPanel DockPanel.Dock="Top" Margin="6,2,6,16">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Border Width="34" Height="34" CornerRadius="8" Background="{StaticResource AccentSoftBrush}" BorderBrush="#3360CDFF" BorderThickness="1" Margin="0,0,10,0">
+                            <TextBlock FontFamily="Segoe Fluent Icons" Text="&#xE945;" FontSize="17" Foreground="{StaticResource AccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="Game Mode Extreme" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
+                            <TextBlock Text="v3.0 · RTX 5090 · 275HX" FontSize="11.5" Foreground="{StaticResource TextMuted}"/>
+                        </StackPanel>
+                    </StackPanel>
+                </StackPanel>
+
+                <!-- Bottom Daemon Live Pill -->
+                <Border DockPanel.Dock="Bottom" CornerRadius="8" Background="#0EFFFFFF" BorderBrush="#16FFFFFF" BorderThickness="1" Padding="10,9" Margin="2,10,2,0">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <Ellipse x:Name="NavDaemonDot" Width="8" Height="8" Fill="{StaticResource GreenBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock x:Name="NavDaemonTitle" Text="Daemon Connected" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
+                            <TextBlock x:Name="NavDaemonSub" Text="Idle · Watching games" FontSize="11" Foreground="{StaticResource TextSecondary}"/>
+                        </StackPanel>
+                        <Button Grid.Column="2" Style="{StaticResource Win11Button}" Padding="6,4" ToolTip="Refresh live status" Click="RefreshAll_Click">
+                            <TextBlock FontFamily="Segoe Fluent Icons" Text="&#xE72C;" FontSize="12"/>
+                        </Button>
+                    </Grid>
+                </Border>
+
+                <!-- 7 Navigation Buttons -->
+                <StackPanel VerticalAlignment="Top">
+                    <Button x:Name="NavBtn0" Style="{StaticResource NavItemButton}" Tag="0" Click="NavBtn_Click">
+                        <Grid>
+                            <Border x:Name="NavInd0" Width="3" Height="16" CornerRadius="1.5" Background="{StaticResource AccentBrush}" HorizontalAlignment="Left" Margin="-8,0,0,0"/>
+                            <StackPanel Orientation="Horizontal" Margin="4,0,0,0">
+                                <TextBlock FontFamily="Segoe Fluent Icons" Text="&#xE80F;" FontSize="15" Width="22" VerticalAlignment="Center"/>
+                                <TextBlock Text="Overview" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Grid>
+                    </Button>
+                    <Button x:Name="NavBtn1" Style="{StaticResource NavItemButton}" Tag="1" Click="NavBtn_Click">
+                        <Grid>
+                            <Border x:Name="NavInd1" Width="3" Height="16" CornerRadius="1.5" Background="{StaticResource AccentBrush}" HorizontalAlignment="Left" Margin="-8,0,0,0" Visibility="Collapsed"/>
+                            <StackPanel Orientation="Horizontal" Margin="4,0,0,0">
+                                <TextBlock FontFamily="Segoe Fluent Icons" Text="&#xE945;" FontSize="15" Width="22" VerticalAlignment="Center"/>
+                                <TextBlock Text="Overclocking &amp; Tuning" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Grid>
+                    </Button>
+                    <Button x:Name="NavBtn2" Style="{StaticResource NavItemButton}" Tag="2" Click="NavBtn_Click">
+                        <Grid>
+                            <Border x:Name="NavInd2" Width="3" Height="16" CornerRadius="1.5" Background="{StaticResource AccentBrush}" HorizontalAlignment="Left" Margin="-8,0,0,0" Visibility="Collapsed"/>
+                            <StackPanel Orientation="Horizontal" Margin="4,0,0,0">
+                                <TextBlock FontFamily="Segoe Fluent Icons" Text="&#xE7F4;" FontSize="15" Width="22" VerticalAlignment="Center"/>
+                                <TextBlock Text="Display, Audio &amp; Power" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Grid>
+                    </Button>
+                    <Button x:Name="NavBtn3" Style="{StaticResource NavItemButton}" Tag="3" Click="NavBtn_Click">
+                        <Grid>
+                            <Border x:Name="NavInd3" Width="3" Height="16" CornerRadius="1.5" Background="{StaticResource AccentBrush}" HorizontalAlignment="Left" Margin="-8,0,0,0" Visibility="Collapsed"/>
+                            <StackPanel Orientation="Horizontal" Margin="4,0,0,0">
+                                <TextBlock FontFamily="Segoe Fluent Icons" Text="&#xE7FC;" FontSize="15" Width="22" VerticalAlignment="Center"/>
+                                <TextBlock Text="Per-Game Profiles" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Grid>
+                    </Button>
+                    <Button x:Name="NavBtn4" Style="{StaticResource NavItemButton}" Tag="4" Click="NavBtn_Click">
+                        <Grid>
+                            <Border x:Name="NavInd4" Width="3" Height="16" CornerRadius="1.5" Background="{StaticResource AccentBrush}" HorizontalAlignment="Left" Margin="-8,0,0,0" Visibility="Collapsed"/>
+                            <StackPanel Orientation="Horizontal" Margin="4,0,0,0">
+                                <TextBlock FontFamily="Segoe Fluent Icons" Text="&#xE71D;" FontSize="15" Width="22" VerticalAlignment="Center"/>
+                                <TextBlock Text="Apps &amp; Services" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Grid>
+                    </Button>
+                    <Button x:Name="NavBtn5" Style="{StaticResource NavItemButton}" Tag="5" Click="NavBtn_Click">
+                        <Grid>
+                            <Border x:Name="NavInd5" Width="3" Height="16" CornerRadius="1.5" Background="{StaticResource AccentBrush}" HorizontalAlignment="Left" Margin="-8,0,0,0" Visibility="Collapsed"/>
+                            <StackPanel Orientation="Horizontal" Margin="4,0,0,0">
+                                <TextBlock FontFamily="Segoe Fluent Icons" Text="&#xE9D2;" FontSize="15" Width="22" VerticalAlignment="Center"/>
+                                <TextBlock Text="Telemetry &amp; AI Coach" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Grid>
+                    </Button>
+                    <Button x:Name="NavBtn6" Style="{StaticResource NavItemButton}" Tag="6" Click="NavBtn_Click">
+                        <Grid>
+                            <Border x:Name="NavInd6" Width="3" Height="16" CornerRadius="1.5" Background="{StaticResource AccentBrush}" HorizontalAlignment="Left" Margin="-8,0,0,0" Visibility="Collapsed"/>
+                            <StackPanel Orientation="Horizontal" Margin="4,0,0,0">
+                                <TextBlock FontFamily="Segoe Fluent Icons" Text="&#xE9D9;" FontSize="15" Width="22" VerticalAlignment="Center"/>
+                                <TextBlock Text="Detection &amp; Logs" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Grid>
+                    </Button>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
+        <!-- Right Content Workspace -->
+        <DockPanel Grid.Column="1" Background="#CC1B1E25">
+            <Border DockPanel.Dock="Bottom" Background="#08FFFFFF" BorderBrush="#12FFFFFF" BorderThickness="0,1,0,0" Padding="24,9">
+                <Grid>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Ellipse x:Name="FooterSyncDot" Width="6" Height="6" Fill="{StaticResource GreenBrush}" Margin="0,0,8,0"/>
+                        <TextBlock x:Name="FooterSyncText" Text="Ready · All settings auto-save to daemon" FontSize="12" Foreground="{StaticResource TextSecondary}"/>
+                    </StackPanel>
+                    <TextBlock Grid.Column="1" Text="Game Mode Extreme v3 · Zero idle UI footprint" FontSize="11.5" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center"/>
+                </Grid>
+            </Border>
+
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="28,22,22,26">
+                <Grid MaxWidth="880" HorizontalAlignment="Stretch">
+
+                    <!-- ==================== PAGE 0: OVERVIEW ==================== -->
+                    <StackPanel x:Name="Page0" Visibility="Visible">
+                        <TextBlock Text="Game Mode Extreme" FontSize="26" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                        <TextBlock Text="Full-system gaming lockdown, hardware OC/power tuning, per-game profiles &amp; zero-cost AI telemetry — distinct from Windows Game Mode."
+                                   FontSize="13" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,0,0,16"/>
+
+                        <!-- Hero Action Card -->
+                        <Border CornerRadius="10" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="20,16" Margin="0,0,0,12">
+                            <Grid>
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                                        <Border x:Name="HeroBadgeBg" CornerRadius="10" Padding="10,3" Background="{StaticResource GreenSoftBrush}" Margin="0,0,10,0">
+                                            <TextBlock x:Name="HeroBadgeText" Text="STANDBY — LAUNCHERS UNTOUCHED" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource GreenBrush}"/>
+                                        </Border>
+                                        <TextBlock x:Name="HeroUptimeText" Text="Daemon PID —" FontSize="12" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                    <TextBlock x:Name="HeroHeadline" Text="Desktop Normal · Armed for Next Game" FontSize="17" FontWeight="SemiBold"/>
+                                    <TextBlock x:Name="HeroSubtext" Text="Steam &amp; other launchers stay untouched. Launching any game engages Full Lockdown, Headphone Mode, and 1 Hz Flight Recorder."
+                                               FontSize="12.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                    <Button x:Name="HeroPrimaryBtn" Style="{StaticResource Win11AccentButton}" Content="Engage Full Lockdown" MinWidth="172" Margin="0,0,0,8" Click="HeroPrimaryBtn_Click"/>
+                                    <Button Style="{StaticResource Win11Button}" Content="Restore Desktop Now" MinWidth="172" Click="RestoreDesktop_Click"/>
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+
+                        <!-- Live Mini Hardware Telemetry Strip -->
+                        <UniformGrid Columns="4" Margin="0,0,0,12">
+                            <Border CornerRadius="8" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="12,10" Margin="0,0,5,0">
+                                <StackPanel>
+                                    <TextBlock Text="RTX 5090" FontSize="11" Foreground="{StaticResource TextMuted}"/>
+                                    <TextBlock x:Name="OvGpuStat" Text="— °C · — W" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource AccentBrush}" Margin="0,2,0,0"/>
+                                    <TextBlock x:Name="OvGpuClock" Text="Core — MHz" FontSize="11" Foreground="{StaticResource TextSecondary}"/>
+                                </StackPanel>
+                            </Border>
+                            <Border CornerRadius="8" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="12,10" Margin="3,0,3,0">
+                                <StackPanel>
+                                    <TextBlock Text="Core Ultra 9 275HX" FontSize="11" Foreground="{StaticResource TextMuted}"/>
+                                    <TextBlock x:Name="OvCpuStat" Text="— °C · —%" FontSize="15" FontWeight="SemiBold" Margin="0,2,0,0"/>
+                                    <TextBlock x:Name="OvCpuTopo" Text="8P + 16E Hybrid" FontSize="11" Foreground="{StaticResource TextSecondary}"/>
+                                </StackPanel>
+                            </Border>
+                            <Border CornerRadius="8" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="12,10" Margin="3,0,3,0">
+                                <StackPanel>
+                                    <TextBlock Text="Cooling Fans" FontSize="11" Foreground="{StaticResource TextMuted}"/>
+                                    <TextBlock x:Name="OvFanStat" Text="— / — RPM" FontSize="15" FontWeight="SemiBold" Margin="0,2,0,0"/>
+                                    <TextBlock x:Name="OvPowerMode" Text="Mode: —" FontSize="11" Foreground="{StaticResource TextSecondary}"/>
+                                </StackPanel>
+                            </Border>
+                            <Border CornerRadius="8" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="12,10" Margin="5,0,0,0">
+                                <StackPanel>
+                                    <TextBlock Text="Memory (VRAM / RAM)" FontSize="11" Foreground="{StaticResource TextMuted}"/>
+                                    <TextBlock x:Name="OvMemStat" Text="— / 24 GB" FontSize="15" FontWeight="SemiBold" Margin="0,2,0,0"/>
+                                    <TextBlock x:Name="OvRamStat" Text="RAM — / 64 GB" FontSize="11" Foreground="{StaticResource TextSecondary}"/>
+                                </StackPanel>
+                            </Border>
+                        </UniformGrid>
+
+                        <!-- Master Auto-Trigger Toggle -->
+                        <Border CornerRadius="8" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="18,13" Margin="0,0,0,10">
+                            <Grid>
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <TextBlock FontFamily="Segoe Fluent Icons" Text="&#xE945;" FontSize="20" Foreground="{StaticResource AccentBrush}" VerticalAlignment="Center" Margin="0,0,14,0"/>
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,14,0">
+                                    <TextBlock Text="Automatic Lockdown on Game Launch" FontSize="14" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Watches Steam RunningAppID &amp; game libraries; applies global or per-game profiles and restores everything on quit."
+                                               FontSize="12" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                </StackPanel>
+                                <CheckBox x:Name="ChkMasterEnabledOverview" Grid.Column="2" Style="{StaticResource Win11Toggle}" Checked="ConfigChanged" Unchecked="ConfigChanged"/>
+                            </Grid>
+                        </Border>
+
+                        <!-- Windows Game Mode Comparison -->
+                        <Border CornerRadius="8" Background="#0A60CDFF" BorderBrush="#2660CDFF" BorderThickness="1" Padding="16,12" Margin="0,0,0,16">
+                            <Grid>
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <TextBlock FontFamily="Segoe Fluent Icons" Text="&#xE946;" FontSize="16" Foreground="{StaticResource AccentBrush}" VerticalAlignment="Top" Margin="0,2,12,0"/>
+                                <StackPanel Grid.Column="1" Margin="0,0,12,0">
+                                    <TextBlock x:Name="WinGameModeCompareTitle" Text="Distinct from Windows Built-In Game Mode" FontSize="13" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Windows Game Mode only defers updates &amp; gives OS scheduling hints. Game Mode Extreme disables extra displays, switches to headphone mode, applies OC/EC power limits, purges standby RAM, pins launchers to E-cores, shuts down bloat, and records telemetry for Antigravity AI."
+                                               FontSize="12" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                </StackPanel>
+                                <Button Grid.Column="2" Style="{StaticResource Win11Button}" Content="Windows Settings" VerticalAlignment="Center" Click="OpenWinGameMode_Click"/>
+                            </Grid>
+                        </Border>
+
+                        <!-- Live Guards Grid -->
+                        <UniformGrid Columns="2" Margin="0,0,0,16">
+                            <Border CornerRadius="8" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="14,12" Margin="0,0,6,6">
+                                <StackPanel>
+                                    <TextBlock Text="Displays" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource AccentBrush}" Margin="0,0,0,3"/>
+                                    <TextBlock x:Name="CardDisplaysVal" Text="Detecting..." FontSize="12" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap"/>
+                                </StackPanel>
+                            </Border>
+                            <Border CornerRadius="8" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="14,12" Margin="6,0,0,6">
+                                <StackPanel>
+                                    <TextBlock Text="Audio Routing" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource AccentBrush}" Margin="0,0,0,3"/>
+                                    <TextBlock x:Name="CardAudioVal" Text="Inspecting..." FontSize="12" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap"/>
+                                </StackPanel>
+                            </Border>
+                            <Border CornerRadius="8" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="14,12" Margin="0,6,6,0">
+                                <StackPanel>
+                                    <TextBlock Text="Apollo Remote Guard" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource GreenBrush}" Margin="0,0,0,3"/>
+                                    <TextBlock x:Name="CardApolloVal" Text="Idle" FontSize="12" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap"/>
+                                </StackPanel>
+                            </Border>
+                            <Border CornerRadius="8" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="14,12" Margin="6,6,0,0">
+                                <StackPanel>
+                                    <TextBlock Text="Active Game Detection" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource AccentBrush}" Margin="0,0,0,3"/>
+                                    <TextBlock x:Name="CardGamesVal" Text="None" FontSize="12" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap"/>
+                                </StackPanel>
+                            </Border>
+                        </UniformGrid>
+
+                        <!-- Dry-Run Preview -->
+                        <Grid Margin="0,0,0,8">
+                            <TextBlock Text="Next Game Launch — Live Lockdown Preview" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                            <Button Style="{StaticResource Win11Button}" Content="Refresh Preview" HorizontalAlignment="Right" Padding="10,4" FontSize="12" Click="RefreshDryRun_Click"/>
+                        </Grid>
+                        <Border CornerRadius="8" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="16,12">
+                            <ItemsControl x:Name="DryRunList">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Orientation="Horizontal" Margin="0,3">
+                                            <TextBlock Text="•" Foreground="{StaticResource AccentBrush}" Margin="0,0,8,0" FontWeight="Bold"/>
+                                            <TextBlock Text="{Binding}" FontSize="12.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- ==================== PAGE 1: OVERCLOCKING & TUNING ==================== -->
+                    <StackPanel x:Name="Page1" Visibility="Collapsed">
+                        <TextBlock Text="Overclocking &amp; Hardware Tuning" FontSize="26" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                        <TextBlock Text="Direct RTX 5090 NVAPI clock offsets, Lenovo EC Custom Power Limits (God Mode), Arrow Lake 8P+16E core scheduling, and RAM optimization."
+                                   FontSize="13" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,0,0,16"/>
+
+                        <!-- GPU Overclocking Card -->
+                        <TextBlock Text="NVIDIA GeForce RTX 5090 Laptop GPU (NVAPI P0)" FontSize="13.5" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                        <Border x:Name="LltOcNoticeBorder" CornerRadius="8" Background="#16FFB900" BorderBrush="#38FFB900" BorderThickness="1" Padding="14,10" Margin="0,0,0,8">
+                            <TextBlock x:Name="LblLltOcNotice" Text="Checking Legion Toolkit gpu_oc.json..." FontSize="12" Foreground="#FFE5A0" TextWrapping="Wrap"/>
+                        </Border>
+                        <Border CornerRadius="8" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="18,14" Margin="0,0,0,16">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,14">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                    <StackPanel Margin="0,0,14,0">
+                                        <TextBlock Text="Apply GPU Overclock Offset on Game Launch" FontSize="14" FontWeight="SemiBold"/>
+                                        <TextBlock x:Name="LblLiveGpuOc" Text="Live P0 Offset: +0 MHz Core / +0 MHz VRAM (auto-reverts on quit)" FontSize="12" Foreground="{StaticResource TextSecondary}"/>
+                                    </StackPanel>
+                                    <CheckBox x:Name="ChkGpuOcEnabled" Grid.Column="1" Style="{StaticResource Win11Toggle}" Checked="ConfigChanged" Unchecked="ConfigChanged"/>
+                                </Grid>
+
+                                <Grid Margin="0,0,0,12">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="230"/><ColumnDefinition Width="82"/></Grid.ColumnDefinitions>
+                                    <StackPanel Margin="0,0,12,0">
+                                        <TextBlock Text="GPU Core Clock Offset" FontSize="13" FontWeight="SemiBold"/>
+                                        <TextBlock Text="Driver range [-1000, +1000] · Safe UI range -200 to +450 MHz" FontSize="11.5" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                    <Slider x:Name="SldGpuCoreOc" Grid.Column="1" Style="{StaticResource Win11Slider}" Minimum="-200" Maximum="450" TickFrequency="15" IsSnapToTickEnabled="True" ValueChanged="SliderConfigChanged"/>
+                                    <TextBlock x:Name="LblGpuCoreOc" Grid.Column="2" Text="+0 MHz" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                </Grid>
+
+                                <Grid Margin="0,0,0,12">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="230"/><ColumnDefinition Width="82"/></Grid.ColumnDefinitions>
+                                    <StackPanel Margin="0,0,12,0">
+                                        <TextBlock Text="GDDR7 Memory Clock Offset" FontSize="13" FontWeight="SemiBold"/>
+                                        <TextBlock Text="Driver range [-1000, +3000] · Safe UI range -500 to +2000 MHz" FontSize="11.5" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                    <Slider x:Name="SldGpuMemOc" Grid.Column="1" Style="{StaticResource Win11Slider}" Minimum="-500" Maximum="2000" TickFrequency="50" IsSnapToTickEnabled="True" ValueChanged="SliderConfigChanged"/>
+                                    <TextBlock x:Name="LblGpuMemOc" Grid.Column="2" Text="+0 MHz" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                </Grid>
+
+                                <Grid Margin="0,0,0,14">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="230"/><ColumnDefinition Width="82"/></Grid.ColumnDefinitions>
+                                    <StackPanel Margin="0,0,12,0">
+                                        <TextBlock Text="VF Curve Voltage Cap (Flat Undervolt Ceiling)" FontSize="13" FontWeight="SemiBold"/>
+                                        <TextBlock Text="Flattens VF points above this voltage (NVAPI ClockBoostTable) to stop high-voltage OC crashes. 950–975 mV recommended." FontSize="11.5" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                    <Slider x:Name="SldGpuVoltCap" Grid.Column="1" Style="{StaticResource Win11Slider}" Minimum="775" Maximum="1050" TickFrequency="25" IsSnapToTickEnabled="True" ValueChanged="SliderConfigChanged"/>
+                                    <TextBlock x:Name="LblGpuVoltCap" Grid.Column="2" Text="950 mV" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                </Grid>
+
+                                <StackPanel Orientation="Horizontal">
+                                    <Button Style="{StaticResource Win11Button}" Content="Stock (0 / 0)" Margin="0,0,8,0" Click="GpuOcPresetStock_Click"/>
+                                    <Button Style="{StaticResource Win11Button}" Content="Balanced (+180 / +800)" Margin="0,0,8,0" Click="GpuOcPresetBal_Click"/>
+                                    <Button Style="{StaticResource Win11Button}" Content="Extreme (+270 / +1000 @ 950mV)" Margin="0,0,12,0" Click="GpuOcPresetExt_Click"/>
+                                    <Button Style="{StaticResource Win11AccentButton}" Content="Apply Live Now" Margin="0,0,8,0" Click="ApplyGpuOcNow_Click"/>
+                                    <Button Style="{StaticResource Win11Button}" Content="Reset Live to 0" Click="ResetGpuOcNow_Click"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Legion EC Custom Power Limits ("God Mode") Card -->
+                        <TextBlock Text="Lenovo Legion Pro 7 BIOS/EC Custom Power Limits (God Mode)" FontSize="13.5" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                        <Border CornerRadius="8" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="18,14" Margin="0,0,0,16">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,12">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                    <StackPanel Margin="0,0,14,0">
+                                        <TextBlock Text="Enable Custom EC Wattage Limits (Auto-Switches to God Mode)" FontSize="14" FontWeight="SemiBold"/>
+                                        <TextBlock Text="Writes verified Lenovo WMI EC registers (LENOVO_OTHER_METHOD) clamped strictly to your 83F5 BIOS limits." FontSize="12" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                    <CheckBox x:Name="ChkCustomPowerLimits" Grid.Column="1" Style="{StaticResource Win11Toggle}" Checked="ConfigChanged" Unchecked="ConfigChanged"/>
+                                </Grid>
+
+                                <Grid Margin="0,0,0,10">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="220"/><ColumnDefinition Width="64"/></Grid.ColumnDefinitions>
+                                    <TextBlock Text="CPU Short-Term Boost (PL2) — 60 to 210 W" FontSize="12.8" VerticalAlignment="Center"/>
+                                    <Slider x:Name="SldCpuPl2" Grid.Column="1" Style="{StaticResource Win11Slider}" Minimum="60" Maximum="210" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="SliderConfigChanged"/>
+                                    <TextBlock x:Name="LblCpuPl2" Grid.Column="2" Text="195 W" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                </Grid>
+
+                                <Grid Margin="0,0,0,10">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="220"/><ColumnDefinition Width="64"/></Grid.ColumnDefinitions>
+                                    <TextBlock Text="CPU Long-Term Sustained (PL1) — 50 to 165 W" FontSize="12.8" VerticalAlignment="Center"/>
+                                    <Slider x:Name="SldCpuPl1" Grid.Column="1" Style="{StaticResource Win11Slider}" Minimum="50" Maximum="165" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="SliderConfigChanged"/>
+                                    <TextBlock x:Name="LblCpuPl1" Grid.Column="2" Text="150 W" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                </Grid>
+
+                                <Grid Margin="0,0,0,10">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="220"/><ColumnDefinition Width="64"/></Grid.ColumnDefinitions>
+                                    <StackPanel Margin="0,0,12,0">
+                                        <TextBlock Text="CPU Cross-Loading Limit (CPU + GPU Max) — 30 to 105 W" FontSize="12.8" TextWrapping="Wrap"/>
+                                        <TextBlock Text="Huge FPS boost in CPU+GPU heavy titles (Cyberpunk, ARC Raiders, Civ VII, Manor Lords)." FontSize="11.2" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                    <Slider x:Name="SldCpuCross" Grid.Column="1" Style="{StaticResource Win11Slider}" Minimum="30" Maximum="105" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="SliderConfigChanged"/>
+                                    <TextBlock x:Name="LblCpuCross" Grid.Column="2" Text="90 W" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                </Grid>
+
+                                <Grid Margin="0,0,0,10">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="220"/><ColumnDefinition Width="64"/></Grid.ColumnDefinitions>
+                                    <TextBlock Text="CPU Thermal Ceiling — 85 to 105 °C" FontSize="12.8" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                                    <Slider x:Name="SldCpuTempLim" Grid.Column="1" Style="{StaticResource Win11Slider}" Minimum="85" Maximum="105" TickFrequency="1" IsSnapToTickEnabled="True" ValueChanged="SliderConfigChanged"/>
+                                    <TextBlock x:Name="LblCpuTempLim" Grid.Column="2" Text="100 °C" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                </Grid>
+
+                                <Grid Margin="0,0,0,14">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="220"/><ColumnDefinition Width="64"/></Grid.ColumnDefinitions>
+                                    <TextBlock Text="GPU Thermal Ceiling — 75 to 87 °C" FontSize="12.8" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                                    <Slider x:Name="SldGpuTempLim" Grid.Column="1" Style="{StaticResource Win11Slider}" Minimum="75" Maximum="87" TickFrequency="1" IsSnapToTickEnabled="True" ValueChanged="SliderConfigChanged"/>
+                                    <TextBlock x:Name="LblGpuTempLim" Grid.Column="2" Text="87 °C" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                </Grid>
+
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                    <StackPanel Margin="0,0,12,0">
+                                        <TextBlock Text="Full-Speed Cooling Fans During Gameplay" FontSize="13.5" FontWeight="SemiBold"/>
+                                        <TextBlock Text="Locks both Legion cooling fans to maximum RPM (0x04020000); restores smart curve on quit." FontSize="11.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                    <Button Grid.Column="1" Style="{StaticResource Win11Button}" Content="Test 5s" Margin="0,0,12,0" Click="TestFullFans_Click"/>
+                                    <CheckBox x:Name="ChkFanFullSpeed" Grid.Column="2" Style="{StaticResource Win11Toggle}" Checked="ConfigChanged" Unchecked="ConfigChanged"/>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- CPU, RAM & Gaming Locks Card -->
+                        <TextBlock Text="Arrow Lake 275HX CPU, 64 GB DDR5 RAM &amp; Input Locks" FontSize="13.5" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                        <Border CornerRadius="8" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="18,14">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,12">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                    <StackPanel Margin="0,0,12,0">
+                                        <TextBlock Text="One-Shot Standby RAM Purge on Game Launch" FontSize="13.5" FontWeight="SemiBold"/>
+                                        <TextBlock Text="Flushes stale file-cache standby pages once before DirectStorage asset loading (NtSetSystemInformation)." FontSize="11.8" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                    <Button Grid.Column="1" Style="{StaticResource Win11Button}" Content="Purge Now" Margin="0,0,12,0" Click="PurgeRamNow_Click"/>
+                                    <CheckBox x:Name="ChkPurgeStandbyRam" Grid.Column="2" Style="{StaticResource Win11Toggle}" Checked="ConfigChanged" Unchecked="ConfigChanged"/>
+                                </Grid>
+
+                                <Grid Margin="0,0,0,12">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                    <StackPanel Margin="0,0,12,0">
+                                        <TextBlock Text="Boost Active Game Process to High Priority" FontSize="13.5" FontWeight="SemiBold"/>
+                                        <TextBlock Text="Sets HIGH_PRIORITY_CLASS on the running game binary (gracefully skips kernel anti-cheat protected processes)." FontSize="11.8" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                    <CheckBox x:Name="ChkBoostGamePriority" Grid.Column="1" Style="{StaticResource Win11Toggle}" Checked="ConfigChanged" Unchecked="ConfigChanged"/>
+                                </Grid>
+
+                                <Grid Margin="0,0,0,12">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                    <StackPanel Margin="0,0,12,0">
+                                        <TextBlock Text="Pin Steam &amp; Epic Background Helpers to 16 E-Cores (0x3FC3FC)" FontSize="13.5" FontWeight="SemiBold"/>
+                                        <TextBlock Text="Keeps all 8 Arrow Lake Performance Cores (0xC03C03) clear for game render &amp; simulation threads; restores full affinity on quit." FontSize="11.8" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                    <CheckBox x:Name="ChkPinLaunchersECores" Grid.Column="1" Style="{StaticResource Win11Toggle}" Checked="ConfigChanged" Unchecked="ConfigChanged"/>
+                                </Grid>
+
+                                <Grid Margin="0,0,0,12">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                    <StackPanel Margin="0,0,12,0">
+                                        <TextBlock Text="Lock Windows Key During Games (Legion Toolkit)" FontSize="13.5" FontWeight="SemiBold"/>
+                                        <TextBlock Text="Prevents accidental Start Menu interrupts mid-match; unlocks automatically on game exit." FontSize="11.8" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                    <CheckBox x:Name="ChkLockWinKey" Grid.Column="1" Style="{StaticResource Win11Toggle}" Checked="ConfigChanged" Unchecked="ConfigChanged"/>
+                                </Grid>
+
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                    <StackPanel Margin="0,0,12,0">
+                                        <TextBlock Text="Lock Laptop Touchpad During Games" FontSize="13.5" FontWeight="SemiBold"/>
+                                        <TextBlock Text="Disables palm brushes on the built-in touchpad while playing; unlocks automatically on exit." FontSize="11.8" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                    <CheckBox x:Name="ChkLockTouchpad" Grid.Column="1" Style="{StaticResource Win11Toggle}" Checked="ConfigChanged" Unchecked="ConfigChanged"/>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- ==================== PAGE 2: DISPLAY, AUDIO & POWER ==================== -->
+                    <StackPanel x:Name="Page2" Visibility="Collapsed">
+                        <TextBlock Text="Display, Audio &amp; Power" FontSize="26" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                        <TextBlock Text="Control display isolation, headphone jack audio routing, base Legion power mode, and Tailscale VPN exit node."
+                                   FontSize="13" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,16"/>
+
+                        <TextBlock Text="Display Isolation" FontSize="13.5" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                        <Border CornerRadius="8" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="18,14" Margin="0,0,0,16">
+                            <Grid>
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <TextBlock FontFamily="Segoe Fluent Icons" Text="&#xE7F4;" FontSize="19" Foreground="{StaticResource AccentBrush}" VerticalAlignment="Center" Margin="0,0,14,0"/>
+                                <StackPanel Grid.Column="1" Margin="0,0,14,0">
+                                    <TextBlock Text="Isolate PG32UCDP Only (Disable Built-In OLED &amp; Idle m-pixel)" FontSize="14" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Snapshots your exact Win32 CCD multi-monitor layout before disabling secondary/virtual displays, and restores it cleanly on quit. Auto-skipped if undocked or streaming via Apollo."
+                                               FontSize="12" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                </StackPanel>
+                                <CheckBox x:Name="ChkDisableInternalDisplay" Grid.Column="2" Style="{StaticResource Win11Toggle}" Checked="ConfigChanged" Unchecked="ConfigChanged"/>
+                            </Grid>
+                        </Border>
+
+                        <TextBlock Text="Headphone Mode &amp; Audio Routing" FontSize="13.5" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                        <Border CornerRadius="8" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="18,14" Margin="0,0,0,8">
+                            <Grid>
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <TextBlock FontFamily="Segoe Fluent Icons" Text="&#xE7F6;" FontSize="19" Foreground="{StaticResource AccentBrush}" VerticalAlignment="Center" Margin="0,0,14,0"/>
+                                <StackPanel Grid.Column="1" Margin="0,0,14,0">
+                                    <TextBlock Text="Switch Default Output &amp; Mic to Headphone Jack" FontSize="14" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Switches Console, Multimedia &amp; Communications roles on game launch and restores Sonos Beam SPDIF on quit."
+                                               FontSize="12" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                </StackPanel>
+                                <CheckBox x:Name="ChkSwitchAudioHeadphones" Grid.Column="2" Style="{StaticResource Win11Toggle}" Checked="ConfigChanged" Unchecked="ConfigChanged"/>
+                            </Grid>
+                        </Border>
+
+                        <Border CornerRadius="8" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="18,14" Margin="0,0,0,16">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,12">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="300"/></Grid.ColumnDefinitions>
+                                    <StackPanel VerticalAlignment="Center">
+                                        <TextBlock Text="Gaming Audio Output Device" FontSize="13.5" FontWeight="SemiBold"/>
+                                        <TextBlock x:Name="LblCurrentOutput" Text="Current default: —" FontSize="11.5" Foreground="{StaticResource TextMuted}"/>
+                                    </StackPanel>
+                                    <ComboBox x:Name="CmbAudioOutput" Grid.Column="1" Style="{StaticResource Win11ComboBox}" SelectionChanged="ComboConfigChanged"/>
+                                </Grid>
+                                <Grid Margin="0,0,0,12">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="300"/></Grid.ColumnDefinitions>
+                                    <StackPanel VerticalAlignment="Center">
+                                        <TextBlock Text="Gaming Microphone Input Device" FontSize="13.5" FontWeight="SemiBold"/>
+                                        <TextBlock x:Name="LblCurrentInput" Text="Current default: —" FontSize="11.5" Foreground="{StaticResource TextMuted}"/>
+                                    </StackPanel>
+                                    <ComboBox x:Name="CmbAudioInput" Grid.Column="1" Style="{StaticResource Win11ComboBox}" SelectionChanged="ComboConfigChanged"/>
+                                </Grid>
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                    <Button Style="{StaticResource Win11Button}" Content="Refresh Audio Devices" Margin="0,0,8,0" Click="RefreshAudio_Click"/>
+                                    <Button Style="{StaticResource Win11Button}" Content="Test Round-Trip Switch" Click="TestAudioSwitch_Click"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <TextBlock Text="Base Power Profile, VPN &amp; Restore" FontSize="13.5" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                        <Border CornerRadius="8" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="18,14" Margin="0,0,0,8">
+                            <Grid>
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="170"/></Grid.ColumnDefinitions>
+                                <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                    <TextBlock Text="Base Legion Toolkit Power Mode" FontSize="14" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Overridden automatically to 'godmode' when Custom EC Power Limits are enabled." FontSize="12" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap"/>
+                                </StackPanel>
+                                <ComboBox x:Name="CmbPowerMode" Grid.Column="1" Style="{StaticResource Win11ComboBox}" SelectionChanged="ComboConfigChanged">
+                                    <ComboBoxItem Content="extreme" Tag="extreme"/>
+                                    <ComboBoxItem Content="godmode (Custom)" Tag="godmode"/>
+                                    <ComboBoxItem Content="performance" Tag="performance"/>
+                                    <ComboBoxItem Content="balance" Tag="balance"/>
+                                    <ComboBoxItem Content="quiet" Tag="quiet"/>
+                                    <ComboBoxItem Content="(unchanged)" Tag=""/>
+                                </ComboBox>
+                            </Grid>
+                        </Border>
+                        <Border CornerRadius="8" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="18,14" Margin="0,0,0,8">
+                            <Grid>
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <StackPanel Margin="0,0,12,0">
+                                    <TextBlock Text="Restore Prior Legion Power Mode on Exit" FontSize="14" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Returns to whatever thermal mode was active before the game launched." FontSize="12" Foreground="{StaticResource TextSecondary}"/>
+                                </StackPanel>
+                                <CheckBox x:Name="ChkRestorePowerMode" Grid.Column="1" Style="{StaticResource Win11Toggle}" Checked="ConfigChanged" Unchecked="ConfigChanged"/>
+                            </Grid>
+                        </Border>
+                        <Border CornerRadius="8" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="18,14" Margin="0,0,0,8">
+                            <Grid>
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <StackPanel Margin="0,0,12,0">
+                                    <TextBlock Text="Pause Tailscale Mullvad Exit Node" FontSize="14" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Eliminates +30–80 ms WireGuard ping while keeping direct mesh alive; restores exact exit node on quit." FontSize="12" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap"/>
+                                </StackPanel>
+                                <CheckBox x:Name="ChkPauseTailscale" Grid.Column="1" Style="{StaticResource Win11Toggle}" Checked="ConfigChanged" Unchecked="ConfigChanged"/>
+                            </Grid>
+                        </Border>
+                        <Border CornerRadius="8" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="18,14">
+                            <Grid>
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <StackPanel Margin="0,0,12,0">
+                                    <TextBlock Text="Auto-Restore All Paused Apps &amp; Services on Quit" FontSize="14" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Relaunches all elevated tray tools, Chrome session, 1Password, and Antigravity (silent to tray)." FontSize="12" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap"/>
+                                </StackPanel>
+                                <CheckBox x:Name="ChkRestoreAll" Grid.Column="1" Style="{StaticResource Win11Toggle}" Checked="ConfigChanged" Unchecked="ConfigChanged"/>
+                            </Grid>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- ==================== PAGE 3: PER-GAME PROFILES ==================== -->
+                    <StackPanel x:Name="Page3" Visibility="Collapsed">
+                        <TextBlock Text="Per-Game Profiles" FontSize="26" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                        <TextBlock Text="Override power, GPU OC, cooling, display isolation, or browser behavior for any installed Steam or Epic title."
+                                   FontSize="13" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,0,0,16"/>
+
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="260"/>
+                                <ColumnDefinition Width="16"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+
+                            <!-- Left: Auto-discovered Installed Games -->
+                            <Border Grid.Column="0" CornerRadius="8" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="12">
+                                <DockPanel>
+                                    <TextBlock DockPanel.Dock="Top" x:Name="LblGamesCatalogCount" Text="Installed Games" FontSize="13" FontWeight="SemiBold" Margin="2,0,0,8"/>
+                                    <ListBox x:Name="LstInstalledGames" Height="490" Background="#0C000000" Foreground="{StaticResource TextPrimary}"
+                                             BorderBrush="#1AFFFFFF" BorderThickness="1" FontSize="12.5" SelectionChanged="LstInstalledGames_SelectionChanged"/>
+                                </DockPanel>
+                            </Border>
+
+                            <!-- Right: Profile Editor -->
+                            <Border Grid.Column="2" CornerRadius="8" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="18,16">
+                                <StackPanel>
+                                    <TextBlock x:Name="LblProfGameTitle" Text="Select a game on the left" FontSize="17" FontWeight="SemiBold"/>
+                                    <TextBlock x:Name="LblProfStatus" Text="Inheriting Global Defaults" FontSize="12" Foreground="{StaticResource AccentBrush}" Margin="0,2,0,14"/>
+
+                                    <TextBlock Text="Quick Archetype Presets" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,8"/>
+                                    <WrapPanel Margin="0,0,0,16">
+                                        <Button Style="{StaticResource Win11AccentButton}" Content="Max Extreme (AAA)" Margin="0,0,8,8" Click="ProfPresetExtreme_Click"/>
+                                        <Button Style="{StaticResource Win11Button}" Content="CPU Cross-Load (Sim/Strategy)" Margin="0,0,8,8" Click="ProfPresetCpu_Click"/>
+                                        <Button Style="{StaticResource Win11Button}" Content="Chill / Keep Browser &amp; Dual" Margin="0,0,8,8" Click="ProfPresetChill_Click"/>
+                                        <Button Style="{StaticResource Win11Button}" Content="Clear (Use Global)" Margin="0,0,0,8" Click="ProfClear_Click"/>
+                                    </WrapPanel>
+
+                                    <Border CornerRadius="8" Background="#0AFFFFFF" BorderBrush="#14FFFFFF" BorderThickness="1" Padding="14,12">
+                                        <StackPanel>
+                                            <Grid Margin="0,0,0,10">
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="155"/></Grid.ColumnDefinitions>
+                                                <TextBlock Text="Power Mode Override" FontSize="13" VerticalAlignment="Center"/>
+                                                <ComboBox x:Name="CmbProfPower" Grid.Column="1" Style="{StaticResource Win11ComboBox}">
+                                                    <ComboBoxItem Content="extreme" Tag="extreme"/>
+                                                    <ComboBoxItem Content="godmode" Tag="godmode"/>
+                                                    <ComboBoxItem Content="performance" Tag="performance"/>
+                                                    <ComboBoxItem Content="balance" Tag="balance"/>
+                                                    <ComboBoxItem Content="quiet" Tag="quiet"/>
+                                                </ComboBox>
+                                            </Grid>
+                                            <Grid Margin="0,0,0,10">
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                                <TextBlock Text="Disable Built-In OLED &amp; Idle Virtual Displays" FontSize="13" VerticalAlignment="Center"/>
+                                                <CheckBox x:Name="ChkProfDisableDisp" Grid.Column="1" Style="{StaticResource Win11Toggle}"/>
+                                            </Grid>
+                                            <Grid Margin="0,0,0,10">
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                                <TextBlock Text="Switch to Headphone Mode (Mute Beam)" FontSize="13" VerticalAlignment="Center"/>
+                                                <CheckBox x:Name="ChkProfHeadphones" Grid.Column="1" Style="{StaticResource Win11Toggle}"/>
+                                            </Grid>
+                                            <Grid Margin="0,0,0,10">
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                                <TextBlock Text="Close Google Chrome During Game" FontSize="13" VerticalAlignment="Center"/>
+                                                <CheckBox x:Name="ChkProfStopChrome" Grid.Column="1" Style="{StaticResource Win11Toggle}"/>
+                                            </Grid>
+                                            <Grid Margin="0,0,0,10">
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                                <TextBlock Text="Full-Speed Cooling Fans" FontSize="13" VerticalAlignment="Center"/>
+                                                <CheckBox x:Name="ChkProfFullFan" Grid.Column="1" Style="{StaticResource Win11Toggle}"/>
+                                            </Grid>
+                                            <Grid Margin="0,0,0,10">
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                                <TextBlock Text="Apply Per-Game GPU OC Offset" FontSize="13" VerticalAlignment="Center"/>
+                                                <CheckBox x:Name="ChkProfGpuOc" Grid.Column="1" Style="{StaticResource Win11Toggle}"/>
+                                            </Grid>
+                                            <Grid Margin="0,0,0,12">
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                                <TextBlock Text="Core MHz:" FontSize="12.5" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                                <TextBox x:Name="TxtProfCoreMhz" Grid.Column="1" Style="{StaticResource Win11TextBox}" Text="0" Margin="0,0,14,0"/>
+                                                <TextBlock Grid.Column="2" Text="VRAM MHz:" FontSize="12.5" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                                <TextBox x:Name="TxtProfMemMhz" Grid.Column="3" Style="{StaticResource Win11TextBox}" Text="0"/>
+                                            </Grid>
+                                            <Button Style="{StaticResource Win11AccentButton}" Content="Save Per-Game Profile" HorizontalAlignment="Right" Click="SaveGameProfile_Click"/>
+                                        </StackPanel>
+                                    </Border>
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+                    </StackPanel>
+
+                    <!-- ==================== PAGE 4: APPS & SERVICES ==================== -->
+                    <StackPanel x:Name="Page4" Visibility="Collapsed">
+                        <TextBlock Text="Apps &amp; Services" FontSize="26" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                        <TextBlock Text="Choose exactly which desktop apps, sovereign tray utilities, and Windows services pause during Full Lockdown."
+                                   FontSize="13" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,0,0,12"/>
+                        <StackPanel Orientation="Horizontal" Margin="0,0,0,16">
+                            <Button Style="{StaticResource Win11Button}" Content="Max Performance (All On)" Margin="0,0,8,0" Click="PresetAllOn_Click"/>
+                            <Button Style="{StaticResource Win11Button}" Content="Keep Browser &amp; Raycast" Click="PresetKeepBrowser_Click"/>
+                        </StackPanel>
+
+                        <TextBlock Text="Sovereign Tray &amp; GPU Utilities" FontSize="13.5" FontWeight="SemiBold" Margin="0,2,0,8"/>
+                        <StackPanel x:Name="AppsGroupTray" Margin="0,0,0,16"/>
+
+                        <TextBlock Text="AI, Browsers &amp; Desktop Productivity" FontSize="13.5" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                        <StackPanel x:Name="AppsGroupDesktop" Margin="0,0,0,16"/>
+
+                        <TextBlock Text="System &amp; Remote Services" FontSize="13.5" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                        <StackPanel x:Name="AppsGroupServices"/>
+                    </StackPanel>
+
+                    <!-- ==================== PAGE 5: TELEMETRY & ANTIGRAVITY AI ==================== -->
+                    <StackPanel x:Name="Page5" Visibility="Collapsed">
+                        <TextBlock Text="Telemetry &amp; Antigravity AI Coach" FontSize="26" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                        <TextBlock Text="Zero-FPS-cost 1 Hz Black Box hardware telemetry recorded while Antigravity is paused, paired with closed-loop Gemini optimization."
+                                   FontSize="13" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,0,0,14"/>
+
+                        <!-- Live Telemetry Strip -->
+                        <UniformGrid Columns="5" Margin="0,0,0,12">
+                            <Border CornerRadius="8" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="11,9" Margin="0,0,4,0">
+                                <StackPanel>
+                                    <TextBlock Text="GPU Temp" FontSize="11" Foreground="{StaticResource TextMuted}"/>
+                                    <TextBlock x:Name="TelGpuTemp" Text="— °C" FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource AccentBrush}"/>
+                                    <TextBlock x:Name="TelGpuPower" Text="— W / 175W" FontSize="11" Foreground="{StaticResource TextSecondary}"/>
+                                </StackPanel>
+                            </Border>
+                            <Border CornerRadius="8" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="11,9" Margin="2,0,2,0">
+                                <StackPanel>
+                                    <TextBlock Text="GPU Clocks" FontSize="11" Foreground="{StaticResource TextMuted}"/>
+                                    <TextBlock x:Name="TelGpuCore" Text="— MHz" FontSize="15" FontWeight="SemiBold"/>
+                                    <TextBlock x:Name="TelGpuMem" Text="VRAM — MHz" FontSize="11" Foreground="{StaticResource TextSecondary}"/>
+                                </StackPanel>
+                            </Border>
+                            <Border CornerRadius="8" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="11,9" Margin="2,0,2,0">
+                                <StackPanel>
+                                    <TextBlock Text="CPU 275HX" FontSize="11" Foreground="{StaticResource TextMuted}"/>
+                                    <TextBlock x:Name="TelCpuTemp" Text="— °C" FontSize="16" FontWeight="SemiBold"/>
+                                    <TextBlock x:Name="TelCpuUtil" Text="Load —%" FontSize="11" Foreground="{StaticResource TextSecondary}"/>
+                                </StackPanel>
+                            </Border>
+                            <Border CornerRadius="8" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="11,9" Margin="2,0,2,0">
+                                <StackPanel>
+                                    <TextBlock Text="Fans (EC)" FontSize="11" Foreground="{StaticResource TextMuted}"/>
+                                    <TextBlock x:Name="TelFan1" Text="— RPM" FontSize="15" FontWeight="SemiBold"/>
+                                    <TextBlock x:Name="TelFan2" Text="Fan 2: —" FontSize="11" Foreground="{StaticResource TextSecondary}"/>
+                                </StackPanel>
+                            </Border>
+                            <Border CornerRadius="8" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="11,9" Margin="4,0,0,0">
+                                <StackPanel>
+                                    <TextBlock Text="Memory" FontSize="11" Foreground="{StaticResource TextMuted}"/>
+                                    <TextBlock x:Name="TelVram" Text="— / 24G" FontSize="15" FontWeight="SemiBold"/>
+                                    <TextBlock x:Name="TelRam" Text="RAM — / 64G" FontSize="11" Foreground="{StaticResource TextSecondary}"/>
+                                </StackPanel>
+                            </Border>
+                        </UniformGrid>
+
+                        <!-- Flight Recorder Switch -->
+                        <Border CornerRadius="8" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="16,12" Margin="0,0,0,14">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,10">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                    <StackPanel Margin="0,0,14,0">
+                                        <TextBlock Text="Zero-Cost Black Box Session Flight Recorder (1 Hz NVML + P/E CPU + 5s Triple-Fan EC)" FontSize="13.5" FontWeight="SemiBold"/>
+                                        <TextBlock Text="Records GPU/CPU/IC temps, clocks, MemCtrl %, enforced TGP, P-core peak, DPC %, 3 fans, Wh energy &amp; post-session nvlddmkm/WHEA audit (&lt;0.05% CPU)." FontSize="11.8" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                    <CheckBox x:Name="ChkRecordSessions" Grid.Column="1" Style="{StaticResource Win11Toggle}" Checked="ConfigChanged" Unchecked="ConfigChanged"/>
+                                </Grid>
+                                <Border Height="1" Background="#14FFFFFF" Margin="0,0,0,10"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                    <StackPanel Margin="0,0,14,0">
+                                        <TextBlock x:Name="LblEtwFpsTitle" Text="Zero-Injection Kernel ETW FPS, 1% Low, GPU Busy &amp; Latency (PresentMon on E-Cores)" FontSize="13.5" FontWeight="SemiBold"/>
+                                        <TextBlock Text="Runs signed PresentMon 2.3.1 pinned strictly to 16 Arrow Lake E-Cores (0x3FC3FC) via stdout pipe — 0% P-core/GPU impact, 0 disk writes, 100% anti-cheat safe." FontSize="11.8" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                    <CheckBox x:Name="ChkRecordFpsEtw" Grid.Column="1" Style="{StaticResource Win11Toggle}" Checked="ConfigChanged" Unchecked="ConfigChanged"/>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Session History + Sparkline Viewer -->
+                        <Grid Margin="0,0,0,14">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="248"/>
+                                <ColumnDefinition Width="14"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Border Grid.Column="0" CornerRadius="8" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="12">
+                                <DockPanel>
+                                    <Grid DockPanel.Dock="Top" Margin="0,0,0,8">
+                                        <TextBlock Text="Recorded Sessions" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                            <Button Style="{StaticResource Win11Button}" Content="Save Now" Padding="8,2" FontSize="11.5" Margin="0,0,6,0" ToolTip="Snapshot the active recording to disk immediately" Click="SaveSessionNow_Click"/>
+                                            <Button Style="{StaticResource Win11Button}" Content="↻" Padding="6,2" Click="RefreshSessions_Click"/>
+                                        </StackPanel>
+                                    </Grid>
+                                    <ListBox x:Name="LstSessions" Height="270" Background="#0C000000" Foreground="{StaticResource TextPrimary}"
+                                             BorderBrush="#1AFFFFFF" BorderThickness="1" FontSize="12" SelectionChanged="LstSessions_SelectionChanged"/>
+                                </DockPanel>
+                            </Border>
+
+                            <Border Grid.Column="2" CornerRadius="8" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="16,12">
+                                <StackPanel>
+                                    <Grid Margin="0,0,0,6">
+                                        <TextBlock x:Name="LblSessTitle" Text="No game sessions recorded yet" FontSize="14.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,0,120,0"/>
+                                        <Border x:Name="SessBotBadge" HorizontalAlignment="Right" CornerRadius="9" Padding="8,2" Background="{StaticResource AccentSoftBrush}">
+                                            <TextBlock x:Name="LblSessBottleneck" Text="Ready to Record" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource AccentBrush}"/>
+                                        </Border>
+                                    </Grid>
+
+                                    <!-- PresentMon ETW FPS / Frame Pacing / Latency / Health KPI Strip -->
+                                    <UniformGrid x:Name="SessFpsStrip" Columns="4" Margin="0,2,0,8" Visibility="Collapsed">
+                                        <Border CornerRadius="6" Background="#12B692FF" BorderBrush="#28B692FF" BorderThickness="1" Padding="9,6" Margin="0,0,4,0">
+                                            <StackPanel>
+                                                <TextBlock Text="Avg FPS" FontSize="10.5" Foreground="{StaticResource TextMuted}"/>
+                                                <TextBlock x:Name="KpiAvgFps" Text="— FPS" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource PurpleBrush}"/>
+                                                <TextBlock x:Name="KpiDispFps" Text="Disp —" FontSize="10.5" Foreground="{StaticResource TextSecondary}" TextTrimming="CharacterEllipsis"/>
+                                            </StackPanel>
+                                        </Border>
+                                        <Border CornerRadius="6" Background="#0EFFFFFF" BorderBrush="#1AFFFFFF" BorderThickness="1" Padding="9,6" Margin="2,0,2,0">
+                                            <StackPanel>
+                                                <TextBlock Text="1% / 0.1% Low" FontSize="10.5" Foreground="{StaticResource TextMuted}"/>
+                                                <TextBlock x:Name="KpiLowFps" Text="— / —" FontSize="14.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
+                                                <TextBlock x:Name="KpiP99Ft" Text="P99 — ms · 0 hitches" FontSize="10.5" Foreground="{StaticResource TextSecondary}" TextTrimming="CharacterEllipsis"/>
+                                            </StackPanel>
+                                        </Border>
+                                        <Border CornerRadius="6" Background="#0EFFFFFF" BorderBrush="#1AFFFFFF" BorderThickness="1" Padding="9,6" Margin="2,0,2,0">
+                                            <StackPanel>
+                                                <TextBlock Text="GPU Busy / Latency" FontSize="10.5" Foreground="{StaticResource TextMuted}"/>
+                                                <TextBlock x:Name="KpiGpuBusy" Text="—% Busy" FontSize="14.5" FontWeight="SemiBold" Foreground="{StaticResource AccentBrush}"/>
+                                                <TextBlock x:Name="KpiLatency" Text="Disp — ms" FontSize="10.5" Foreground="{StaticResource TextSecondary}" TextTrimming="CharacterEllipsis"/>
+                                            </StackPanel>
+                                        </Border>
+                                        <Border x:Name="KpiHealthBorder" CornerRadius="6" Background="#146CCB5F" BorderBrush="#2A6CCB5F" BorderThickness="1" Padding="9,6" Margin="4,0,0,0">
+                                            <StackPanel>
+                                                <TextBlock Text="Flip / Driver Health" FontSize="10.5" Foreground="{StaticResource TextMuted}"/>
+                                                <TextBlock x:Name="KpiFlipMode" Text="Indep Flip" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource GreenBrush}" TextTrimming="CharacterEllipsis"/>
+                                                <TextBlock x:Name="KpiDriverErrs" Text="0 TDR · 0 WHEA" FontSize="10.5" Foreground="{StaticResource TextSecondary}" TextTrimming="CharacterEllipsis"/>
+                                            </StackPanel>
+                                        </Border>
+                                    </UniformGrid>
+
+                                    <TextBlock x:Name="LblSessStats" Text="Launch any game (or 3DMark Demo) to record your first full-session FPS, latency, hardware telemetry &amp; throttle breakdown."
+                                               FontSize="11.8" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,0,0,8"/>
+
+                                    <!-- Vector Sparkline Chart -->
+                                    <Border CornerRadius="6" Background="#B80C0F16" BorderBrush="#1AFFFFFF" BorderThickness="1" Padding="8" Height="118" Margin="0,0,0,8">
+                                        <Grid>
+                                            <Canvas x:Name="SparkCanvas" ClipToBounds="True"/>
+                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Top" HorizontalAlignment="Right">
+                                                <TextBlock x:Name="LegendFps" Text="━ FPS  " FontSize="10.5" Foreground="#B692FF" Visibility="Collapsed"/>
+                                                <TextBlock Text="━ GPU °C  " FontSize="10.5" Foreground="#60CDFF"/>
+                                                <TextBlock Text="━ CPU °C  " FontSize="10.5" Foreground="#FFB900"/>
+                                                <TextBlock Text="━ Power W" FontSize="10.5" Foreground="#6CCB5F"/>
+                                            </StackPanel>
+                                        </Grid>
+                                    </Border>
+                                    <TextBlock x:Name="LblSessHint" Text="" FontSize="11.8" Foreground="#D8E3F0" TextWrapping="Wrap"/>
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+
+                        <!-- Antigravity / Gemini AI Performance Coach Card -->
+                        <Border CornerRadius="10" Background="#12B692FF" BorderBrush="#36B692FF" BorderThickness="1" Padding="18,14">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,10">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                    <Border Width="32" Height="32" CornerRadius="8" Background="{StaticResource PurpleSoftBrush}" Margin="0,0,12,0" VerticalAlignment="Center">
+                                        <TextBlock FontFamily="Segoe Fluent Icons" Text="&#xE99A;" FontSize="16" Foreground="{StaticResource PurpleBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                    </Border>
+                                    <StackPanel Grid.Column="1">
+                                        <TextBlock Text="Antigravity / Gemini AI Performance Coach" FontSize="14.5" FontWeight="SemiBold"/>
+                                        <TextBlock Text="Generates an exact hardware + throttle-reason telemetry brief so Gemini can tune your RTX 5090 OC, 275HX Cross-Loading PL, fans &amp; per-game profiles."
+                                                   FontSize="12" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                </Grid>
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
+                                    <Button Style="{StaticResource Win11AccentButton}" Content="Copy Telemetry Brief &amp; Open Antigravity" Margin="0,0,8,0" Click="CopyBriefAndOpenAntigravity_Click"/>
+                                    <Button x:Name="BtnRunAgy" Style="{StaticResource Win11Button}" Content="Run Live AI Analysis (agy CLI)" Margin="0,0,8,0" Click="RunAgyAnalysis_Click"/>
+                                    <Button Style="{StaticResource Win11Button}" Content="Open Brief File" Click="OpenBriefFile_Click"/>
+                                </StackPanel>
+                                <Border CornerRadius="6" Background="#B80C0F16" BorderBrush="#20FFFFFF" BorderThickness="1" Padding="10">
+                                    <TextBox x:Name="TxtAiOutput" Height="112" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
+                                             Background="Transparent" Foreground="#DCE6F5" BorderThickness="0" FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="12"
+                                             Text="Click 'Copy Telemetry Brief &amp; Open Antigravity' (paste with Ctrl+V in Antigravity so Gemini can analyze &amp; edit profiles directly), or click 'Run Live AI Analysis' for an instant inline recommendation."/>
+                                </Border>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- ==================== PAGE 6: DETECTION, TIMERS & LOGS ==================== -->
+                    <StackPanel x:Name="Page6" Visibility="Collapsed">
+                        <TextBlock Text="Detection, Timers &amp; Logs" FontSize="26" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                        <TextBlock Text="Configure launch/exit timing, monitored library folders, custom executables, ignored Steam AppIDs, and daemon diagnostics."
+                                   FontSize="13" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,0,0,16"/>
+
+                        <!-- Timers -->
+                        <Border CornerRadius="8" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="18,14" Margin="0,0,0,14">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,12">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="210"/><ColumnDefinition Width="50"/></Grid.ColumnDefinitions>
+                                    <StackPanel><TextBlock Text="Game Launch Confirmation Delay" FontSize="13" FontWeight="SemiBold"/><TextBlock Text="Seconds a game stays running before Lockdown engages." FontSize="11.5" Foreground="{StaticResource TextSecondary}"/></StackPanel>
+                                    <Slider x:Name="SldStartConfirm" Grid.Column="1" Style="{StaticResource Win11Slider}" Minimum="0" Maximum="10" TickFrequency="1" IsSnapToTickEnabled="True" ValueChanged="SliderConfigChanged"/>
+                                    <TextBlock x:Name="LblStartConfirm" Grid.Column="2" Text="2s" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                </Grid>
+                                <Grid Margin="0,0,0,12">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="210"/><ColumnDefinition Width="50"/></Grid.ColumnDefinitions>
+                                    <StackPanel><TextBlock Text="Game Exit Restore Debounce" FontSize="13" FontWeight="SemiBold"/><TextBlock Text="Grace window after quitting so game restarts don't flicker." FontSize="11.5" Foreground="{StaticResource TextSecondary}"/></StackPanel>
+                                    <Slider x:Name="SldExitDebounce" Grid.Column="1" Style="{StaticResource Win11Slider}" Minimum="5" Maximum="60" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="SliderConfigChanged"/>
+                                    <TextBlock x:Name="LblExitDebounce" Grid.Column="2" Text="15s" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                </Grid>
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="210"/><ColumnDefinition Width="50"/></Grid.ColumnDefinitions>
+                                    <StackPanel><TextBlock Text="Background Poll Interval" FontSize="13" FontWeight="SemiBold"/><TextBlock Text="Lightweight Win32 Toolhelp32 scan cadence." FontSize="11.5" Foreground="{StaticResource TextSecondary}"/></StackPanel>
+                                    <Slider x:Name="SldPollInterval" Grid.Column="1" Style="{StaticResource Win11Slider}" Minimum="1" Maximum="5" TickFrequency="1" IsSnapToTickEnabled="True" ValueChanged="SliderConfigChanged"/>
+                                    <TextBlock x:Name="LblPollInterval" Grid.Column="2" Text="2s" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Monitored Library Roots -->
+                        <Border CornerRadius="8" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="16,12" Margin="0,0,0,14">
+                            <StackPanel>
+                                <TextBlock Text="Monitored Game Library Folders" FontSize="13.5" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                                <ListBox x:Name="LstGameRoots" Height="106" Background="#0C000000" Foreground="{StaticResource TextPrimary}" BorderBrush="#1EFFFFFF" BorderThickness="1" Margin="0,0,0,8" FontFamily="Cascadia Mono, Consolas" FontSize="12"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                    <TextBox x:Name="TxtNewRoot" Style="{StaticResource Win11TextBox}" Margin="0,0,8,0"/>
+                                    <Button Grid.Column="1" Style="{StaticResource Win11Button}" Content="Browse..." Margin="0,0,8,0" Click="BrowseGameRoot_Click"/>
+                                    <Button Grid.Column="2" Style="{StaticResource Win11Button}" Content="Add" Margin="0,0,8,0" Click="AddGameRoot_Click"/>
+                                    <Button Grid.Column="3" Style="{StaticResource Win11Button}" Content="Remove" Click="RemoveGameRoot_Click"/>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Custom EXEs & Ignored Steam AppIDs -->
+                        <UniformGrid Columns="2" Margin="0,0,0,14">
+                            <Border CornerRadius="8" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="14,12" Margin="0,0,6,0">
+                                <StackPanel>
+                                    <TextBlock Text="Custom Game Executables" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                                    <ListBox x:Name="LstExtraExes" Height="78" Background="#0C000000" Foreground="{StaticResource TextPrimary}" BorderBrush="#1EFFFFFF" BorderThickness="1" Margin="0,0,0,8" FontFamily="Cascadia Mono, Consolas" FontSize="12"/>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                        <TextBox x:Name="TxtNewExe" Style="{StaticResource Win11TextBox}" Margin="0,0,6,0"/>
+                                        <Button Grid.Column="1" Style="{StaticResource Win11Button}" Content="Add" Padding="10,5" Margin="0,0,6,0" Click="AddExtraExe_Click"/>
+                                        <Button Grid.Column="2" Style="{StaticResource Win11Button}" Content="Del" Padding="10,5" Click="RemoveExtraExe_Click"/>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+                            <Border CornerRadius="8" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="14,12" Margin="6,0,0,0">
+                                <StackPanel>
+                                    <TextBlock Text="Ignored Steam AppIDs" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                                    <ListBox x:Name="LstIgnoreAppIds" Height="78" Background="#0C000000" Foreground="{StaticResource TextPrimary}" BorderBrush="#1EFFFFFF" BorderThickness="1" Margin="0,0,0,8" FontFamily="Cascadia Mono, Consolas" FontSize="12"/>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                        <TextBox x:Name="TxtNewAppId" Style="{StaticResource Win11TextBox}" Margin="0,0,6,0"/>
+                                        <Button Grid.Column="1" Style="{StaticResource Win11Button}" Content="Add" Padding="10,5" Margin="0,0,6,0" Click="AddIgnoreAppId_Click"/>
+                                        <Button Grid.Column="2" Style="{StaticResource Win11Button}" Content="Del" Padding="10,5" Click="RemoveIgnoreAppId_Click"/>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+                        </UniformGrid>
+
+                        <!-- Diagnostics & Event Log -->
+                        <Border CornerRadius="8" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="16,12" Margin="0,0,0,10">
+                            <Grid>
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <StackPanel Margin="0,0,14,0">
+                                    <TextBlock Text="Background Service (\LegionGamingModeWatcher)" FontSize="13.5" FontWeight="SemiBold"/>
+                                    <TextBlock x:Name="DiagSummaryText" Text="PID — · Pipe \\.\pipe\LegionGamingMode_v2" FontSize="12" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Button Style="{StaticResource Win11Button}" Content="Open config.json" Margin="0,0,8,0" Click="OpenConfig_Click"/>
+                                    <Button Style="{StaticResource Win11Button}" Content="Restart Daemon" Click="RestartDaemon_Click"/>
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+                        <Border CornerRadius="8" Background="#C80E1117" BorderBrush="#1CFFFFFF" BorderThickness="1" Padding="10">
+                            <DockPanel>
+                                <Grid DockPanel.Dock="Top" Margin="2,0,2,6">
+                                    <TextBlock Text="Daemon Event Log (watcher.log)" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                        <Button Style="{StaticResource Win11Button}" Content="Refresh" Padding="9,3" FontSize="11.5" Margin="0,0,6,0" Click="RefreshLog_Click"/>
+                                        <Button Style="{StaticResource Win11Button}" Content="Open Folder" Padding="9,3" FontSize="11.5" Click="OpenLogFolder_Click"/>
+                                    </StackPanel>
+                                </Grid>
+                                <TextBox x:Name="TxtLog" Height="185" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
+                                         Background="Transparent" Foreground="#CBD5E1" BorderThickness="0" FontFamily="Cascadia Mono, Consolas" FontSize="11.5"/>
+                            </DockPanel>
+                        </Border>
+                    </StackPanel>
+
+                </Grid>
+            </ScrollViewer>
+        </DockPanel>
+    </Grid>
+</Window>

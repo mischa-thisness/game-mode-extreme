@@ -1,0 +1,2410 @@
+"""
+Sovereign Gaming Mode Daemon v2 (Game-Only Full Lockdown) for m-legion-win.
+
+Runs hidden under pythonw.exe via elevated Scheduled Task \\LegionGamingModeWatcher
+(InteractiveToken + HighestAvailable in WinSta0\\Default, ~21 MB RAM, <0.1% CPU).
+
+State machine (binary, game-only):
+  - OFF: Normal desktop. Steam / Epic / Xbox / Battle.net / GOG / Ubisoft / EA / Playnite
+    may stay open all day with ZERO changes to displays, VPN, Hex, power mode, or desktop apps.
+  - LOCKDOWN: Triggered automatically 2s after an actual game launches (Steam RunningAppID or
+    game executable under D:\\Games\\ / standard launcher game roots) OR via manual toggle.
+      Applies Legion Extreme power mode (restoring prior mode on exit), pauses Tailscale Mullvad
+      exit node, pauses Hex (~3 GB VRAM), disables built-in Legion OLED (keeping PG32UCDP only via
+      Win32 CCD), stops Apollo (guarded against active Artemis/SudoVDA remote streaming), WarpKM,
+      KeySight, DeskLux, smart BeamWin (when USB SPDIF is local on Legion), Antigravity (+ full
+      MCP/LS child tree + PeerMesh), PowerToys, Raycast, 1Password, Google Chrome (graceful
+      Restart Manager session save), WSearch, adb, and CrossDeviceResume.
+  - AUTO-RESTORE: 15s after the game process exits, restores everything straight back to normal
+    desktop (dual display Extend, services, VPN exit node, power mode, elevated tray apps, Chrome
+    session, 1Password, and Antigravity silent to system tray at Medium integrity) even while
+    Steam/launchers remain open.
+
+Exposes local Named Pipe IPC (\\\\.\\pipe\\LegionGamingMode_v2) with Authenticated Users R/W ACL so
+non-elevated Raycast scripts, Start Menu shortcuts, and CLI calls control elevated services/tasks
+with zero UAC prompts.
+"""
+
+import base64
+import ctypes
+from ctypes import wintypes
+import json
+import os
+import struct
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import winreg
+from datetime import datetime
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import gaming_telemetry_hw as hw
+
+# ---------------------------------------------------------------------------
+# Paths & Constants
+# ---------------------------------------------------------------------------
+
+USERPROFILE = Path(os.environ.get("USERPROFILE", r"C:\Users\Mischa"))
+LOCALAPPDATA = Path(os.environ.get("LOCALAPPDATA", str(USERPROFILE / "AppData" / "Local")))
+CONFIG_DIR = USERPROFILE / ".config" / "gaming-mode"
+CONFIG_FILE = CONFIG_DIR / "config.json"
+STATE_FILE = LOCALAPPDATA / "legion-gaming-mode.state"
+LOG_DIR = USERPROFILE / ".local" / "state" / "gaming-mode"
+LOG_FILE = LOG_DIR / "watcher.log"
+
+PIPE_NAME = r"\\.\pipe\LegionGamingMode_v2"
+MUTEX_NAME = r"Global\LegionGamingModeWatcherMutex_Mischa"
+
+TS_EXE = r"C:\Program Files\Tailscale\tailscale.exe"
+LLT_EXE = r"C:\Program Files\LenovoLegionToolkit\llt.exe"
+CHROME_EXE = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+ONEPASSWORD_EXE = str(LOCALAPPDATA / "Microsoft" / "WindowsApps" / "1Password.exe")
+BEEPER_EXE = str(LOCALAPPDATA / "Programs" / "BeeperTexts" / "Beeper.exe")
+SPACEWIN_EXE = str(USERPROFILE / "Projects" / "SpaceWin" / "publish" / "spacewin.exe")
+SPACEWIN_DAEMON_EXE = str(USERPROFILE / "Projects" / "SpaceWin" / "publish" / "spacewin-daemon.exe")
+ANTIGRAVITY_EXE = str(LOCALAPPDATA / "Programs" / "Antigravity" / "Antigravity.exe")
+ANTIGRAVITY_TRAY_PYW = str(USERPROFILE / ".gemini" / "antigravity" / "Start-AntigravityTray.pyw")
+AUDIO_HELPER_PS1 = str(USERPROFILE / ".local" / "bin" / "gaming_audio_helper.ps1")
+
+CREATE_NO_WINDOW = 0x08000000
+CREATE_NEW_PROCESS_GROUP = 0x00000200
+
+DEFAULT_CONFIG = {
+    "version": 2,
+    "mode": "game_only_lockdown",
+    "enabled": True,
+    "poll_interval_sec": 2.0,
+    "game_start_confirm_sec": 2.0,
+    "game_exit_debounce_sec": 15.0,
+    "game_path_roots": [
+        "d:\\games\\",
+        "\\steamapps\\common\\",
+        "\\epic games\\",
+        "\\xboxgames\\",
+        "\\gog galaxy\\games\\",
+        "\\ubisoft game launcher\\games\\",
+        "\\ea games\\",
+    ],
+    "ignore_game_path_substrings": [
+        "\\steamworks shared\\",
+        "\\steam controller configs\\",
+        "\\_commonredist\\",
+        "\\directx\\",
+        "\\vcredist\\",
+        "\\epic games\\launcher\\",
+        "\\ubisoft game launcher\\cache\\",
+    ],
+    "ignore_game_exes": [
+        "steam.exe",
+        "steamwebhelper.exe",
+        "steamservice.exe",
+        "steamerrorreporter.exe",
+        "steamerrorreporter64.exe",
+        "gameoverlayui.exe",
+        "gameoverlayui64.exe",
+        "streaming_client.exe",
+        "write_minidump.exe",
+        "epicgameslauncher.exe",
+        "epicwebhelper.exe",
+        "crashreportclient.exe",
+        "crashpad_handler.exe",
+        "unitycrashhandler64.exe",
+        "unitycrashhandler32.exe",
+        "unrealcefsubprocess.exe",
+        "easyanticheat_eos_setup.exe",
+        "easyanticheat_setup.exe",
+        "vcredist_x64.exe",
+        "vcredist_x86.exe",
+        "vc_redist.x64.exe",
+        "vc_redist.x86.exe",
+        "dxsetup.exe",
+        "ueprereqsetup_x64.exe",
+        "setup.exe",
+        "unins000.exe",
+        "installscript.exe",
+        "systeminfosetupassistant.exe",
+    ],
+    "ignore_steam_appids": [228980, 431960, 1070560, 1391110, 1493710, 1628350],
+    "extra_game_exes": [],
+    "actions": {
+        "power_mode": "extreme",
+        "restore_power_mode": True,
+        "pause_tailscale_exit_node": True,
+        "pause_hex": True,
+        "disable_internal_display": True,
+        "stop_apollo": True,
+        "stop_warpkm": True,
+        "stop_keysight": True,
+        "stop_desklux": True,
+        "stop_pixelwin": True,
+        "stop_beam": True,
+        "switch_audio_to_headphones": True,
+        "gaming_audio_output_match": "Headphones (Realtek(R) Audio)",
+        "gaming_audio_input_match": "Microphone (Realtek(R) Audio)",
+        "stop_antigravity": True,
+        "stop_powertoys": True,
+        "stop_spacewin": True,
+        "stop_raycast": True,
+        "stop_1password": True,
+        "stop_beeper": True,
+        "stop_chrome": True,
+        "stop_wsearch": True,
+        "stop_adb": True,
+        "stop_cross_device": True,
+        "restore_all_on_exit": True,
+    },
+    "tuning": {
+        "gpu_oc_enabled": False,
+        "gpu_core_offset_mhz": 0,
+        "gpu_mem_offset_mhz": 0,
+        "gpu_volt_cap_mv": 950,
+        "lock_vram_p0": False,
+        "custom_power_limits_enabled": False,
+        "cpu_pl2_watts": 195,
+        "cpu_pl1_watts": 150,
+        "cpu_cross_load_watts": 90,
+        "cpu_temp_limit_c": 100,
+        "gpu_temp_limit_c": 87,
+        "fan_full_speed": False,
+        "lock_win_key": False,
+        "lock_touchpad": False,
+        "purge_standby_ram": True,
+        "boost_game_priority": True,
+        "pin_launchers_to_ecores": True,
+    },
+    "telemetry": {
+        "record_sessions": True,
+        "record_fps_etw": True,
+        "sample_interval_sec": 1.0,
+        "max_saved_sessions": 40,
+    },
+    "profiles": {},
+}
+
+# Win32 DLL bindings
+kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+user32 = ctypes.WinDLL("user32", use_last_error=True)
+advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+iphlpapi = ctypes.WinDLL("iphlpapi", use_last_error=True)
+
+kernel32.GetCurrentProcess.argtypes = []
+kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+kernel32.OpenProcess.restype = wintypes.HANDLE
+kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+kernel32.CloseHandle.restype = wintypes.BOOL
+kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+kernel32.QueryFullProcessImageNameW.argtypes = [
+    wintypes.HANDLE,
+    wintypes.DWORD,
+    wintypes.LPWSTR,
+    ctypes.POINTER(wintypes.DWORD),
+]
+kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+kernel32.GetTickCount64.argtypes = []
+kernel32.GetTickCount64.restype = ctypes.c_uint64
+kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+kernel32.LocalFree.restype = ctypes.c_void_p
+kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+kernel32.CreateMutexW.restype = wintypes.HANDLE
+
+user32.GetShellWindow.argtypes = []
+user32.GetShellWindow.restype = wintypes.HWND
+user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+user32.IsWindowVisible.argtypes = [wintypes.HWND]
+user32.IsWindowVisible.restype = wintypes.BOOL
+user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+user32.GetClassNameW.restype = ctypes.c_int
+user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+user32.GetWindowTextLengthW.restype = ctypes.c_int
+user32.SendMessageTimeoutW.argtypes = [
+    wintypes.HWND,
+    wintypes.UINT,
+    wintypes.WPARAM,
+    wintypes.LPARAM,
+    wintypes.UINT,
+    wintypes.UINT,
+    ctypes.POINTER(ctypes.c_size_t),
+]
+user32.SendMessageTimeoutW.restype = ctypes.c_size_t
+user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+user32.PostMessageW.restype = wintypes.BOOL
+
+advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+advapi32.OpenProcessToken.restype = wintypes.BOOL
+advapi32.DuplicateTokenEx.argtypes = [
+    wintypes.HANDLE,
+    wintypes.DWORD,
+    ctypes.c_void_p,
+    ctypes.c_int,
+    ctypes.c_int,
+    ctypes.POINTER(wintypes.HANDLE),
+]
+advapi32.DuplicateTokenEx.restype = wintypes.BOOL
+advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+    wintypes.LPCWSTR,
+    wintypes.DWORD,
+    ctypes.POINTER(ctypes.c_void_p),
+    ctypes.POINTER(wintypes.ULONG),
+]
+advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = wintypes.BOOL
+
+iphlpapi.GetExtendedUdpTable.argtypes = [
+    ctypes.c_void_p,
+    ctypes.POINTER(wintypes.DWORD),
+    wintypes.BOOL,
+    wintypes.ULONG,
+    wintypes.INT,
+    wintypes.ULONG,
+]
+iphlpapi.GetExtendedUdpTable.restype = wintypes.DWORD
+iphlpapi.GetExtendedTcpTable.argtypes = [
+    ctypes.c_void_p,
+    ctypes.POINTER(wintypes.DWORD),
+    wintypes.BOOL,
+    wintypes.ULONG,
+    wintypes.INT,
+    wintypes.ULONG,
+]
+iphlpapi.GetExtendedTcpTable.restype = wintypes.DWORD
+
+LOG_DIR.mkdir(parents=True, exist_ok=True)
+CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+_log_lock = threading.Lock()
+
+
+def log(msg: str):
+    ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    line = f"[{ts}] {msg}\n"
+    with _log_lock:
+        try:
+            if LOG_FILE.exists() and LOG_FILE.stat().st_size > 512 * 1024:
+                LOG_FILE.write_text(
+                    LOG_FILE.read_text(encoding="utf-8", errors="ignore")[-128 * 1024:],
+                    encoding="utf-8",
+                )
+            with LOG_FILE.open("a", encoding="utf-8") as f:
+                f.write(line)
+        except Exception:
+            pass
+
+
+def load_config() -> dict:
+    cfg = json.loads(json.dumps(DEFAULT_CONFIG))
+    if CONFIG_FILE.exists():
+        try:
+            raw = json.loads(CONFIG_FILE.read_text(encoding="utf-8-sig"))
+            for k, v in raw.items():
+                if isinstance(v, dict) and isinstance(cfg.get(k), dict):
+                    cfg[k].update(v)
+                else:
+                    cfg[k] = v
+        except Exception as e:
+            log(f"WARN invalid config.json, using defaults: {e}")
+    else:
+        try:
+            CONFIG_FILE.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+    return cfg
+
+
+def get_boot_epoch() -> int:
+    uptime_sec = kernel32.GetTickCount64() / 1000.0
+    return int((time.time() - uptime_sec) // 60) * 60
+
+
+def run_hidden(cmd, timeout=15):
+    try:
+        return subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            creationflags=CREATE_NO_WINDOW,
+        )
+    except Exception as e:
+        log(f"WARN cmd failed {cmd}: {e}")
+        return None
+
+
+# ---------------------------------------------------------------------------
+# Process Enumeration & Tree Helpers (Zero-Subprocess Win32 Toolhelp)
+# ---------------------------------------------------------------------------
+
+TH32CS_SNAPPROCESS = 0x00000002
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+
+class PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wintypes.DWORD),
+        ("cntUsage", wintypes.DWORD),
+        ("th32ProcessID", wintypes.DWORD),
+        ("th32DefaultHeapID", ctypes.c_void_p),
+        ("th32ModuleID", wintypes.DWORD),
+        ("cntThreads", wintypes.DWORD),
+        ("th32ParentProcessID", wintypes.DWORD),
+        ("pcPriClassBase", wintypes.LONG),
+        ("dwFlags", wintypes.DWORD),
+        ("szExeFile", ctypes.c_wchar * 260),
+    ]
+
+
+def snapshot_processes() -> dict:
+    snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    procs = {}
+    if not snap or snap == INVALID_HANDLE_VALUE:
+        return procs
+    try:
+        pe = PROCESSENTRY32W()
+        pe.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+        if kernel32.Process32FirstW(snap, ctypes.byref(pe)):
+            while True:
+                procs[int(pe.th32ProcessID)] = {
+                    "name": pe.szExeFile.lower(),
+                    "ppid": int(pe.th32ParentProcessID),
+                }
+                if not kernel32.Process32NextW(snap, ctypes.byref(pe)):
+                    break
+    finally:
+        kernel32.CloseHandle(snap)
+    return procs
+
+
+def get_process_path(pid: int) -> str:
+    if pid <= 4:
+        return ""
+    h = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not h:
+        return ""
+    try:
+        buf = ctypes.create_unicode_buffer(1024)
+        size = wintypes.DWORD(1024)
+        if kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+            return buf.value
+        return ""
+    finally:
+        kernel32.CloseHandle(h)
+
+
+def collect_descendants(procs: dict, root_pids: set) -> set:
+    children_map = {}
+    for pid, info in procs.items():
+        children_map.setdefault(info["ppid"], []).append(pid)
+    visited = set(root_pids)
+    stack = list(root_pids)
+    while stack:
+        cur = stack.pop()
+        for child in children_map.get(cur, ()):
+            if child not in visited:
+                visited.add(child)
+                stack.append(child)
+    return visited
+
+
+def pids_by_name(procs: dict, names: set) -> set:
+    return {pid for pid, info in procs.items() if info["name"] in names}
+
+
+# ---------------------------------------------------------------------------
+# Unelevated (Medium-Integrity) Process Launcher via explorer.exe Token
+# ---------------------------------------------------------------------------
+
+TOKEN_DUPLICATE = 0x0002
+TOKEN_QUERY = 0x0008
+TOKEN_ASSIGN_PRIMARY = 0x0001
+TOKEN_ADJUST_DEFAULT = 0x0080
+TOKEN_ADJUST_SESSIONID = 0x0100
+TOKEN_ADJUST_PRIVILEGES = 0x0020
+SE_PRIVILEGE_ENABLED = 0x00000002
+SecurityImpersonation = 2
+TokenPrimary = 1
+
+
+class LUID_PRIV(ctypes.Structure):
+    _fields_ = [("LowPart", wintypes.DWORD), ("HighPart", wintypes.LONG)]
+
+
+class LUID_AND_ATTRIBUTES(ctypes.Structure):
+    _fields_ = [("Luid", LUID_PRIV), ("Attributes", wintypes.DWORD)]
+
+
+class TOKEN_PRIVILEGES(ctypes.Structure):
+    _fields_ = [("PrivilegeCount", wintypes.DWORD), ("Privileges", LUID_AND_ATTRIBUTES * 1)]
+
+
+advapi32.LookupPrivilegeValueW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.POINTER(LUID_PRIV)]
+advapi32.LookupPrivilegeValueW.restype = wintypes.BOOL
+advapi32.AdjustTokenPrivileges.argtypes = [
+    wintypes.HANDLE,
+    wintypes.BOOL,
+    ctypes.POINTER(TOKEN_PRIVILEGES),
+    wintypes.DWORD,
+    ctypes.c_void_p,
+    ctypes.c_void_p,
+]
+advapi32.AdjustTokenPrivileges.restype = wintypes.BOOL
+
+
+def _enable_current_privilege(priv_name: str):
+    h_tok = wintypes.HANDLE()
+    if not advapi32.OpenProcessToken(
+        kernel32.GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, ctypes.byref(h_tok)
+    ):
+        return
+    try:
+        luid = LUID_PRIV()
+        if advapi32.LookupPrivilegeValueW(None, priv_name, ctypes.byref(luid)):
+            tp = TOKEN_PRIVILEGES()
+            tp.PrivilegeCount = 1
+            tp.Privileges[0].Luid = luid
+            tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED
+            advapi32.AdjustTokenPrivileges(h_tok, False, ctypes.byref(tp), 0, None, None)
+    finally:
+        kernel32.CloseHandle(h_tok)
+
+
+class STARTUPINFOW(ctypes.Structure):
+    _fields_ = [
+        ("cb", wintypes.DWORD),
+        ("lpReserved", wintypes.LPWSTR),
+        ("lpDesktop", wintypes.LPWSTR),
+        ("lpTitle", wintypes.LPWSTR),
+        ("dwX", wintypes.DWORD),
+        ("dwY", wintypes.DWORD),
+        ("dwXSize", wintypes.DWORD),
+        ("dwYSize", wintypes.DWORD),
+        ("dwXCountChars", wintypes.DWORD),
+        ("dwYCountChars", wintypes.DWORD),
+        ("dwFillAttribute", wintypes.DWORD),
+        ("dwFlags", wintypes.DWORD),
+        ("wShowWindow", wintypes.WORD),
+        ("cbReserved2", wintypes.WORD),
+        ("lpReserved2", ctypes.POINTER(wintypes.BYTE)),
+        ("hStdInput", wintypes.HANDLE),
+        ("hStdOutput", wintypes.HANDLE),
+        ("hStdError", wintypes.HANDLE),
+    ]
+
+
+class PROCESS_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ("hProcess", wintypes.HANDLE),
+        ("hThread", wintypes.HANDLE),
+        ("dwProcessId", wintypes.DWORD),
+        ("dwThreadId", wintypes.DWORD),
+    ]
+
+
+advapi32.CreateProcessWithTokenW.argtypes = [
+    wintypes.HANDLE,
+    wintypes.DWORD,
+    wintypes.LPCWSTR,
+    wintypes.LPWSTR,
+    wintypes.DWORD,
+    ctypes.c_void_p,
+    wintypes.LPCWSTR,
+    ctypes.POINTER(STARTUPINFOW),
+    ctypes.POINTER(PROCESS_INFORMATION),
+]
+advapi32.CreateProcessWithTokenW.restype = wintypes.BOOL
+
+
+def launch_unelevated(app_path: str, cmd_line: str, cwd: str = None, hide_window: bool = False) -> bool:
+    """
+    Launches a process at Medium Integrity (non-elevated) from an elevated daemon
+    by duplicating explorer.exe's primary desktop token.
+    """
+    _enable_current_privilege("SeImpersonatePrivilege")
+    _enable_current_privilege("SeIncreaseQuotaPrivilege")
+    hwnd = user32.GetShellWindow()
+    shell_pid = wintypes.DWORD(0)
+    if hwnd:
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(shell_pid))
+    if not shell_pid.value:
+        procs = snapshot_processes()
+        exp = pids_by_name(procs, {"explorer.exe"})
+        if exp:
+            shell_pid = wintypes.DWORD(next(iter(exp)))
+    if not shell_pid.value:
+        log(f"WARN launch_unelevated: explorer.exe not found for {app_path}")
+        return False
+
+    h_proc = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, shell_pid.value)
+    if not h_proc:
+        log(f"WARN launch_unelevated: OpenProcess(explorer) failed err={ctypes.get_last_error()}")
+        return False
+
+    h_tok = wintypes.HANDLE()
+    h_dup = wintypes.HANDLE()
+    try:
+        if not advapi32.OpenProcessToken(h_proc, TOKEN_DUPLICATE | TOKEN_QUERY, ctypes.byref(h_tok)):
+            log(f"WARN launch_unelevated: OpenProcessToken failed err={ctypes.get_last_error()}")
+            return False
+        access = TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID
+        if not advapi32.DuplicateTokenEx(h_tok, access, None, SecurityImpersonation, TokenPrimary, ctypes.byref(h_dup)):
+            log(f"WARN launch_unelevated: DuplicateTokenEx failed err={ctypes.get_last_error()}")
+            return False
+
+        si = STARTUPINFOW()
+        si.cb = ctypes.sizeof(STARTUPINFOW)
+        si.lpDesktop = "winsta0\\default"
+        if hide_window:
+            si.dwFlags = 0x00000001  # STARTF_USESHOWWINDOW
+            si.wShowWindow = 0  # SW_HIDE
+        pi = PROCESS_INFORMATION()
+        cmd_buf = ctypes.create_unicode_buffer(cmd_line)
+        flags = CREATE_NEW_PROCESS_GROUP | (CREATE_NO_WINDOW if hide_window else 0)
+        ok = advapi32.CreateProcessWithTokenW(
+            h_dup,
+            0,
+            app_path,
+            cmd_buf,
+            flags,
+            None,
+            cwd,
+            ctypes.byref(si),
+            ctypes.byref(pi),
+        )
+        if not ok:
+            log(f"WARN launch_unelevated({app_path}) failed err={ctypes.get_last_error()}")
+            return False
+        kernel32.CloseHandle(pi.hThread)
+        kernel32.CloseHandle(pi.hProcess)
+        return True
+    finally:
+        if h_dup:
+            kernel32.CloseHandle(h_dup)
+        if h_tok:
+            kernel32.CloseHandle(h_tok)
+        kernel32.CloseHandle(h_proc)
+
+
+# ---------------------------------------------------------------------------
+# Win32 CCD Display Topology Engine (PG32UCDP vs Built-In SDC420B)
+# ---------------------------------------------------------------------------
+
+QDC_ONLY_ACTIVE_PATHS = 0x00000002
+SDC_TOPOLOGY_EXTEND = 0x00000004
+SDC_TOPOLOGY_EXTERNAL = 0x00000008
+SDC_USE_SUPPLIED_DISPLAY_CONFIG = 0x00000020
+SDC_VALIDATE = 0x00000040
+SDC_APPLY = 0x00000080
+SDC_ALLOW_CHANGES = 0x00000400
+
+DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME = 1
+DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME = 2
+
+INTERNAL_TECHS = {0x80000000, 6, 11, 13}  # INTERNAL, LVDS, eDP (11), UDI_EMBEDDED
+VIRTUAL_TECHS = {15, 16, 17}  # MIRACAST, INDIRECT_WIRED (SudoVDA=16), INDIRECT_VIRTUAL
+
+
+class LUID(ctypes.Structure):
+    _fields_ = [("LowPart", wintypes.DWORD), ("HighPart", wintypes.LONG)]
+
+
+class DISPLAYCONFIG_RATIONAL(ctypes.Structure):
+    _fields_ = [("Numerator", wintypes.UINT), ("Denominator", wintypes.UINT)]
+
+
+class DISPLAYCONFIG_PATH_SOURCE_INFO(ctypes.Structure):
+    _fields_ = [
+        ("adapterId", LUID),
+        ("id", wintypes.UINT),
+        ("modeInfoIdx", wintypes.UINT),
+        ("statusFlags", wintypes.UINT),
+    ]
+
+
+class DISPLAYCONFIG_PATH_TARGET_INFO(ctypes.Structure):
+    _fields_ = [
+        ("adapterId", LUID),
+        ("id", wintypes.UINT),
+        ("modeInfoIdx", wintypes.UINT),
+        ("outputTechnology", wintypes.UINT),
+        ("rotation", wintypes.UINT),
+        ("scaling", wintypes.UINT),
+        ("refreshRate", DISPLAYCONFIG_RATIONAL),
+        ("scanLineOrdering", wintypes.UINT),
+        ("targetAvailable", wintypes.BOOL),
+        ("statusFlags", wintypes.UINT),
+    ]
+
+
+class DISPLAYCONFIG_PATH_INFO(ctypes.Structure):
+    _fields_ = [
+        ("sourceInfo", DISPLAYCONFIG_PATH_SOURCE_INFO),
+        ("targetInfo", DISPLAYCONFIG_PATH_TARGET_INFO),
+        ("flags", wintypes.UINT),
+    ]
+
+
+class DISPLAYCONFIG_MODE_INFO(ctypes.Structure):
+    _fields_ = [
+        ("infoType", wintypes.UINT),
+        ("id", wintypes.UINT),
+        ("adapterId", LUID),
+        ("data", ctypes.c_byte * 48),
+    ]
+
+
+class DISPLAYCONFIG_DEVICE_INFO_HEADER(ctypes.Structure):
+    _fields_ = [
+        ("type", wintypes.UINT),
+        ("size", wintypes.UINT),
+        ("adapterId", LUID),
+        ("id", wintypes.UINT),
+    ]
+
+
+class DISPLAYCONFIG_TARGET_DEVICE_NAME(ctypes.Structure):
+    _fields_ = [
+        ("header", DISPLAYCONFIG_DEVICE_INFO_HEADER),
+        ("flags", wintypes.UINT),
+        ("outputTechnology", wintypes.UINT),
+        ("edidManufactureId", wintypes.USHORT),
+        ("edidProductCodeId", wintypes.USHORT),
+        ("connectorInstance", wintypes.UINT),
+        ("monitorFriendlyDeviceName", ctypes.c_wchar * 64),
+        ("monitorDevicePath", ctypes.c_wchar * 128),
+    ]
+
+
+class DISPLAYCONFIG_SOURCE_DEVICE_NAME(ctypes.Structure):
+    _fields_ = [
+        ("header", DISPLAYCONFIG_DEVICE_INFO_HEADER),
+        ("viewGdiDeviceName", ctypes.c_wchar * 32),
+    ]
+
+
+user32.GetDisplayConfigBufferSizes.argtypes = [
+    wintypes.UINT,
+    ctypes.POINTER(wintypes.UINT),
+    ctypes.POINTER(wintypes.UINT),
+]
+user32.GetDisplayConfigBufferSizes.restype = wintypes.LONG
+user32.QueryDisplayConfig.argtypes = [
+    wintypes.UINT,
+    ctypes.POINTER(wintypes.UINT),
+    ctypes.c_void_p,
+    ctypes.POINTER(wintypes.UINT),
+    ctypes.c_void_p,
+    ctypes.c_void_p,
+]
+user32.QueryDisplayConfig.restype = wintypes.LONG
+user32.DisplayConfigGetDeviceInfo.argtypes = [ctypes.c_void_p]
+user32.DisplayConfigGetDeviceInfo.restype = wintypes.LONG
+user32.SetDisplayConfig.argtypes = [
+    wintypes.UINT,
+    ctypes.c_void_p,
+    wintypes.UINT,
+    ctypes.c_void_p,
+    wintypes.UINT,
+]
+user32.SetDisplayConfig.restype = wintypes.LONG
+
+
+def query_active_displays() -> list:
+    np = wintypes.UINT(0)
+    nm = wintypes.UINT(0)
+    rc = user32.GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, ctypes.byref(np), ctypes.byref(nm))
+    if rc != 0 or np.value == 0:
+        return []
+    paths = (DISPLAYCONFIG_PATH_INFO * np.value)()
+    modes = (DISPLAYCONFIG_MODE_INFO * max(1, nm.value))()
+    rc = user32.QueryDisplayConfig(
+        QDC_ONLY_ACTIVE_PATHS,
+        ctypes.byref(np),
+        paths,
+        ctypes.byref(nm),
+        modes,
+        None,
+    )
+    if rc != 0:
+        return []
+    out = []
+    for i in range(np.value):
+        p = paths[i]
+        tn = DISPLAYCONFIG_TARGET_DEVICE_NAME()
+        tn.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME
+        tn.header.size = ctypes.sizeof(tn)
+        tn.header.adapterId = p.targetInfo.adapterId
+        tn.header.id = p.targetInfo.id
+        user32.DisplayConfigGetDeviceInfo(ctypes.byref(tn))
+
+        sn = DISPLAYCONFIG_SOURCE_DEVICE_NAME()
+        sn.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME
+        sn.header.size = ctypes.sizeof(sn)
+        sn.header.adapterId = p.sourceInfo.adapterId
+        sn.header.id = p.sourceInfo.id
+        user32.DisplayConfigGetDeviceInfo(ctypes.byref(sn))
+
+        tech = int(p.targetInfo.outputTechnology)
+        dpath = tn.monitorDevicePath or ""
+        fname = tn.monitorFriendlyDeviceName or ""
+        dpath_u = dpath.upper()
+        fname_u = fname.upper()
+        is_virtual = (
+            (tech in VIRTUAL_TECHS)
+            or ("SUDO" in dpath_u)
+            or ("SMK" in dpath_u)
+            or ("ROOT\\DISPLAY" in dpath_u)
+            or ("M-PIXEL" in fname_u)
+            or ("VIRTUAL" in fname_u)
+        )
+        is_internal = (not is_virtual) and ((tech in INTERNAL_TECHS) or ("SDC420B" in dpath_u))
+        is_external = (not is_virtual) and (not is_internal)
+        hz = 0.0
+        if p.targetInfo.refreshRate.Denominator:
+            hz = round(p.targetInfo.refreshRate.Numerator / p.targetInfo.refreshRate.Denominator, 2)
+        out.append({
+            "gdi": sn.viewGdiDeviceName,
+            "name": fname or ("Legion Internal OLED" if is_internal else "Unknown"),
+            "tech": tech,
+            "hz": hz,
+            "path": dpath,
+            "is_internal": is_internal,
+            "is_external": is_external,
+            "is_virtual": is_virtual,
+        })
+    return out
+
+
+def capture_display_config_snapshot() -> dict:
+    """Captures exact active CCD paths + modes so 2- or 3-display layouts (incl. m-pixel) restore faithfully."""
+    np = wintypes.UINT(0)
+    nm = wintypes.UINT(0)
+    rc = user32.GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, ctypes.byref(np), ctypes.byref(nm))
+    if rc != 0 or np.value == 0:
+        return {}
+    paths = (DISPLAYCONFIG_PATH_INFO * np.value)()
+    modes = (DISPLAYCONFIG_MODE_INFO * max(1, nm.value))()
+    rc = user32.QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ctypes.byref(np), paths, ctypes.byref(nm), modes, None)
+    if rc != 0:
+        return {}
+    return {
+        "num_paths": int(np.value),
+        "num_modes": int(nm.value),
+        "paths_b64": base64.b64encode(ctypes.string_at(paths, ctypes.sizeof(paths))).decode("ascii"),
+        "modes_b64": base64.b64encode(ctypes.string_at(modes, ctypes.sizeof(modes))).decode("ascii"),
+    }
+
+
+def _build_single_external_ccd():
+    """
+    Builds a clean compacted 1-path + 2-mode CCD payload keeping ONLY the primary external
+    physical monitor (PG32UCDP) at desktop origin (0,0), removing internal & virtual paths.
+    """
+    np = wintypes.UINT(0)
+    nm = wintypes.UINT(0)
+    rc = user32.GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, ctypes.byref(np), ctypes.byref(nm))
+    if rc != 0 or np.value == 0:
+        return None
+    paths = (DISPLAYCONFIG_PATH_INFO * np.value)()
+    modes = (DISPLAYCONFIG_MODE_INFO * max(1, nm.value))()
+    rc = user32.QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ctypes.byref(np), paths, ctypes.byref(nm), modes, None)
+    if rc != 0:
+        return None
+    displays = query_active_displays()
+    ext_idx = next((i for i, d in enumerate(displays) if d["is_external"]), None)
+    if ext_idx is None or ext_idx >= np.value:
+        return None
+
+    src_idx = paths[ext_idx].sourceInfo.modeInfoIdx
+    tgt_idx = paths[ext_idx].targetInfo.modeInfoIdx
+    c_path = (DISPLAYCONFIG_PATH_INFO * 1)()
+    c_path[0] = paths[ext_idx]
+
+    # Compact to only the surviving monitor's source + target modes and force origin (0,0)
+    if src_idx < nm.value and tgt_idx < nm.value:
+        c_modes = (DISPLAYCONFIG_MODE_INFO * 2)()
+        c_modes[0] = modes[src_idx]
+        c_modes[1] = modes[tgt_idx]
+        raw_d = bytearray(bytes(c_modes[0].data))
+        struct.pack_into("<ii", raw_d, 12, 0, 0)
+        ctypes.memmove(c_modes[0].data, bytes(raw_d), 48)
+        c_path[0].sourceInfo.modeInfoIdx = 0
+        c_path[0].targetInfo.modeInfoIdx = 1
+        return c_path, 2, c_modes, paths, int(np.value), modes, int(nm.value), displays[ext_idx]
+
+    return c_path, int(nm.value), modes, paths, int(np.value), modes, int(nm.value), displays[ext_idx]
+
+
+def validate_display_isolation() -> dict:
+    """Zero-flicker read-only Win32 SDC_VALIDATE check inside the live interactive daemon."""
+    built = _build_single_external_ccd()
+    if not built:
+        return {"ok": False, "error": "No external display active"}
+    c_path, c_nm, c_modes, orig_paths, orig_np, orig_modes, orig_nm, ext_disp = built
+    rc_compact = int(user32.SetDisplayConfig(
+        1, c_path, c_nm, c_modes,
+        SDC_VALIDATE | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES,
+    ))
+    rc_topo_ext = int(user32.SetDisplayConfig(0, None, 0, None, SDC_VALIDATE | SDC_TOPOLOGY_EXTERNAL))
+    rc_restore = int(user32.SetDisplayConfig(
+        orig_np, orig_paths, orig_nm, orig_modes,
+        SDC_VALIDATE | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES,
+    ))
+    return {
+        "ok": (rc_compact == 0 or rc_topo_ext == 0) and rc_restore == 0,
+        "external_display": ext_disp.get("name", ""),
+        "rc_isolate_single_external": rc_compact,
+        "rc_topology_external_fallback": rc_topo_ext,
+        "rc_restore_exact_snapshot": rc_restore,
+    }
+
+
+def set_display_external_only() -> bool:
+    """
+    Isolates strictly the primary physical external monitor (PG32UCDP), disabling BOTH the
+    built-in Legion OLED (SDC420B) and any idle virtual displays (e.g. m-pixel SMKD1CE)
+    at the Win32 CCD / WDDM VidPN level (zero DWM composition / zero GPU scanout waste).
+    """
+    built = _build_single_external_ccd()
+    if built:
+        c_path, c_nm, c_modes, _op, _onp, _om, _onm, ext_disp = built
+        rc_iso = user32.SetDisplayConfig(
+            1, c_path, c_nm, c_modes,
+            SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES
+        )
+        if rc_iso == 0:
+            time.sleep(0.8)
+            after = query_active_displays()
+            ext_active = any(d["is_external"] for d in after)
+            others_active = any(d["is_internal"] or d["is_virtual"] for d in after)
+            log(f"Display isolate {ext_disp.get('name', 'PG32UCDP')} -> ext={ext_active}, others={others_active}, rc={rc_iso}")
+            if ext_active and not others_active:
+                return True
+        else:
+            log(f"WARN SetDisplayConfig(single external) rc={rc_iso}, falling back to SDC_TOPOLOGY_EXTERNAL")
+
+    rc = user32.SetDisplayConfig(0, None, 0, None, SDC_APPLY | SDC_TOPOLOGY_EXTERNAL)
+    if rc != 0:
+        log(f"WARN SetDisplayConfig(EXTERNAL) rc={rc}, trying DisplaySwitch /external")
+        run_hidden([r"C:\Windows\System32\DisplaySwitch.exe", "/external"], timeout=10)
+    time.sleep(0.8)
+    after = query_active_displays()
+    ext_active = any(d["is_external"] for d in after)
+    int_active = any(d["is_internal"] for d in after)
+    log(f"Display switch EXTERNAL -> ext_active={ext_active}, int_active={int_active}, rc={rc}")
+    return ext_active and not int_active
+
+
+def set_display_extend(saved_ccd: dict = None) -> bool:
+    if saved_ccd and saved_ccd.get("paths_b64") and saved_ccd.get("modes_b64"):
+        try:
+            np = int(saved_ccd["num_paths"])
+            nm = int(saved_ccd["num_modes"])
+            p_bytes = base64.b64decode(saved_ccd["paths_b64"])
+            m_bytes = base64.b64decode(saved_ccd["modes_b64"])
+            paths = (DISPLAYCONFIG_PATH_INFO * np)()
+            modes = (DISPLAYCONFIG_MODE_INFO * max(1, nm))()
+            ctypes.memmove(paths, p_bytes, min(len(p_bytes), ctypes.sizeof(paths)))
+            ctypes.memmove(modes, m_bytes, min(len(m_bytes), ctypes.sizeof(modes)))
+            rc_snap = user32.SetDisplayConfig(
+                np, paths, nm, modes,
+                SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES
+            )
+            if rc_snap == 0:
+                time.sleep(0.8)
+                after = query_active_displays()
+                log(f"Display restore exact CCD snapshot -> active={len(after)} displays")
+                if len(after) >= 2:
+                    return True
+            else:
+                log(f"WARN CCD snapshot restore rc={rc_snap}, falling back to SDC_TOPOLOGY_EXTEND")
+        except Exception as e:
+            log(f"WARN CCD snapshot decode failed: {e}")
+
+    rc = user32.SetDisplayConfig(0, None, 0, None, SDC_APPLY | SDC_TOPOLOGY_EXTEND)
+    if rc != 0:
+        log(f"WARN SetDisplayConfig(EXTEND) rc={rc}, trying DisplaySwitch /extend")
+        run_hidden([r"C:\Windows\System32\DisplaySwitch.exe", "/extend"], timeout=10)
+    time.sleep(0.8)
+    after = query_active_displays()
+    ext_active = any(d["is_external"] for d in after)
+    int_active = any(d["is_internal"] for d in after)
+    log(f"Display switch EXTEND -> ext_active={ext_active}, int_active={int_active}, rc={rc}")
+    return ext_active and int_active
+
+
+# ---------------------------------------------------------------------------
+# Apollo Active-Stream Guard & Smart BeamWin Local-SPDIF Check
+# ---------------------------------------------------------------------------
+
+AF_INET = 2
+UDP_TABLE_OWNER_PID = 1
+TCP_TABLE_OWNER_PID_ALL = 5
+MIB_TCP_STATE_ESTAB = 5
+APOLLO_STREAM_UDP_PORTS = {47998, 47999, 48000, 48002, 48010}
+APOLLO_RTSP_PORT = 48010
+
+
+class MIB_UDPROW_OWNER_PID(ctypes.Structure):
+    _fields_ = [
+        ("dwLocalAddr", wintypes.DWORD),
+        ("dwLocalPort", wintypes.DWORD),
+        ("dwOwningPid", wintypes.DWORD),
+    ]
+
+
+class MIB_TCPROW_OWNER_PID(ctypes.Structure):
+    _fields_ = [
+        ("dwState", wintypes.DWORD),
+        ("dwLocalAddr", wintypes.DWORD),
+        ("dwLocalPort", wintypes.DWORD),
+        ("dwRemoteAddr", wintypes.DWORD),
+        ("dwRemotePort", wintypes.DWORD),
+        ("dwOwningPid", wintypes.DWORD),
+    ]
+
+
+def _ntohs_port(dw_port: int) -> int:
+    return ((dw_port & 0xFF) << 8) | ((dw_port >> 8) & 0xFF)
+
+
+def is_apollo_actively_streaming(procs: dict, displays: list) -> tuple:
+    """
+    Detects a live Apollo/Artemis remote stream via sunshine.exe's bound UDP streaming sockets
+    (47998-48010) or established RTSP TCP session (48010). Does NOT false-positive on an idle
+    persistent SudoMaker virtual display (m-pixel) when no client is actually streaming.
+    """
+    sun_pids = pids_by_name(procs, {"sunshine.exe", "apollo.exe"})
+    if not sun_pids:
+        return False, "sunshine not running"
+
+    try:
+        size = wintypes.DWORD(0)
+        iphlpapi.GetExtendedUdpTable(None, ctypes.byref(size), False, AF_INET, UDP_TABLE_OWNER_PID, 0)
+        if size.value > 0:
+            buf = (ctypes.c_byte * size.value)()
+            if iphlpapi.GetExtendedUdpTable(buf, ctypes.byref(size), False, AF_INET, UDP_TABLE_OWNER_PID, 0) == 0:
+                count = ctypes.cast(buf, ctypes.POINTER(wintypes.DWORD)).contents.value
+                row_size = ctypes.sizeof(MIB_UDPROW_OWNER_PID)
+                base_addr = ctypes.addressof(buf) + 4
+                for i in range(count):
+                    row = MIB_UDPROW_OWNER_PID.from_address(base_addr + i * row_size)
+                    if row.dwOwningPid in sun_pids:
+                        port = _ntohs_port(row.dwLocalPort)
+                        if port in APOLLO_STREAM_UDP_PORTS:
+                            return True, f"apollo UDP stream port {port} bound"
+    except Exception as e:
+        log(f"WARN UDP table check failed: {e}")
+
+    try:
+        size = wintypes.DWORD(0)
+        iphlpapi.GetExtendedTcpTable(None, ctypes.byref(size), False, AF_INET, TCP_TABLE_OWNER_PID_ALL, 0)
+        if size.value > 0:
+            buf = (ctypes.c_byte * size.value)()
+            if iphlpapi.GetExtendedTcpTable(buf, ctypes.byref(size), False, AF_INET, TCP_TABLE_OWNER_PID_ALL, 0) == 0:
+                count = ctypes.cast(buf, ctypes.POINTER(wintypes.DWORD)).contents.value
+                row_size = ctypes.sizeof(MIB_TCPROW_OWNER_PID)
+                base_addr = ctypes.addressof(buf) + 4
+                for i in range(count):
+                    row = MIB_TCPROW_OWNER_PID.from_address(base_addr + i * row_size)
+                    if row.dwOwningPid in sun_pids and row.dwState == MIB_TCP_STATE_ESTAB:
+                        port = _ntohs_port(row.dwLocalPort)
+                        if port == APOLLO_RTSP_PORT:
+                            return True, "apollo RTSP session established"
+    except Exception as e:
+        log(f"WARN TCP table check failed: {e}")
+
+    return False, "idle"
+
+
+def inspect_audio_endpoints(cfg: dict) -> dict:
+    act = cfg.get("actions", {})
+    out_match = act.get("gaming_audio_output_match", "Headphones (Realtek(R) Audio)")
+    in_match = act.get("gaming_audio_input_match", "Microphone (Realtek(R) Audio)")
+    if not os.path.exists(AUDIO_HELPER_PS1):
+        return {"ok": False, "error": "gaming_audio_helper.ps1 missing"}
+    r = run_hidden(
+        [
+            "powershell.exe",
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            AUDIO_HELPER_PS1,
+            "-Action",
+            "inspect",
+            "-OutMatch",
+            out_match,
+            "-InMatch",
+            in_match,
+        ],
+        timeout=10,
+    )
+    if r and r.returncode == 0 and r.stdout.strip():
+        try:
+            return json.loads(r.stdout.strip().splitlines()[-1])
+        except Exception as e:
+            log(f"WARN audio inspect parse failed: {e}")
+    return {"ok": False, "error": (r.stderr.strip() if r else "helper failed")}
+
+
+def set_audio_endpoints(out_id: str, in_id: str) -> dict:
+    if not os.path.exists(AUDIO_HELPER_PS1) or (not out_id and not in_id):
+        return {"ok": False, "out_ok": False, "in_ok": False}
+    cmd = [
+        "powershell.exe",
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        AUDIO_HELPER_PS1,
+        "-Action",
+        "set",
+    ]
+    if out_id:
+        cmd.extend(["-OutId", out_id])
+    if in_id:
+        cmd.extend(["-InId", in_id])
+    r = run_hidden(cmd, timeout=10)
+    if r and r.returncode == 0 and r.stdout.strip():
+        try:
+            return json.loads(r.stdout.strip().splitlines()[-1])
+        except Exception as e:
+            log(f"WARN audio set parse failed: {e}")
+    return {"ok": False, "out_ok": False, "in_ok": False}
+
+
+def restore_audio_endpoints(saved_audio: dict) -> bool:
+    if not saved_audio or not os.path.exists(AUDIO_HELPER_PS1):
+        return False
+    dr = saved_audio.get("default_render") or {}
+    dc = saved_audio.get("default_capture") or {}
+    cmd = [
+        "powershell.exe",
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        AUDIO_HELPER_PS1,
+        "-Action",
+        "restore",
+        "-R0", (dr.get("role0") or {}).get("id", ""),
+        "-R1", (dr.get("role1") or {}).get("id", ""),
+        "-R2", (dr.get("role2") or {}).get("id", ""),
+        "-C0", (dc.get("role0") or {}).get("id", ""),
+        "-C1", (dc.get("role1") or {}).get("id", ""),
+        "-C2", (dc.get("role2") or {}).get("id", ""),
+    ]
+    r = run_hidden(cmd, timeout=10)
+    return bool(r and r.returncode == 0)
+
+
+# ---------------------------------------------------------------------------
+# Active Game Detection (Game-Only; Launchers Alone Never Trigger)
+# ---------------------------------------------------------------------------
+
+def get_steam_running_appid() -> int:
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as k:
+            val, _ = winreg.QueryValueEx(k, "RunningAppID")
+            return int(val)
+    except Exception:
+        return 0
+
+
+def detect_active_games(procs: dict, cfg: dict) -> list:
+    games = []
+    ignore_appids = set(cfg.get("ignore_steam_appids", []))
+    appid = get_steam_running_appid()
+    if appid > 0 and appid not in ignore_appids:
+        games.append(f"steam:appid:{appid}")
+
+    roots = [r.lower() for r in cfg.get("game_path_roots", [])]
+    ignore_subs = [s.lower() for s in cfg.get("ignore_game_path_substrings", [])]
+    ignore_exes = {e.lower() for e in cfg.get("ignore_game_exes", [])}
+    extra_exes = {e.lower() for e in cfg.get("extra_game_exes", [])}
+
+    fast_skip = {
+        "system", "registry", "smss.exe", "csrss.exe", "wininit.exe", "services.exe",
+        "lsass.exe", "svchost.exe", "fontdrvhost.exe", "dwm.exe", "winlogon.exe",
+        "explorer.exe", "chrome.exe", "msedgewebview2.exe", "antigravity.exe",
+        "language_server.exe", "node.exe", "python.exe", "pythonw.exe", "conhost.exe",
+        "cmd.exe", "powershell.exe", "pwsh.exe", "windowsterminal.exe", "searchhost.exe",
+        "searchindexer.exe", "runtimebroker.exe", "audiodg.exe", "taskhostw.exe",
+        "sihost.exe", "ctfmon.exe", "wmiprvse.exe", "wudfhost.exe", "tailscaled.exe",
+        "tailscale-ipn.exe", "nvdisplay.container.exe", "msmpeng.exe", "nissrv.exe",
+        "1password.exe", "beeper.exe", "raycast.exe", "powertoys.exe", "beamwin.exe", "warpkmwin.exe",
+        "keysightwin.exe", "deskluxwin.exe", "pixelwin.exe", "gamemodeextreme.exe",
+        "sunshine.exe", "sunshinesvc.exe",
+        "lenovo legion toolkit.exe", "hex.exe", "adb.exe", "steam.exe", "steamwebhelper.exe",
+    }
+
+    seen_game_exes = set()
+    for pid, info in procs.items():
+        name = info["name"]
+        if name in extra_exes and name not in seen_game_exes:
+            seen_game_exes.add(name)
+            games.append(f"exe:{name}")
+            continue
+        if name in fast_skip or name in ignore_exes or name in seen_game_exes:
+            continue
+        path = get_process_path(pid)
+        if not path:
+            continue
+        pl = path.lower()
+        if any(sub in pl for sub in ignore_subs):
+            continue
+        if any(root in pl for root in roots):
+            seen_game_exes.add(name)
+            games.append(f"path:{name}")
+
+    return sorted(games)
+
+
+# ---------------------------------------------------------------------------
+# Service, Scheduled Task, Window & App Control Helpers
+# ---------------------------------------------------------------------------
+
+WM_CLOSE = 0x0010
+WM_QUERYENDSESSION = 0x0011
+WM_ENDSESSION = 0x0016
+ENDSESSION_CLOSEAPP = 0x00000001
+SMTO_ABORTIFHUNG = 0x0002
+
+WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+
+def enum_windows_for_pids(target_pids: set, visible_only: bool = True, class_filter: str = None) -> list:
+    matched = []
+
+    def cb(hwnd, _lparam):
+        if visible_only and not user32.IsWindowVisible(hwnd):
+            return True
+        pid = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if int(pid.value) not in target_pids:
+            return True
+        if class_filter:
+            cbuf = ctypes.create_unicode_buffer(128)
+            user32.GetClassNameW(hwnd, cbuf, 128)
+            if cbuf.value != class_filter:
+                return True
+        matched.append(hwnd)
+        return True
+
+    user32.EnumWindows(WNDENUMPROC(cb), 0)
+    return matched
+
+
+def is_service_running(svc_name: str) -> bool:
+    r = run_hidden(["sc.exe", "query", svc_name], timeout=8)
+    return bool(r and r.returncode == 0 and "RUNNING" in (r.stdout or ""))
+
+
+def stop_service(svc_name: str, wait_sec: float = 8.0) -> bool:
+    if not is_service_running(svc_name):
+        return False
+    run_hidden(["sc.exe", "stop", svc_name], timeout=10)
+    deadline = time.monotonic() + wait_sec
+    while time.monotonic() < deadline:
+        r = run_hidden(["sc.exe", "query", svc_name], timeout=5)
+        if r and "STOPPED" in (r.stdout or ""):
+            return True
+        time.sleep(0.35)
+    return True
+
+
+def start_service(svc_name: str):
+    if not is_service_running(svc_name):
+        run_hidden(["sc.exe", "start", svc_name], timeout=12)
+
+
+def is_scheduled_task_running(task_name: str) -> bool:
+    r = run_hidden(["schtasks.exe", "/Query", "/TN", task_name, "/FO", "LIST"], timeout=6)
+    return bool(r and r.returncode == 0 and "Running" in (r.stdout or ""))
+
+
+def stop_scheduled_task_and_exes(task_name: str, exe_names: set, procs: dict) -> bool:
+    present = bool(pids_by_name(procs, exe_names))
+    if not present and not is_scheduled_task_running(task_name):
+        return False
+    run_hidden(["schtasks.exe", "/End", "/TN", task_name], timeout=8)
+    time.sleep(0.3)
+    for exe in exe_names:
+        run_hidden(["taskkill.exe", "/F", "/IM", exe], timeout=6)
+    return True
+
+
+def start_scheduled_task(task_name: str):
+    run_hidden(["schtasks.exe", "/Run", "/TN", task_name], timeout=10)
+
+
+def kill_process_tree_by_names(root_names: set, procs: dict, graceful_close: bool = False, wait_sec: float = 2.0) -> bool:
+    my_pid = os.getpid()
+    roots = pids_by_name(procs, root_names) - {my_pid}
+    if not roots:
+        return False
+    all_pids = collect_descendants(procs, roots) - {my_pid}
+
+    if graceful_close:
+        for hwnd in enum_windows_for_pids(roots, visible_only=True):
+            user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+        deadline = time.monotonic() + wait_sec
+        while time.monotonic() < deadline:
+            cur = snapshot_processes()
+            if not (roots & set(cur.keys())):
+                break
+            time.sleep(0.25)
+
+    cur = snapshot_processes()
+    for pid in (roots & set(cur.keys())):
+        run_hidden(["taskkill.exe", "/F", "/T", "/PID", str(pid)], timeout=8)
+    cur2 = snapshot_processes()
+    for pid in (all_pids & set(cur2.keys())):
+        run_hidden(["taskkill.exe", "/F", "/PID", str(pid)], timeout=5)
+    return True
+
+
+def stop_chrome_gracefully(procs: dict) -> dict:
+    chrome_pids = pids_by_name(procs, {"chrome.exe"})
+    if not chrome_pids:
+        return {"was_running": False, "had_visible_windows": False}
+
+    vis_hwnds = [
+        h for h in enum_windows_for_pids(chrome_pids, visible_only=True, class_filter="Chrome_WidgetWin_1")
+        if user32.GetWindowTextLengthW(h) > 0
+    ]
+    had_visible = len(vis_hwnds) > 0
+    root_pids = {pid for pid in chrome_pids if procs[pid]["ppid"] not in chrome_pids}
+    target_hwnds = enum_windows_for_pids(root_pids or chrome_pids, visible_only=False, class_filter="Chrome_WidgetWin_1")
+
+    sent = False
+    for hwnd in (vis_hwnds[:1] or target_hwnds[:1]):
+        res = ctypes.c_size_t(0)
+        user32.SendMessageTimeoutW(
+            hwnd, WM_QUERYENDSESSION, 0, ENDSESSION_CLOSEAPP, SMTO_ABORTIFHUNG, 2000, ctypes.byref(res)
+        )
+        user32.SendMessageTimeoutW(
+            hwnd, WM_ENDSESSION, 1, ENDSESSION_CLOSEAPP, SMTO_ABORTIFHUNG, 3000, ctypes.byref(res)
+        )
+        sent = True
+
+    if not sent:
+        for hwnd in vis_hwnds:
+            user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        if not pids_by_name(snapshot_processes(), {"chrome.exe"}):
+            break
+        time.sleep(0.25)
+
+    if pids_by_name(snapshot_processes(), {"chrome.exe"}):
+        run_hidden(["taskkill.exe", "/F", "/IM", "chrome.exe"], timeout=8)
+
+    return {"was_running": True, "had_visible_windows": had_visible}
+
+
+def get_power_mode() -> str:
+    if not os.path.exists(LLT_EXE):
+        return ""
+    r = run_hidden([LLT_EXE, "feature", "get", "power-mode"], timeout=8)
+    if r and r.returncode == 0:
+        lines = (r.stdout or "").strip().splitlines()
+        if lines:
+            return lines[-1].strip().lower()
+    return ""
+
+
+def set_power_mode(mode: str):
+    if mode and os.path.exists(LLT_EXE):
+        run_hidden([LLT_EXE, "feature", "set", "power-mode", mode], timeout=10)
+
+
+def get_current_exit_node() -> str:
+    if not os.path.exists(TS_EXE):
+        return ""
+    r_prefs = run_hidden([TS_EXE, "debug", "prefs"], timeout=8)
+    if r_prefs and r_prefs.returncode == 0:
+        try:
+            prefs = json.loads(r_prefs.stdout)
+            auto_en = prefs.get("AutoExitNode", "")
+            if auto_en:
+                return f"auto:{auto_en}"
+        except Exception:
+            pass
+    r = run_hidden([TS_EXE, "status", "--json"], timeout=8)
+    if r and r.returncode == 0:
+        try:
+            j = json.loads(r.stdout)
+            en = j.get("ExitNodeStatus") or {}
+            en_id = en.get("ID")
+            if en_id:
+                for p in (j.get("Peer") or {}).values():
+                    if p.get("ID") == en_id:
+                        return str(p.get("DNSName", "")).rstrip(".")
+        except Exception:
+            pass
+    return ""
+
+
+# ---------------------------------------------------------------------------
+# Game-Only Full Lockdown Engine (OFF <-> LOCKDOWN)
+# ---------------------------------------------------------------------------
+
+class GamingModeEngine:
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.cfg = load_config()
+        self.boot_epoch = get_boot_epoch()
+        self.started_at = time.monotonic()
+        self.manual_suppressed = False
+        self.last_seen_game_ts = 0.0
+        self.game_first_seen_ts = 0.0
+        self.last_display_guard_ts = 0.0
+        self.nvml = hw.NvmlMonitor()
+        self.cpu_sampler = hw.CpuUtilSampler()
+        self.cpu_sampler.sample_pct()
+        self.recorder = hw.SessionFlightRecorder(
+            self.nvml, float((self.cfg.get("telemetry") or {}).get("sample_interval_sec", 1.0))
+        )
+        self.state = self._load_or_recover_state()
+        self.manual_suppressed = bool(self.state.get("manual_suppressed", False))
+        # Resume Flight Recorder if daemon restarted while a game lockdown was already active
+        if self.state.get("active") and (self.cfg.get("telemetry") or {}).get("record_sessions", True):
+            snap = self.state.get("snapshot") or {}
+            trig = self.state.get("trigger_games") or []
+            target_exes = {g.split(":", 1)[-1].lower() for g in trig if g.startswith(("path:", "exe:"))}
+            self.recorder.start({
+                "game_name": snap.get("game_name", "Game Session"),
+                "profile_key": snap.get("profile_key", ""),
+                "matched_profile_name": snap.get("profile_used", "Global Defaults"),
+                "source": self.state.get("source", "auto"),
+                "ram_freed_mb": float(snap.get("ram_freed_mb", 0.0) or 0.0),
+                "vram_freed_mb": float(snap.get("vram_freed_mb", 0.0) or 0.0),
+                "tuning_applied": {},
+            }, resume_if_recent=True, record_fps_etw=bool((self.cfg.get("telemetry") or {}).get("record_fps_etw", True)), target_exes=target_exes)
+
+    def _default_state(self) -> dict:
+        return {
+            "version": 2,
+            "mode": "game_only_lockdown",
+            "active": False,
+            "source": "",  # auto | manual
+            "boot_epoch": self.boot_epoch,
+            "manual_suppressed": False,
+            "trigger_games": [],
+            "snapshot": {},
+            "updated_at": datetime.now().isoformat(),
+        }
+
+    def _save_state(self):
+        self.state["boot_epoch"] = self.boot_epoch
+        self.state["manual_suppressed"] = self.manual_suppressed
+        self.state["updated_at"] = datetime.now().isoformat()
+        try:
+            STATE_FILE.write_text(json.dumps(self.state, indent=2), encoding="utf-8")
+        except Exception as e:
+            log(f"WARN failed to write state: {e}")
+
+    def _load_or_recover_state(self) -> dict:
+        if not STATE_FILE.exists():
+            return self._default_state()
+        try:
+            raw = json.loads(STATE_FILE.read_text(encoding="utf-8-sig"))
+        except Exception:
+            return self._default_state()
+
+        # If transitioning from legacy Light tier (Steam open, no game), restore VPN/Hex cleanly right away
+        if raw.get("tier") == "light" or (raw.get("version") != 2 and raw.get("active")):
+            light_info = raw.get("light") or raw
+            saved_en = light_info.get("exit_node", "")
+            saved_hex = bool(light_info.get("hex_was_running", False))
+            if saved_en and os.path.exists(TS_EXE):
+                log(f"Clearing legacy Light tier: restoring Tailscale exit node {saved_en!r}")
+                run_hidden([TS_EXE, "set", f"--exit-node={saved_en}"], timeout=12)
+            if saved_hex and not pids_by_name(snapshot_processes(), {"hex.exe"}):
+                log("Clearing legacy Light tier: relaunching Hex via \\Hex-Elevated")
+                start_scheduled_task(r"\Hex-Elevated")
+            st = self._default_state()
+            self.state = st
+            self._save_state()
+            return st
+
+        # Reboot recovery: if saved boot_epoch differs by > 180s, clear stale state & restore VPN
+        saved_boot = int(raw.get("boot_epoch") or 0)
+        if saved_boot and abs(saved_boot - self.boot_epoch) > 180:
+            log(f"Detected fresh Windows boot (saved_boot={saved_boot} != cur={self.boot_epoch}); clearing stale state.")
+            saved_en = (raw.get("snapshot") or {}).get("exit_node", "")
+            if saved_en and os.path.exists(TS_EXE):
+                log(f"Post-reboot recovery: restoring Tailscale exit node {saved_en!r}")
+                run_hidden([TS_EXE, "set", f"--exit-node={saved_en}"], timeout=12)
+            st = self._default_state()
+            self.state = st
+            self._save_state()
+            return st
+
+        # Preserve active lockdown state if daemon restarted mid-lockdown
+        if raw.get("mode") == "game_only_lockdown":
+            return raw
+
+        st = self._default_state()
+        self.state = st
+        self._save_state()
+        return st
+
+    def reload_config(self) -> dict:
+        with self.lock:
+            self.cfg = load_config()
+            log("Reloaded config.json")
+            return {"ok": True, "config_path": str(CONFIG_FILE)}
+
+    def _enter_lockdown(self, games: list, source: str):
+        if self.state.get("active"):
+            self.state["trigger_games"] = sorted(games)
+            if source == "manual":
+                self.state["source"] = "manual"
+            self._save_state()
+            return
+
+        # Resolve game name & merge any matching per-game profile overrides onto global config
+        resolved = hw.resolve_game_identity_and_profile(games, self.cfg)
+        act = resolved["actions"]
+        tun = resolved["tuning"]
+        procs = snapshot_processes()
+        displays = query_active_displays()
+        apollo_streaming, apollo_reason = is_apollo_actively_streaming(procs, displays)
+        audio_info = inspect_audio_endpoints({"actions": act}) if act.get("switch_audio_to_headphones", True) else {}
+
+        ram_before = hw.get_ram_info()
+        nv_before = self.nvml.sample()
+
+        has_ext = any(d["is_external"] for d in displays)
+        has_int = any(d["is_internal"] for d in displays)
+
+        prior_power = get_power_mode()
+        exit_node = get_current_exit_node() if act.get("pause_tailscale_exit_node", True) else ""
+        hex_running = bool(pids_by_name(procs, {"hex.exe"})) if act.get("pause_hex", True) else False
+
+        rec = {
+            "enabled_at": datetime.now().isoformat(),
+            "game_name": resolved["game_name"],
+            "profile_key": resolved["profile_key"],
+            "profile_used": resolved["matched_profile_name"],
+            "prior_power_mode": prior_power,
+            "exit_node": exit_node,
+            "apollo_streaming_guard": apollo_streaming,
+            "apollo_guard_reason": apollo_reason,
+            "display_switched_external": False,
+            "prior_display_ccd": {},
+            "audio_switched_headphones": False,
+            "audio_target_output": "",
+            "audio_target_input": "",
+            "prior_audio": {},
+            "gpu_oc_applied": False,
+            "prior_gpu_core_mhz": 0,
+            "prior_gpu_mem_mhz": 0,
+            "vram_p0_locked": False,
+            "fan_fullspeed_set": False,
+            "win_key_prior": "",
+            "touchpad_prior": "",
+            "ecore_pinned_pids": [],
+            "boosted_game_pids": [],
+            "standby_purged_mb": 0.0,
+            "hex_stopped": False,
+            "apollo_stopped": False,
+            "warpkm_stopped": False,
+            "keysight_stopped": False,
+            "desklux_stopped": False,
+            "pixelwin_stopped": False,
+            "beam_stopped": False,
+            "antigravity_stopped": False,
+            "peermesh_stopped": False,
+            "powertoys_stopped": False,
+            "spacewin_stopped": False,
+            "raycast_stopped": False,
+            "onepassword_stopped": False,
+            "beeper_stopped": False,
+            "chrome_stopped": False,
+            "chrome_had_visible_windows": False,
+            "wsearch_stopped": False,
+            "adb_stopped": False,
+            "cross_device_stopped": False,
+        }
+
+        self.state["active"] = True
+        self.state["source"] = source
+        self.state["trigger_games"] = sorted(games)
+        self.state["snapshot"] = rec
+        self._save_state()
+        # Reset exit-debounce clock AFTER lockdown completes so app shutdown time never eats exit debounce
+        self.last_seen_game_ts = time.monotonic()
+        self.last_display_guard_ts = self.last_seen_game_ts
+
+        # 1. Power Mode, Custom EC Limits, Fan Full-Speed, GPU OC, Gaming Locks & VPN Pause
+        target_power = act.get("power_mode", "extreme")
+        need_godmode = bool(tun.get("custom_power_limits_enabled", False) or tun.get("fan_full_speed", False))
+        if need_godmode:
+            target_power = "godmode"
+        if target_power and prior_power != target_power:
+            set_power_mode(target_power)
+        if need_godmode:
+            hw.set_wmi_custom_limits(
+                pl2=tun.get("cpu_pl2_watts", 195),
+                pl1=tun.get("cpu_pl1_watts", 150),
+                cross=tun.get("cpu_cross_load_watts", 90),
+                cpu_temp=tun.get("cpu_temp_limit_c", 100),
+                gpu_temp=tun.get("gpu_temp_limit_c", 87),
+            )
+        if tun.get("fan_full_speed", False):
+            if hw.set_fan_fullspeed(True).get("ok"):
+                rec["fan_fullspeed_set"] = True
+
+        if tun.get("gpu_oc_enabled", False):
+            core_off = int(tun.get("gpu_core_offset_mhz", 0))
+            mem_off = int(tun.get("gpu_mem_offset_mhz", 0))
+            volt_cap = int(tun.get("gpu_volt_cap_mv", 0) or 0)
+            if core_off != 0 or mem_off != 0 or volt_cap > 0:
+                res_oc = hw.set_gpu_oc(core_off, mem_off, volt_cap)
+                if res_oc.get("ok"):
+                    rec["gpu_oc_applied"] = True
+                    rec["prior_gpu_core_mhz"] = 0
+                    rec["prior_gpu_mem_mhz"] = 0
+                    log(
+                        f"GPU OC applied: core={res_oc.get('applied_core_mhz')} MHz, "
+                        f"mem={res_oc.get('applied_mem_mhz')} MHz, "
+                        f"volt_cap={res_oc.get('applied_volt_cap_mv')} mV (max={res_oc.get('capped_max_mhz')} MHz)"
+                    )
+
+        if tun.get("lock_vram_p0", False):
+            res_p0 = self.nvml.lock_memory_p0()
+            if res_p0.get("ok"):
+                rec["vram_p0_locked"] = True
+                log(f"GDDR7 P0 memory clock locked at {res_p0.get('locked_mhz')} MHz base (+OC)")
+
+        if tun.get("lock_win_key", False):
+            prior_wk = hw.get_llt_feature("win-key")
+            if prior_wk and prior_wk != "on":
+                rec["win_key_prior"] = prior_wk
+                hw.set_llt_feature("win-key", "on")
+        if tun.get("lock_touchpad", False):
+            prior_tp = hw.get_llt_feature("touchpad-lock")
+            if prior_tp and prior_tp != "on":
+                rec["touchpad_prior"] = prior_tp
+                hw.set_llt_feature("touchpad-lock", "on")
+
+        if exit_node and os.path.exists(TS_EXE):
+            run_hidden([TS_EXE, "set", "--exit-node="], timeout=10)
+
+        # 2. Display Topology: disable built-in Legion OLED & idle virtual displays (m-pixel) keeping PG32UCDP only
+        has_non_ext = any(d["is_internal"] or d["is_virtual"] for d in displays)
+        if act.get("disable_internal_display", True):
+            if apollo_streaming:
+                log(f"Display guard: skipping display switch ({apollo_reason})")
+            elif has_ext and has_non_ext:
+                rec["prior_display_ccd"] = capture_display_config_snapshot()
+                rec["display_switched_external"] = set_display_external_only()
+            else:
+                log(f"Display guard: skipping switch (has_ext={has_ext}, has_non_ext={has_non_ext})")
+
+        # 3. Hex (~3 GB VRAM)
+        if hex_running:
+            run_hidden(["schtasks.exe", "/End", "/TN", r"\Hex-Elevated"], timeout=6)
+            run_hidden(["taskkill.exe", "/F", "/IM", "hex.exe"], timeout=6)
+            rec["hex_stopped"] = True
+
+        # 4. ApolloService (guarded against active Artemis/SudoVDA stream)
+        if act.get("stop_apollo", True):
+            if apollo_streaming:
+                log(f"Apollo guard: keeping ApolloService alive ({apollo_reason})")
+            elif is_service_running("ApolloService"):
+                rec["apollo_stopped"] = stop_service("ApolloService")
+                if pids_by_name(snapshot_processes(), {"sunshine.exe"}):
+                    run_hidden(["taskkill.exe", "/F", "/IM", "sunshine.exe"], timeout=6)
+
+        # 5. Elevated Tray Tools (via schtasks /End to suppress RestartOnFailure)
+        if act.get("stop_warpkm", True):
+            rec["warpkm_stopped"] = stop_scheduled_task_and_exes(r"\WarpKM-Peer", {"warpkmwin.exe"}, procs)
+
+        if act.get("stop_keysight", True):
+            rec["keysight_stopped"] = stop_scheduled_task_and_exes(r"\KeySightWin-Tray", {"keysightwin.exe"}, procs)
+
+        if act.get("stop_desklux", True):
+            rec["desklux_stopped"] = stop_scheduled_task_and_exes(r"\DeskLuxWin-Tray", {"deskluxwin.exe"}, procs)
+
+        if act.get("stop_pixelwin", True):
+            rec["pixelwin_stopped"] = stop_scheduled_task_and_exes(r"\PixelWin-Tray", {"pixelwin.exe"}, procs)
+
+        if pids_by_name(procs, {"gamemodeextreme.exe"}):
+            run_hidden(["taskkill.exe", "/F", "/IM", "GameModeExtreme.exe"], timeout=5)
+
+        if act.get("stop_beam", True):
+            rec["beam_stopped"] = stop_scheduled_task_and_exes(r"\BeamWin-Tray", {"beamwin.exe"}, procs)
+
+        # 5b. Switch default audio output + input to headphone jack (guarded against Apollo remote streaming)
+        if act.get("switch_audio_to_headphones", True):
+            if apollo_streaming:
+                log(f"Audio guard: skipping headphone switch ({apollo_reason})")
+            elif audio_info.get("ok"):
+                t_out = audio_info.get("target_output") or {}
+                t_in = audio_info.get("target_input") or {}
+                out_id = t_out.get("id", "")
+                in_id = t_in.get("id", "")
+                if out_id or in_id:
+                    rec["prior_audio"] = {
+                        "default_render": audio_info.get("default_render", {}),
+                        "default_capture": audio_info.get("default_capture", {}),
+                    }
+                    sw = set_audio_endpoints(out_id, in_id)
+                    if sw.get("out_ok") or sw.get("in_ok"):
+                        rec["audio_switched_headphones"] = True
+                        rec["audio_target_output"] = t_out.get("name", "") if sw.get("out_ok") else ""
+                        rec["audio_target_input"] = t_in.get("name", "") if sw.get("in_ok") else ""
+                        log(f"Audio switched -> out={rec['audio_target_output']!r}, in={rec['audio_target_input']!r}")
+                else:
+                    log("Audio guard: headphone jack output/mic not currently plugged in (ACTIVE); leaving audio unchanged")
+
+        # 6. Desktop Productivity Apps
+        if act.get("stop_powertoys", True):
+            pt_exes = {info["name"] for info in procs.values() if info["name"].startswith("powertoys")}
+            if pt_exes:
+                run_hidden(["schtasks.exe", "/End", "/TN", r"\PowerToys\Autorun for Mischa"], timeout=6)
+                rec["powertoys_stopped"] = kill_process_tree_by_names(pt_exes, procs)
+
+        if act.get("stop_spacewin", True):
+            if pids_by_name(procs, {"spacewin-daemon.exe", "spacewin.exe"}) or is_scheduled_task_running(r"\SpaceWin-Tray"):
+                if os.path.exists(SPACEWIN_EXE):
+                    run_hidden([SPACEWIN_EXE, "quit"], timeout=4)
+                    time.sleep(0.3)
+                stop_scheduled_task_and_exes(r"\SpaceWin-Tray", {"spacewin-daemon.exe", "spacewin.exe"}, snapshot_processes())
+                rec["spacewin_stopped"] = True
+
+        if act.get("stop_raycast", True):
+            if pids_by_name(procs, {"raycast.exe", "raycast.uiaccess.exe"}):
+                run_hidden(["schtasks.exe", "/End", "/TN", r"\Raycast\Raycast Open at Login"], timeout=6)
+                rec["raycast_stopped"] = kill_process_tree_by_names({"raycast.exe", "raycast.uiaccess.exe"}, procs)
+
+        if act.get("stop_1password", True):
+            op_exes = {"1password.exe", "1password-browsersupport.exe", "1password-crash-handler.exe"}
+            if pids_by_name(procs, op_exes):
+                rec["onepassword_stopped"] = kill_process_tree_by_names(op_exes, procs)
+
+        if act.get("stop_beeper", True):
+            if pids_by_name(procs, {"beeper.exe"}):
+                rec["beeper_stopped"] = kill_process_tree_by_names(
+                    {"beeper.exe"}, procs, graceful_close=True, wait_sec=2.5
+                )
+
+        if act.get("stop_chrome", True):
+            c_res = stop_chrome_gracefully(procs)
+            rec["chrome_stopped"] = c_res["was_running"]
+            rec["chrome_had_visible_windows"] = c_res["had_visible_windows"]
+
+        # 7. Background Noise & Services
+        if act.get("stop_wsearch", True) and is_service_running("WSearch"):
+            rec["wsearch_stopped"] = stop_service("WSearch")
+
+        if act.get("stop_adb", True) and pids_by_name(procs, {"adb.exe"}):
+            run_hidden(["taskkill.exe", "/F", "/IM", "adb.exe"], timeout=6)
+            rec["adb_stopped"] = True
+
+        if act.get("stop_cross_device", True) and pids_by_name(procs, {"crossdeviceresume.exe"}):
+            run_hidden(["taskkill.exe", "/F", "/IM", "CrossDeviceResume.exe"], timeout=6)
+            rec["cross_device_stopped"] = True
+
+        # 8. Antigravity Ecosystem LAST
+        if act.get("stop_antigravity", True):
+            if is_scheduled_task_running(r"\Antigravity-Tray"):
+                run_hidden(["schtasks.exe", "/End", "/TN", r"\Antigravity-Tray"], timeout=6)
+            if is_scheduled_task_running(r"\AntigravityPeerMesh"):
+                run_hidden(["schtasks.exe", "/End", "/TN", r"\AntigravityPeerMesh"], timeout=8)
+                rec["peermesh_stopped"] = True
+            procs_now = snapshot_processes()
+            if pids_by_name(procs_now, {"antigravity.exe"}):
+                rec["antigravity_stopped"] = kill_process_tree_by_names(
+                    {"antigravity.exe"}, procs_now, graceful_close=True, wait_sec=2.5
+                )
+
+        # 9. CPU & RAM Optimizations (Arrow Lake E-core launcher offload + Game High Priority + 1-shot Standby RAM purge)
+        procs_after = snapshot_processes()
+        topo = hw.get_core_topology()
+        if tun.get("pin_launchers_to_ecores", True) and topo.get("e_mask"):
+            launcher_pids = list(pids_by_name(procs_after, {"steam.exe", "steamwebhelper.exe", "epicgameslauncher.exe", "epicwebhelper.exe"}))
+            if launcher_pids:
+                rec["ecore_pinned_pids"] = hw.pin_pids_to_mask(launcher_pids, topo["e_mask"])
+
+        if tun.get("boost_game_priority", True):
+            game_exes = {g.split(":", 1)[-1].lower() for g in games if g.startswith(("path:", "exe:"))}
+            if game_exes:
+                gpids = list(pids_by_name(procs_after, game_exes))
+                rec["boosted_game_pids"] = hw.set_process_priority_high(gpids)
+
+        if tun.get("purge_standby_ram", True):
+            p_res = hw.purge_standby_ram()
+            rec["standby_purged_mb"] = p_res.get("freed_mb", 0.0)
+
+        # Measure net RAM & VRAM reclaimed & launch Zero-Cost 1 Hz Session Flight Recorder
+        ram_after = hw.get_ram_info()
+        nv_after = self.nvml.sample()
+        ram_freed = max(0.0, round(ram_after["avail_mb"] - ram_before["avail_mb"], 1))
+        vram_freed = 0.0
+        if nv_before.get("ok") and nv_after.get("ok"):
+            vram_freed = max(0.0, round(nv_before["vram_used_mb"] - nv_after["vram_used_mb"], 1))
+        rec["ram_freed_mb"] = ram_freed
+        rec["vram_freed_mb"] = vram_freed
+
+        self.state["snapshot"] = rec
+        self._save_state()
+        # Reset exit-debounce clock AFTER lockdown completes so app shutdown time never eats exit debounce
+        self.last_seen_game_ts = time.monotonic()
+        self.last_display_guard_ts = self.last_seen_game_ts
+
+        tel_cfg = self.cfg.get("telemetry") or {}
+        if tel_cfg.get("record_sessions", True):
+            target_exes = {g.split(":", 1)[-1].lower() for g in games if g.startswith(("path:", "exe:"))}
+            self.recorder.start({
+                "game_name": resolved["game_name"],
+                "profile_key": resolved["profile_key"],
+                "matched_profile_name": resolved["matched_profile_name"],
+                "source": source,
+                "ram_freed_mb": ram_freed,
+                "vram_freed_mb": vram_freed,
+                "tuning_applied": {
+                    "power_mode": target_power,
+                    "gpu_oc_applied": rec["gpu_oc_applied"],
+                    "gpu_core_mhz": tun.get("gpu_core_offset_mhz", 0) if rec["gpu_oc_applied"] else 0,
+                    "gpu_mem_mhz": tun.get("gpu_mem_offset_mhz", 0) if rec["gpu_oc_applied"] else 0,
+                    "gpu_volt_cap_mv": tun.get("gpu_volt_cap_mv", 0) if rec["gpu_oc_applied"] else 0,
+                    "fan_full_speed": rec["fan_fullspeed_set"],
+                    "custom_power_limits": bool(tun.get("custom_power_limits_enabled", False)),
+                },
+            }, record_fps_etw=bool(tel_cfg.get("record_fps_etw", True)), target_exes=target_exes)
+
+        paused = []
+        if rec["display_switched_external"]:
+            paused.append("internal-display")
+        if rec["audio_switched_headphones"]:
+            paused.append("audio->headphones")
+        if rec["gpu_oc_applied"]:
+            paused.append(f"gpu-oc({tun.get('gpu_core_offset_mhz',0):+d}/{tun.get('gpu_mem_offset_mhz',0):+d})")
+        if rec["vram_p0_locked"]:
+            paused.append("vram-p0-lock")
+        if rec["fan_fullspeed_set"]:
+            paused.append("fan-max")
+        if exit_node:
+            paused.append(f"vpn({exit_node})")
+        paused.extend(k.replace("_stopped", "") for k, v in rec.items() if k.endswith("_stopped") and v)
+        log(
+            f"GAMING LOCKDOWN ON ({source}) game={resolved['game_name']!r} profile={resolved['matched_profile_name']!r} | "
+            f"power={prior_power}->{target_power} | freed={ram_freed:.0f}MB RAM / {vram_freed:.0f}MB VRAM | paused=[{', '.join(paused)}]"
+        )
+
+    def _exit_lockdown(self, reason: str):
+        if not self.state.get("active"):
+            return
+
+        saved = dict(self.state.get("snapshot") or {})
+        act = self.cfg.get("actions", {})
+        restore = bool(act.get("restore_all_on_exit", True))
+
+        # 0. Stop Telemetry Flight Recorder & persist session JSON report
+        max_sess = int((self.cfg.get("telemetry") or {}).get("max_saved_sessions", 40))
+        saved_report = self.recorder.stop_and_save(max_saved=max_sess, discard=False)
+        if saved_report:
+            log(f"Saved game session telemetry report: {saved_report}")
+
+        self.state["active"] = False
+        self.state["source"] = ""
+        self.state["trigger_games"] = []
+        self.state["snapshot"] = {}
+        self._save_state()
+
+        restored = []
+
+        # 0b. Restore Hardware Tuning (VRAM P0 Lock, GPU OC, Fan Full-Speed, Win-Key/Touchpad, Launcher E-Core Affinity)
+        if saved.get("vram_p0_locked"):
+            self.nvml.reset_memory_lock()
+            restored.append("vram-p0-reset")
+        if saved.get("gpu_oc_applied"):
+            hw.set_gpu_oc(0, 0, 0)
+            restored.append("gpu-oc(0/0)")
+        if saved.get("fan_fullspeed_set"):
+            hw.set_fan_fullspeed(False)
+            restored.append("fan-auto")
+        if saved.get("win_key_prior"):
+            hw.set_llt_feature("win-key", saved["win_key_prior"])
+            restored.append("win-key")
+        if saved.get("touchpad_prior"):
+            hw.set_llt_feature("touchpad-lock", saved["touchpad_prior"])
+            restored.append("touchpad")
+        ecore_pids = saved.get("ecore_pinned_pids") or []
+        if ecore_pids:
+            topo = hw.get_core_topology()
+            if topo.get("all_mask"):
+                hw.pin_pids_to_mask(ecore_pids, topo["all_mask"])
+                restored.append("cpu-affinity")
+
+        # 1. Restore Dual/Multi Display Layout & Prior Audio Endpoints FIRST (before BeamWin/WarpKM start)
+        if saved.get("display_switched_external"):
+            set_display_extend(saved.get("prior_display_ccd"))
+            restored.append("displays")
+
+        if saved.get("audio_switched_headphones") and saved.get("prior_audio"):
+            if restore_audio_endpoints(saved["prior_audio"]):
+                prev_out = ((saved["prior_audio"].get("default_render") or {}).get("role0") or {}).get("name", "prior")
+                restored.append(f"audio({prev_out})")
+
+        # 2. Power Mode & Tailscale Exit Node
+        prior_power = saved.get("prior_power_mode", "")
+        if act.get("restore_power_mode", True) and prior_power and prior_power != get_power_mode():
+            set_power_mode(prior_power)
+            restored.append(f"power({prior_power})")
+
+        exit_node = saved.get("exit_node", "")
+        if exit_node and os.path.exists(TS_EXE):
+            run_hidden([TS_EXE, "set", f"--exit-node={exit_node}"], timeout=12)
+            restored.append(f"vpn({exit_node})")
+
+        if restore:
+            # 3. Windows Services
+            if saved.get("apollo_stopped"):
+                start_service("ApolloService")
+                restored.append("apollo")
+            if saved.get("wsearch_stopped"):
+                start_service("WSearch")
+                restored.append("wsearch")
+
+            # 4. Elevated Tray Tools via Scheduled Tasks
+            if saved.get("warpkm_stopped"):
+                start_scheduled_task(r"\WarpKM-Peer")
+                restored.append("warpkm")
+            if saved.get("beam_stopped"):
+                start_scheduled_task(r"\BeamWin-Tray")
+                restored.append("beamwin")
+            if saved.get("keysight_stopped"):
+                start_scheduled_task(r"\KeySightWin-Tray")
+                restored.append("keysight")
+            if saved.get("desklux_stopped"):
+                start_scheduled_task(r"\DeskLuxWin-Tray")
+                restored.append("desklux")
+            if saved.get("pixelwin_stopped"):
+                start_scheduled_task(r"\PixelWin-Tray")
+                restored.append("pixelwin")
+            if saved.get("hex_stopped"):
+                start_scheduled_task(r"\Hex-Elevated")
+                restored.append("hex")
+
+            # 5. Desktop Productivity Apps (Medium Integrity)
+            if saved.get("powertoys_stopped"):
+                start_scheduled_task(r"\PowerToys\Autorun for Mischa")
+                restored.append("powertoys")
+            if saved.get("spacewin_stopped"):
+                rc_task = run_hidden(["schtasks.exe", "/Query", "/TN", r"\SpaceWin-Tray"], timeout=5)
+                if rc_task.returncode == 0:
+                    start_scheduled_task(r"\SpaceWin-Tray")
+                elif os.path.exists(SPACEWIN_DAEMON_EXE):
+                    launch_unelevated(SPACEWIN_DAEMON_EXE, f'"{SPACEWIN_DAEMON_EXE}"')
+                restored.append("spacewin")
+            if saved.get("raycast_stopped"):
+                start_scheduled_task(r"\Raycast\Raycast Open at Login")
+                restored.append("raycast")
+            if saved.get("onepassword_stopped") and os.path.exists(ONEPASSWORD_EXE):
+                cmd_exe = r"C:\Windows\System32\cmd.exe"
+                launch_unelevated(cmd_exe, f'cmd.exe /c start "" "{ONEPASSWORD_EXE}" --silent', hide_window=True)
+                restored.append("1password")
+            if saved.get("beeper_stopped") and os.path.exists(BEEPER_EXE):
+                cmd_exe = r"C:\Windows\System32\cmd.exe"
+                launch_unelevated(
+                    cmd_exe,
+                    f'cmd.exe /c start "" "{BEEPER_EXE}"',
+                    cwd=os.path.dirname(BEEPER_EXE),
+                    hide_window=True,
+                )
+                restored.append("beeper")
+            if saved.get("chrome_stopped") and os.path.exists(CHROME_EXE):
+                if saved.get("chrome_had_visible_windows"):
+                    launch_unelevated(CHROME_EXE, f'"{CHROME_EXE}" --restore-last-session')
+                    restored.append("chrome(session)")
+                else:
+                    launch_unelevated(CHROME_EXE, f'"{CHROME_EXE}" --no-startup-window /prefetch:5')
+                    restored.append("chrome(bg)")
+
+            # 6. Antigravity Ecosystem (PeerMesh + Antigravity silent to tray via \Antigravity-Tray)
+            if saved.get("peermesh_stopped"):
+                start_scheduled_task(r"\AntigravityPeerMesh")
+                restored.append("peermesh")
+            if saved.get("antigravity_stopped"):
+                rc_ag = run_hidden(["schtasks.exe", "/Query", "/TN", r"\Antigravity-Tray"], timeout=5)
+                if rc_ag and rc_ag.returncode == 0:
+                    start_scheduled_task(r"\Antigravity-Tray")
+                    restored.append("antigravity(tray)")
+                elif os.path.exists(ANTIGRAVITY_EXE):
+                    launch_unelevated(ANTIGRAVITY_EXE, f'"{ANTIGRAVITY_EXE}"', cwd=os.path.dirname(ANTIGRAVITY_EXE))
+                    restored.append("antigravity")
+
+        log(f"GAMING LOCKDOWN OFF ({reason}) | restored=[{', '.join(restored)}]")
+
+    def _delayed_lockdown(self, games: list, source: str, delay_sec: float):
+        time.sleep(delay_sec)
+        with self.lock:
+            self._enter_lockdown(games, source=source)
+
+    # --- Public Commands (from IPC / CLI / Raycast / Start Menu) ---
+    def handle_command(self, raw_cmd: str) -> dict:
+        cmd = (raw_cmd or "").strip().lower()
+        with self.lock:
+            procs = snapshot_processes()
+            games = detect_active_games(procs, self.cfg)
+            is_active = bool(self.state.get("active"))
+
+            if cmd in ("status", ""):
+                displays = query_active_displays()
+                apollo_s, apollo_r = is_apollo_actively_streaming(procs, displays)
+                return {
+                    "ok": True,
+                    "version": 2,
+                    "mode": "game_only_lockdown",
+                    "enabled": bool(self.cfg.get("enabled", True)),
+                    "active": is_active,
+                    "state": "lockdown" if is_active else "off",
+                    "source": self.state.get("source", ""),
+                    "manual_suppressed": self.manual_suppressed,
+                    "active_games": games,
+                    "daemon_pid": os.getpid(),
+                    "displays": [
+                        {"name": d["name"], "gdi": d["gdi"], "hz": d["hz"], "internal": d["is_internal"], "virtual": d["is_virtual"]}
+                        for d in displays
+                    ],
+                    "apollo_streaming": apollo_s,
+                    "apollo_status": apollo_r,
+                    "snapshot": self.state.get("snapshot", {}),
+                    "uptime_sec": round(time.monotonic() - self.started_at, 1),
+                }
+
+            if cmd in ("dry-run", "inspect"):
+                act = self.cfg.get("actions", {})
+                displays = query_active_displays()
+                apollo_s, apollo_r = is_apollo_actively_streaming(procs, displays)
+                audio = inspect_audio_endpoints(self.cfg)
+                has_ext = any(d["is_external"] for d in displays)
+                has_int = any(d["is_internal"] for d in displays)
+                cur_power = get_power_mode()
+                cur_en = get_current_exit_node()
+
+                would_stop = []
+                target_pwr = act.get("power_mode", "extreme")
+                if target_pwr:
+                    if cur_power and cur_power != target_pwr:
+                        would_stop.append(f"Legion Power Mode: {cur_power} -> {target_pwr} (restores {cur_power} on exit)")
+                    else:
+                        would_stop.append(f"Legion Power Mode: {target_pwr} (already {cur_power or target_pwr})")
+                if act.get("pause_tailscale_exit_node", True) and cur_en:
+                    would_stop.append(f"Tailscale Mullvad Exit Node ({cur_en} -> paused)")
+                if act.get("disable_internal_display", True) and has_ext and any(d["is_internal"] or d["is_virtual"] for d in displays) and not apollo_s:
+                    extra_names = [d["name"] for d in displays if d["is_internal"] or d["is_virtual"]]
+                    would_stop.append(f"Secondary/Virtual Displays ({', '.join(extra_names)} -> PG32UCDP only)")
+                if act.get("switch_audio_to_headphones", True) and audio.get("ok") and not apollo_s:
+                    t_out = audio.get("target_output") or {}
+                    t_in = audio.get("target_input") or {}
+                    cur_out = ((audio.get("default_render") or {}).get("role0") or {}).get("name", "?")
+                    cur_in = ((audio.get("default_capture") or {}).get("role0") or {}).get("name", "?")
+                    if t_out.get("id"):
+                        would_stop.append(f"Audio Output: '{cur_out}' -> '{t_out.get('name')}' (restores on exit)")
+                    else:
+                        would_stop.append("Audio Output: Headphones jack not plugged in (will skip)")
+                    if t_in.get("id"):
+                        would_stop.append(f"Audio Input : '{cur_in}' -> '{t_in.get('name')}' (restores on exit)")
+                    else:
+                        would_stop.append("Audio Input : Headphone jack mic not plugged in (will skip)")
+                if act.get("stop_apollo", True) and is_service_running("ApolloService") and not apollo_s:
+                    would_stop.append("ApolloService (sunshine.exe)")
+                if act.get("pause_hex", True) and pids_by_name(procs, {"hex.exe"}):
+                    would_stop.append("Hex (\\Hex-Elevated, +3 GB VRAM)")
+                if act.get("stop_warpkm", True) and pids_by_name(procs, {"warpkmwin.exe"}):
+                    would_stop.append("WarpKMWin (\\WarpKM-Peer)")
+                if act.get("stop_keysight", True) and pids_by_name(procs, {"keysightwin.exe"}):
+                    would_stop.append("KeySightWin (\\KeySightWin-Tray)")
+                if act.get("stop_desklux", True) and pids_by_name(procs, {"deskluxwin.exe"}):
+                    would_stop.append("DeskLuxWin (\\DeskLuxWin-Tray)")
+                if act.get("stop_pixelwin", True) and pids_by_name(procs, {"pixelwin.exe"}):
+                    would_stop.append("PixelWin (\\PixelWin-Tray)")
+                if act.get("stop_beam", True) and pids_by_name(procs, {"beamwin.exe"}):
+                    would_stop.append("BeamWin (\\BeamWin-Tray — Beam disabled during gaming)")
+                if act.get("stop_antigravity", True) and pids_by_name(procs, {"antigravity.exe"}):
+                    ag_roots = pids_by_name(procs, {"antigravity.exe"})
+                    ag_tree = collect_descendants(procs, ag_roots)
+                    would_stop.append(f"Antigravity.exe + {len(ag_tree) - len(ag_roots)} child MCP/LS procs")
+                if act.get("stop_antigravity", True) and is_scheduled_task_running(r"\AntigravityPeerMesh"):
+                    would_stop.append("AntigravityPeerMesh (peer_daemon.py)")
+                pt_cnt = len([1 for p in procs.values() if p["name"].startswith("powertoys")])
+                if act.get("stop_powertoys", True) and pt_cnt:
+                    would_stop.append(f"PowerToys ({pt_cnt} procs)")
+                if act.get("stop_spacewin", True) and pids_by_name(procs, {"spacewin-daemon.exe", "spacewin.exe"}):
+                    would_stop.append("SpaceWin (virtual workspace daemon)")
+                if act.get("stop_raycast", True) and pids_by_name(procs, {"raycast.exe"}):
+                    would_stop.append("Raycast (+ Node helper)")
+                if act.get("stop_1password", True) and pids_by_name(procs, {"1password.exe"}):
+                    would_stop.append("1Password")
+                if act.get("stop_beeper", True) and pids_by_name(procs, {"beeper.exe"}):
+                    b_cnt = len(pids_by_name(procs, {"beeper.exe"}))
+                    would_stop.append(f"Beeper Desktop ({b_cnt} Electron procs, ~1 GB RAM + GPU)")
+                if act.get("stop_chrome", True) and pids_by_name(procs, {"chrome.exe"}):
+                    vis = [
+                        h for h in enum_windows_for_pids(pids_by_name(procs, {"chrome.exe"}), True, "Chrome_WidgetWin_1")
+                        if user32.GetWindowTextLengthW(h) > 0
+                    ]
+                    would_stop.append(f"Google Chrome ({len(pids_by_name(procs, {'chrome.exe'}))} procs, {len(vis)} visible windows -> session saved)")
+                if act.get("stop_wsearch", True) and is_service_running("WSearch"):
+                    would_stop.append("WSearch (Windows Search service)")
+                if act.get("stop_adb", True) and pids_by_name(procs, {"adb.exe"}):
+                    would_stop.append("adb.exe")
+                if act.get("stop_cross_device", True) and pids_by_name(procs, {"crossdeviceresume.exe"}):
+                    would_stop.append("CrossDeviceResume.exe")
+                return {
+                    "ok": True,
+                    "state": "lockdown" if is_active else "off",
+                    "active_games": games,
+                    "displays": displays,
+                    "apollo_streaming": apollo_s,
+                    "apollo_reason": apollo_r,
+                    "audio_info": audio,
+                    "would_stop_on_lockdown": would_stop,
+                }
+
+            if cmd == "reload":
+                return self.reload_config()
+
+            if cmd == "validate-display":
+                return validate_display_isolation()
+
+            if cmd == "telemetry":
+                nv = self.nvml.sample()
+                wmi = hw.read_wmi_sensors()
+                ram = hw.get_ram_info()
+                topo = hw.get_core_topology()
+                oc = hw.get_gpu_oc()
+                cpu_det = self.cpu_sampler.sample_detailed()
+                pm_bin = hw.find_presentmon_exe()
+                return {
+                    "ok": True,
+                    "nvml": nv,
+                    "wmi": wmi,
+                    "ram": ram,
+                    "cpu_util_pct": cpu_det["cpu_pct"],
+                    "cpu_detailed": cpu_det,
+                    "cpu_topology": topo,
+                    "gpu_oc": oc,
+                    "power_mode": get_power_mode(),
+                    "presentmon_available": bool(pm_bin),
+                    "presentmon_exe": pm_bin,
+                }
+
+            if cmd == "sessions":
+                saved_list = hw.list_saved_sessions(limit=25)
+                live_rep = self.recorder.get_live_report()
+                if live_rep:
+                    saved_list = [live_rep] + saved_list
+                return {"ok": True, "recording": bool(live_rep), "sessions": saved_list}
+
+            if cmd == "save-session-now":
+                max_sess = int((self.cfg.get("telemetry") or {}).get("max_saved_sessions", 40))
+                path = self.recorder.save_checkpoint(max_saved=max_sess)
+                return {"ok": bool(path), "path": path}
+
+            if cmd == "games-catalog":
+                return {"ok": True, "games": hw.discover_installed_games()}
+
+            if cmd == "purge-ram":
+                res = hw.purge_standby_ram()
+                log(f"Manual Standby RAM purge: freed={res.get('freed_mb')} MB (status={res.get('ntstatus')})")
+                return res
+
+            if cmd == "gpu-oc-get":
+                return hw.get_gpu_oc()
+
+            if cmd.startswith("gpu-oc-set "):
+                parts = cmd.split()
+                if len(parts) >= 3:
+                    try:
+                        c_mhz = int(parts[1])
+                        m_mhz = int(parts[2])
+                        v_cap = int(parts[3]) if len(parts) >= 4 else 0
+                        res = hw.set_gpu_oc(c_mhz, m_mhz, v_cap)
+                        log(f"Manual GPU OC set ({c_mhz:+d}/{m_mhz:+d} MHz @ {v_cap} mV) -> {res}")
+                        return res
+                    except Exception as e:
+                        return {"ok": False, "error": str(e)}
+                return {"ok": False, "error": "Usage: gpu-oc-set <core_mhz> <mem_mhz> [volt_cap_mv]"}
+
+            if cmd.startswith("fan-fullspeed "):
+                parts = cmd.split()
+                val = parts[1] in ("1", "on", "true")
+                res = hw.set_fan_fullspeed(val)
+                if self.state.get("active") and isinstance(self.state.get("snapshot"), dict):
+                    self.state["snapshot"]["fan_fullspeed_set"] = bool(val and res.get("ok"))
+                    self._save_state()
+                log(f"Manual Fan FullSpeed={val} -> {res}")
+                return res
+
+            if cmd.startswith("vram-p0-lock "):
+                parts = cmd.split()
+                val = parts[1] in ("1", "on", "true")
+                res = self.nvml.lock_memory_p0() if val else self.nvml.reset_memory_lock()
+                if self.state.get("active") and isinstance(self.state.get("snapshot"), dict):
+                    self.state["snapshot"]["vram_p0_locked"] = bool(val and res.get("ok"))
+                    self._save_state()
+                log(f"Manual VRAM P0 Lock={val} -> {res}")
+                return res
+
+            if cmd in ("on", "lockdown", "lockdown --sync"):
+                self.manual_suppressed = False
+                if cmd == "lockdown --sync":
+                    self._enter_lockdown(games, source="manual")
+                    return {"ok": True, "state": "lockdown", "message": "Gaming Mode LOCKDOWN ON (PG32UCDP Only + All Desktop Apps Paused)"}
+                threading.Thread(
+                    target=self._delayed_lockdown,
+                    args=(games, "manual", 0.45),
+                    daemon=True,
+                ).start()
+                return {"ok": True, "state": "lockdown", "scheduled": True, "message": "Gaming Mode LOCKDOWN engaging (PG32UCDP Only + Pausing Desktop Apps)..."}
+
+            if cmd in ("off", "restore"):
+                self.manual_suppressed = bool(games)
+                if is_active:
+                    self._exit_lockdown("manual restore")
+                self._save_state()
+                return {"ok": True, "state": "off", "message": "Gaming Mode OFF — Full Desktop Restored"}
+
+            if cmd == "toggle":
+                if is_active:
+                    self.manual_suppressed = bool(games)
+                    self._exit_lockdown("manual toggle off")
+                    self._save_state()
+                    return {"ok": True, "state": "off", "message": "Gaming Mode OFF — Full Desktop Restored"}
+                else:
+                    self.manual_suppressed = False
+                    threading.Thread(
+                        target=self._delayed_lockdown,
+                        args=(games, "manual", 0.45),
+                        daemon=True,
+                    ).start()
+                    return {"ok": True, "state": "lockdown", "scheduled": True, "message": "Gaming Mode LOCKDOWN engaging (PG32UCDP Only + Pausing Desktop Apps)..."}
+
+            return {"ok": False, "error": f"Unknown command: {cmd!r}"}
+
+    # --- Automatic Watcher Tick (Game-Only) ---
+    def tick(self):
+        with self.lock:
+            now = time.monotonic()
+            procs = snapshot_processes()
+            games = detect_active_games(procs, self.cfg)
+
+            is_active = bool(self.state.get("active"))
+            source = self.state.get("source", "")
+
+            if games:
+                if self.game_first_seen_ts == 0.0:
+                    self.game_first_seen_ts = now
+                self.last_seen_game_ts = now
+            else:
+                self.game_first_seen_ts = 0.0
+
+            # Clear manual suppression once all games have exited
+            if not games and self.manual_suppressed:
+                self.manual_suppressed = False
+                self._save_state()
+                log("Cleared manual_suppressed (all games closed)")
+
+            # Respect master enabled switch for automatic triggers (manual toggle still works)
+            if not bool(self.cfg.get("enabled", True)):
+                if is_active and source == "auto":
+                    self._exit_lockdown("auto-trigger disabled")
+                return
+
+            if self.manual_suppressed:
+                return
+
+            # Respect explicit manual lockdown until toggled off by user
+            if source == "manual" and is_active:
+                return
+
+            game_confirm = float(self.cfg.get("game_start_confirm_sec", 2.0))
+            game_debounce = float(self.cfg.get("game_exit_debounce_sec", 15.0))
+
+            if games:
+                if not is_active and (now - self.game_first_seen_ts) >= game_confirm:
+                    self._enter_lockdown(games, source="auto")
+                elif is_active:
+                    if sorted(games) != self.state.get("trigger_games"):
+                        self.state["trigger_games"] = sorted(games)
+                        self._save_state()
+                        self.recorder.update_target_exes(
+                            {g.split(":", 1)[-1].lower() for g in games if g.startswith(("path:", "exe:"))}
+                        )
+                    # Active-Lockdown Display Isolation Guard:
+                    # If exclusive-fullscreen exit (e.g. 3DMark/DX12) or a GPU driver reset wakes the
+                    # built-in OLED mid-session, automatically re-isolate PG32UCDP within 4s.
+                    snap = self.state.get("snapshot") or {}
+                    if snap.get("display_switched_external") and (now - self.last_display_guard_ts) >= 4.0:
+                        self.last_display_guard_ts = now
+                        cur_disp = query_active_displays()
+                        if any(d["is_external"] for d in cur_disp) and any(d["is_internal"] or d["is_virtual"] for d in cur_disp):
+                            apollo_s, _ = is_apollo_actively_streaming(procs, cur_disp)
+                            if not apollo_s:
+                                log("Display isolation guard: secondary/internal display woke mid-lockdown — re-isolating PG32UCDP")
+                                set_display_external_only()
+                return
+
+            # No active game running — auto-restore after exit debounce
+            if is_active and source == "auto":
+                if self.last_seen_game_ts == 0.0:
+                    self.last_seen_game_ts = now
+                elif (now - self.last_seen_game_ts) >= game_debounce:
+                    self._exit_lockdown("game exited")
+
+
+# ---------------------------------------------------------------------------
+# Elevated Named Pipe IPC Server (Authenticated Users R/W, Zero UAC)
+# ---------------------------------------------------------------------------
+
+PIPE_ACCESS_DUPLEX = 0x00000003
+PIPE_TYPE_BYTE = 0x00000000
+PIPE_READMODE_BYTE = 0x00000000
+PIPE_WAIT = 0x00000000
+SDDL_REVISION_1 = 1
+ERROR_PIPE_CONNECTED = 535
+
+
+class SECURITY_ATTRIBUTES(ctypes.Structure):
+    _fields_ = [
+        ("nLength", wintypes.DWORD),
+        ("lpSecurityDescriptor", ctypes.c_void_p),
+        ("bInheritHandle", wintypes.BOOL),
+    ]
+
+
+kernel32.CreateNamedPipeW.argtypes = [
+    wintypes.LPCWSTR,
+    wintypes.DWORD,
+    wintypes.DWORD,
+    wintypes.DWORD,
+    wintypes.DWORD,
+    wintypes.DWORD,
+    wintypes.DWORD,
+    ctypes.POINTER(SECURITY_ATTRIBUTES),
+]
+kernel32.CreateNamedPipeW.restype = wintypes.HANDLE
+kernel32.ConnectNamedPipe.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+kernel32.ConnectNamedPipe.restype = wintypes.BOOL
+kernel32.DisconnectNamedPipe.argtypes = [wintypes.HANDLE]
+kernel32.DisconnectNamedPipe.restype = wintypes.BOOL
+kernel32.ReadFile.argtypes = [
+    wintypes.HANDLE,
+    ctypes.c_void_p,
+    wintypes.DWORD,
+    ctypes.POINTER(wintypes.DWORD),
+    ctypes.c_void_p,
+]
+kernel32.ReadFile.restype = wintypes.BOOL
+kernel32.WriteFile.argtypes = [
+    wintypes.HANDLE,
+    ctypes.c_void_p,
+    wintypes.DWORD,
+    ctypes.POINTER(wintypes.DWORD),
+    ctypes.c_void_p,
+]
+kernel32.WriteFile.restype = wintypes.BOOL
+kernel32.FlushFileBuffers.argtypes = [wintypes.HANDLE]
+kernel32.FlushFileBuffers.restype = wintypes.BOOL
+
+
+def run_ipc_server(engine: GamingModeEngine):
+    sddl = "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)"
+    sd_ptr = ctypes.c_void_p()
+    if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        sddl, SDDL_REVISION_1, ctypes.byref(sd_ptr), None
+    ):
+        log(f"ERROR IPC SDDL parse failed err={ctypes.get_last_error()}")
+        return
+
+    sa = SECURITY_ATTRIBUTES()
+    sa.nLength = ctypes.sizeof(SECURITY_ATTRIBUTES)
+    sa.lpSecurityDescriptor = sd_ptr
+    sa.bInheritHandle = False
+
+    log(f"IPC server listening on {PIPE_NAME}")
+    try:
+        while True:
+            pipe = kernel32.CreateNamedPipeW(
+                PIPE_NAME,
+                PIPE_ACCESS_DUPLEX,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                8,
+                65536,
+                65536,
+                0,
+                ctypes.byref(sa),
+            )
+            if not pipe or pipe == INVALID_HANDLE_VALUE:
+                log(f"WARN CreateNamedPipeW failed err={ctypes.get_last_error()}")
+                time.sleep(1.0)
+                continue
+            try:
+                connected = kernel32.ConnectNamedPipe(pipe, None)
+                if not connected and ctypes.get_last_error() != ERROR_PIPE_CONNECTED:
+                    continue
+                buf = ctypes.create_string_buffer(4096)
+                read_n = wintypes.DWORD(0)
+                if kernel32.ReadFile(pipe, buf, 4096, ctypes.byref(read_n), None) and read_n.value > 0:
+                    req = buf.raw[:read_n.value].decode("utf-8", errors="ignore").strip()
+                    try:
+                        resp = engine.handle_command(req)
+                    except Exception as e:
+                        log(f"ERROR handling IPC cmd {req!r}: {e}")
+                        resp = {"ok": False, "error": str(e)}
+                    payload = (json.dumps(resp) + "\n").encode("utf-8")
+                    written = wintypes.DWORD(0)
+                    kernel32.WriteFile(pipe, payload, len(payload), ctypes.byref(written), None)
+                    kernel32.FlushFileBuffers(pipe)
+                kernel32.DisconnectNamedPipe(pipe)
+            except Exception as e:
+                log(f"WARN IPC loop error: {e}")
+            finally:
+                kernel32.CloseHandle(pipe)
+    finally:
+        kernel32.LocalFree(sd_ptr)
+
+
+# ---------------------------------------------------------------------------
+# Entry Point
+# ---------------------------------------------------------------------------
+
+def main():
+    try:
+        mutex = kernel32.CreateMutexW(None, False, MUTEX_NAME)
+        if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+            return
+
+        engine = GamingModeEngine()
+        ipc_thread = threading.Thread(target=run_ipc_server, args=(engine,), daemon=True)
+        ipc_thread.start()
+
+        log("Sovereign Gaming Mode Daemon v2 started (Game-Only Full Lockdown — launchers alone untouched).")
+        while True:
+            try:
+                engine.tick()
+            except Exception as e:
+                log(f"ERROR in watcher tick: {e}\n{traceback.format_exc()}")
+            time.sleep(float(engine.cfg.get("poll_interval_sec", 2.0)))
+    except Exception:
+        log(f"FATAL daemon startup error:\n{traceback.format_exc()}")
+        raise
+
+
+if __name__ == "__main__":
+    main()

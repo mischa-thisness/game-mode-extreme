@@ -1,0 +1,36 @@
+# .NET / WPF Build & Publish Outputs
+bin/
+obj/
+publish/
+*.exe
+*.dll
+*.pdb
+*.user
+*.suo
+*.cache
+.vs/
+
+# Python caches
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+
+# Runtime state, telemetry sessions, logs & secrets (NEVER commit)
+*.log
+*.state
+*.tmp
+*.keystore
+*.jks
+*.p12
+*.pem
+*.key
+*.dpapi
+.env
+.env.*
+active_live_session.json
+latest_ai_brief.md
+sessions/
+.DS_Store
+Thumbs.db

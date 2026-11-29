@@ -1,0 +1,1062 @@
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Shapes;
+using System.Windows.Threading;
+using GameModeExtremeWin.Models;
+using GameModeExtremeWin.Services;
+using CheckBox = System.Windows.Controls.CheckBox;
+using Clipboard = System.Windows.Clipboard;
+using MessageBox = System.Windows.MessageBox;
+using Path = System.IO.Path;
+
+namespace GameModeExtremeWin.UI;
+
+public partial class MainWindow : Window
+{
+    private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
+    private const int DWMWA_CAPTION_COLOR = 35;
+    private const int DWMWA_SYSTEMBACKDROP_TYPE = 38;
+    private const int DWMSBT_MAINWINDOW = 2;
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+    private readonly bool _previewMode;
+    private GamingModeConfig _cfg;
+    private bool _suppressSave;
+    private int _activeNav;
+    private readonly DispatcherTimer _pollTimer;
+    private readonly Dictionary<string, (CheckBox Toggle, TextBlock LiveBadge, Border LivePill)> _appRows = new();
+    private LocalAudioInventory _audioInv = new();
+    private TelemetrySnapshotDto? _lastTelemetry;
+    private List<InstalledGameDto> _installedGames = new();
+    private List<GameSessionReportDto> _sessions = new();
+    private GameSessionReportDto? _selectedSession;
+
+    public MainWindow(bool previewMode = false)
+    {
+        _previewMode = previewMode;
+        InitializeComponent();
+        _cfg = GamingModeConfig.Load();
+        BuildAppToggleCards();
+        BindConfigToUi();
+        SelectNavIndex(0);
+
+        _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+        _pollTimer.Tick += async (_, _) =>
+        {
+            await RefreshLiveStateAsync(includeDryRun: false);
+            if (_activeNav == 0 || _activeNav == 1 || _activeNav == 5)
+                await RefreshTelemetryAsync();
+            if (_activeNav == 5)
+                await RefreshSessionsAsync();
+        };
+    }
+
+    private async void Window_Loaded(object sender, RoutedEventArgs e)
+    {
+        ApplyWin11MicaChrome();
+        RefreshWindowsGameModeBanner();
+        RefreshAudioDropdowns();
+        await RefreshLiveStateAsync(includeDryRun: true);
+        await RefreshTelemetryAsync();
+        await RefreshInstalledGamesAsync();
+        await RefreshSessionsAsync();
+        TxtLog.Text = DaemonClient.TailLog();
+        if (!_previewMode) _pollTimer.Start();
+    }
+
+    private void ApplyWin11MicaChrome()
+    {
+        try
+        {
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd == IntPtr.Zero) return;
+            int dark = 1;
+            DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
+            int captionColor = 0x00261F1C;
+            DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, ref captionColor, sizeof(int));
+            int backdrop = DWMSBT_MAINWINDOW;
+            DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, ref backdrop, sizeof(int));
+        }
+        catch { }
+    }
+
+    public void SelectNavIndex(int idx)
+    {
+        _activeNav = idx;
+        var pages = new FrameworkElement[] { Page0, Page1, Page2, Page3, Page4, Page5, Page6 };
+        var inds = new FrameworkElement[] { NavInd0, NavInd1, NavInd2, NavInd3, NavInd4, NavInd5, NavInd6 };
+        var btns = new System.Windows.Controls.Button[] { NavBtn0, NavBtn1, NavBtn2, NavBtn3, NavBtn4, NavBtn5, NavBtn6 };
+
+        for (int i = 0; i < pages.Length; i++)
+        {
+            bool sel = i == idx;
+            pages[i].Visibility = sel ? Visibility.Visible : Visibility.Collapsed;
+            inds[i].Visibility = sel ? Visibility.Visible : Visibility.Collapsed;
+            btns[i].Background = sel ? new SolidColorBrush(System.Windows.Media.Color.FromArgb(24, 255, 255, 255)) : System.Windows.Media.Brushes.Transparent;
+            btns[i].Foreground = sel
+                ? (System.Windows.Media.Brush)FindResource("TextPrimary")
+                : (System.Windows.Media.Brush)FindResource("TextSecondary");
+            btns[i].FontWeight = sel ? FontWeights.SemiBold : FontWeights.Normal;
+        }
+
+        if (idx == 5) DrawSparkline(_selectedSession);
+        if (idx == 6) TxtLog.Text = DaemonClient.TailLog();
+    }
+
+    private void NavBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.Button b && int.TryParse(b.Tag?.ToString(), out int idx))
+            SelectNavIndex(idx);
+    }
+
+    // -----------------------------------------------------------------------
+    // Dynamic Fluent Cards for Apps & Services
+    // -----------------------------------------------------------------------
+
+    private void BuildAppToggleCards()
+    {
+        AppsGroupTray.Children.Clear();
+        AppsGroupDesktop.Children.Clear();
+        AppsGroupServices.Children.Clear();
+        _appRows.Clear();
+
+        AddAppCard(AppsGroupTray, "beam", "\uE7F5", "BeamWin (Sonos Beam & BeamLink)", "Stops WASAPI mixer, UDP bridge & volume-key hook; headphone jack takes over.", () => _cfg.Actions.StopBeam, v => _cfg.Actions.StopBeam = v);
+        AddAppCard(AppsGroupTray, "warpkm", "\uE977", "WarpKMWin (Cross-Machine KVM)", "Removes global low-level mouse/keyboard hooks & stops peer polling.", () => _cfg.Actions.StopWarpKm, v => _cfg.Actions.StopWarpKm = v);
+        AddAppCard(AppsGroupTray, "keysight", "\uE765", "KeySightWin (Shortcut HUD & Trainer)", "Removes global keyboard hook & UI Automation overlay overhead.", () => _cfg.Actions.StopKeySight, v => _cfg.Actions.StopKeySight = v);
+        AddAppCard(AppsGroupTray, "desklux", "\uE706", "DeskLuxWin (3-Display Brightness Sync)", "Stops WMI display watcher & GPU tray surface while single-screen gaming.", () => _cfg.Actions.StopDeskLux, v => _cfg.Actions.StopDeskLux = v);
+        AddAppCard(AppsGroupTray, "pixelwin", "\uE8EA", "PixelWin (Pixel 10 Pro XL Tray Bridge)", "Pauses Pixel companion tray app and restores via \\PixelWin-Tray on exit.", () => _cfg.Actions.StopPixelWin, v => _cfg.Actions.StopPixelWin = v);
+        AddAppCard(AppsGroupTray, "hex", "\uE720", "Hex Voice Dictation (~3 GB VRAM)", "Frees ~2.95 GB of RTX 5090 VRAM & CUDA context; resumes via \\Hex-Elevated.", () => _cfg.Actions.PauseHex, v => _cfg.Actions.PauseHex = v);
+
+        AddAppCard(AppsGroupDesktop, "antigravity", "\uE99A", "Antigravity + MCP Fleet + PeerMesh", "Shuts down Antigravity.exe, child Node/Python MCP servers & PeerMesh (~4.5 GB RAM); restores silently to system tray.", () => _cfg.Actions.StopAntigravity, v => _cfg.Actions.StopAntigravity = v);
+        AddAppCard(AppsGroupDesktop, "chrome", "\uE774", "Google Chrome (Graceful Session Save)", "Closes cleanly via Windows Restart Manager so all windows/tabs restore with --restore-last-session (~4+ GB RAM).", () => _cfg.Actions.StopChrome, v => _cfg.Actions.StopChrome = v);
+        AddAppCard(AppsGroupDesktop, "powertoys", "\uE90F", "Microsoft PowerToys", "Stops Peek, QuickAccess, FancyZones & LightSwitch (frees 3 GPU contexts).", () => _cfg.Actions.StopPowerToys, v => _cfg.Actions.StopPowerToys = v);
+        AddAppCard(AppsGroupDesktop, "spacewin", "\uE7F4", "SpaceWin (Virtual Workspaces Daemon)", "Stops spacewin-daemon cleanly and relaunches at Medium integrity on exit.", () => _cfg.Actions.StopSpaceWin, v => _cfg.Actions.StopSpaceWin = v);
+        AddAppCard(AppsGroupDesktop, "raycast", "\uE721", "Raycast + Node Extension Host", "Frees ~490 MB RAM + GPU context; restores via login task on quit.", () => _cfg.Actions.StopRaycast, v => _cfg.Actions.StopRaycast = v);
+        AddAppCard(AppsGroupDesktop, "1password", "\uE72E", "1Password Background App", "Frees ~450 MB RAM + GPU context; restores silently at Medium integrity.", () => _cfg.Actions.Stop1Password, v => _cfg.Actions.Stop1Password = v);
+        AddAppCard(AppsGroupDesktop, "beeper", "\uE8BD", "Beeper Desktop (Electron)", "Frees ~990 MB RAM + Electron GPU & AudioService procs; restores on quit.", () => _cfg.Actions.StopBeeper, v => _cfg.Actions.StopBeeper = v);
+
+        AddAppCard(AppsGroupServices, "apollo", "\uE7F8", "ApolloService (Remote Streaming Host)", "Stops sunshine.exe; automatically kept alive if streaming via Artemis/SudoVDA.", () => _cfg.Actions.StopApollo, v => _cfg.Actions.StopApollo = v);
+        AddAppCard(AppsGroupServices, "wsearch", "\uE721", "Windows Search Indexing (WSearch)", "Pauses background SearchIndexer NVMe I/O during gameplay.", () => _cfg.Actions.StopWSearch, v => _cfg.Actions.StopWSearch = v);
+        AddAppCard(AppsGroupServices, "adb", "\uE756", "Android Debug Bridge (adb.exe)", "Stops idle ADB daemon (auto-restarts on demand later).", () => _cfg.Actions.StopAdb, v => _cfg.Actions.StopAdb = v);
+        AddAppCard(AppsGroupServices, "crossdevice", "\uE8EA", "Windows CrossDeviceResume", "Terminates idle background GPU process.", () => _cfg.Actions.StopCrossDevice, v => _cfg.Actions.StopCrossDevice = v);
+    }
+
+    private void AddAppCard(System.Windows.Controls.Panel parent, string key, string iconGlyph, string title, string subtitle, Func<bool> getter, Action<bool> setter)
+    {
+        var card = new Border
+        {
+            CornerRadius = new CornerRadius(8),
+            Background = (System.Windows.Media.Brush)FindResource("CardBg"),
+            BorderBrush = (System.Windows.Media.Brush)FindResource("CardBorder"),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(16, 11, 16, 11),
+            Margin = new Thickness(0, 0, 0, 6),
+        };
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var glyph = new TextBlock
+        {
+            FontFamily = new System.Windows.Media.FontFamily("Segoe Fluent Icons"),
+            Text = iconGlyph,
+            FontSize = 17,
+            Foreground = (System.Windows.Media.Brush)FindResource("AccentBrush"),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 14, 0),
+            Width = 20,
+            TextAlignment = TextAlignment.Center,
+        };
+        Grid.SetColumn(glyph, 0);
+        grid.Children.Add(glyph);
+
+        var textCol = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
+        textCol.Children.Add(new TextBlock { Text = title, FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = (System.Windows.Media.Brush)FindResource("TextPrimary") });
+        textCol.Children.Add(new TextBlock { Text = subtitle, FontSize = 11.8, Foreground = (System.Windows.Media.Brush)FindResource("TextSecondary"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 1, 0, 0) });
+        Grid.SetColumn(textCol, 1);
+        grid.Children.Add(textCol);
+
+        var pillText = new TextBlock { Text = "Stopped", FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = (System.Windows.Media.Brush)FindResource("TextMuted") };
+        var pill = new Border
+        {
+            CornerRadius = new CornerRadius(9),
+            Background = new SolidColorBrush(System.Windows.Media.Color.FromArgb(20, 255, 255, 255)),
+            Padding = new Thickness(8, 2, 8, 2),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 14, 0),
+            Child = pillText,
+        };
+        Grid.SetColumn(pill, 2);
+        grid.Children.Add(pill);
+
+        var chk = new CheckBox { Style = (Style)FindResource("Win11Toggle"), IsChecked = getter() };
+        chk.Checked += (_, _) => { if (!_suppressSave) { setter(true); _ = SaveAndSyncAsync(); } };
+        chk.Unchecked += (_, _) => { if (!_suppressSave) { setter(false); _ = SaveAndSyncAsync(); } };
+        Grid.SetColumn(chk, 3);
+        grid.Children.Add(chk);
+
+        card.Child = grid;
+        parent.Children.Add(card);
+        _appRows[key] = (chk, pillText, pill);
+    }
+
+    // -----------------------------------------------------------------------
+    // Bind Config <-> UI
+    // -----------------------------------------------------------------------
+
+    private void BindConfigToUi()
+    {
+        _suppressSave = true;
+        try
+        {
+            ChkMasterEnabledOverview.IsChecked = _cfg.Enabled;
+            ChkDisableInternalDisplay.IsChecked = _cfg.Actions.DisableInternalDisplay;
+            ChkSwitchAudioHeadphones.IsChecked = _cfg.Actions.SwitchAudioToHeadphones;
+            ChkRestorePowerMode.IsChecked = _cfg.Actions.RestorePowerMode;
+            ChkPauseTailscale.IsChecked = _cfg.Actions.PauseTailscaleExitNode;
+            ChkRestoreAll.IsChecked = _cfg.Actions.RestoreAllOnExit;
+
+            // Tuning
+            ChkGpuOcEnabled.IsChecked = _cfg.Tuning.GpuOcEnabled;
+            SldGpuCoreOc.Value = Math.Clamp(_cfg.Tuning.GpuCoreOffsetMhz, -200, 450);
+            SldGpuMemOc.Value = Math.Clamp(_cfg.Tuning.GpuMemOffsetMhz, -500, 2000);
+            SldGpuVoltCap.Value = _cfg.Tuning.GpuVoltCapMv >= 800 ? Math.Clamp(_cfg.Tuning.GpuVoltCapMv, 800, 1050) : 775;
+            ChkCustomPowerLimits.IsChecked = _cfg.Tuning.CustomPowerLimitsEnabled;
+            SldCpuPl2.Value = Math.Clamp(_cfg.Tuning.CpuPl2Watts, 60, 210);
+            SldCpuPl1.Value = Math.Clamp(_cfg.Tuning.CpuPl1Watts, 50, 165);
+            SldCpuCross.Value = Math.Clamp(_cfg.Tuning.CpuCrossLoadWatts, 30, 105);
+            SldCpuTempLim.Value = Math.Clamp(_cfg.Tuning.CpuTempLimitC, 85, 105);
+            SldGpuTempLim.Value = Math.Clamp(_cfg.Tuning.GpuTempLimitC, 75, 87);
+            ChkFanFullSpeed.IsChecked = _cfg.Tuning.FanFullSpeed;
+            ChkPurgeStandbyRam.IsChecked = _cfg.Tuning.PurgeStandbyRam;
+            ChkBoostGamePriority.IsChecked = _cfg.Tuning.BoostGamePriority;
+            ChkPinLaunchersECores.IsChecked = _cfg.Tuning.PinLaunchersToECores;
+            ChkLockWinKey.IsChecked = _cfg.Tuning.LockWinKey;
+            ChkLockTouchpad.IsChecked = _cfg.Tuning.LockTouchpad;
+            ChkRecordSessions.IsChecked = _cfg.Telemetry.RecordSessions;
+            ChkRecordFpsEtw.IsChecked = _cfg.Telemetry.RecordFpsEtw;
+
+            string pwr = _cfg.Actions.PowerMode ?? "extreme";
+            foreach (ComboBoxItem item in CmbPowerMode.Items)
+            {
+                if (string.Equals(item.Tag?.ToString(), pwr, StringComparison.OrdinalIgnoreCase))
+                {
+                    CmbPowerMode.SelectedItem = item;
+                    break;
+                }
+            }
+
+            SetAppRow("beam", _cfg.Actions.StopBeam);
+            SetAppRow("warpkm", _cfg.Actions.StopWarpKm);
+            SetAppRow("keysight", _cfg.Actions.StopKeySight);
+            SetAppRow("desklux", _cfg.Actions.StopDeskLux);
+            SetAppRow("pixelwin", _cfg.Actions.StopPixelWin);
+            SetAppRow("hex", _cfg.Actions.PauseHex);
+            SetAppRow("antigravity", _cfg.Actions.StopAntigravity);
+            SetAppRow("chrome", _cfg.Actions.StopChrome);
+            SetAppRow("powertoys", _cfg.Actions.StopPowerToys);
+            SetAppRow("spacewin", _cfg.Actions.StopSpaceWin);
+            SetAppRow("raycast", _cfg.Actions.StopRaycast);
+            SetAppRow("1password", _cfg.Actions.Stop1Password);
+            SetAppRow("beeper", _cfg.Actions.StopBeeper);
+            SetAppRow("apollo", _cfg.Actions.StopApollo);
+            SetAppRow("wsearch", _cfg.Actions.StopWSearch);
+            SetAppRow("adb", _cfg.Actions.StopAdb);
+            SetAppRow("crossdevice", _cfg.Actions.StopCrossDevice);
+
+            SldStartConfirm.Value = Math.Clamp(_cfg.GameStartConfirmSec, 0, 10);
+            SldExitDebounce.Value = Math.Clamp(_cfg.GameExitDebounceSec, 5, 60);
+            SldPollInterval.Value = Math.Clamp(_cfg.PollIntervalSec, 1, 5);
+            UpdateSliderLabels();
+
+            LstGameRoots.ItemsSource = null; LstGameRoots.ItemsSource = _cfg.GamePathRoots.ToList();
+            LstExtraExes.ItemsSource = null; LstExtraExes.ItemsSource = _cfg.ExtraGameExes.ToList();
+            LstIgnoreAppIds.ItemsSource = null; LstIgnoreAppIds.ItemsSource = _cfg.IgnoreSteamAppIds.Select(x => x.ToString()).ToList();
+        }
+        finally { _suppressSave = false; }
+    }
+
+    private void UpdateSliderLabels()
+    {
+        if (LblGpuCoreOc == null || LblGpuVoltCap == null || LblCpuPl2 == null || LblCpuPl1 == null || LblCpuCross == null ||
+            LblCpuTempLim == null || LblGpuTempLim == null || LblStartConfirm == null ||
+            LblExitDebounce == null || LblPollInterval == null) return;
+        LblGpuCoreOc.Text = $"{(int)SldGpuCoreOc.Value:+#;-#;0} MHz";
+        LblGpuMemOc.Text = $"{(int)SldGpuMemOc.Value:+#;-#;0} MHz";
+        int vcap = (int)SldGpuVoltCap.Value;
+        LblGpuVoltCap.Text = vcap <= 775 ? "Off" : $"{vcap} mV";
+        LblCpuPl2.Text = $"{(int)SldCpuPl2.Value} W";
+        LblCpuPl1.Text = $"{(int)SldCpuPl1.Value} W";
+        LblCpuCross.Text = $"{(int)SldCpuCross.Value} W";
+        LblCpuTempLim.Text = $"{(int)SldCpuTempLim.Value} °C";
+        LblGpuTempLim.Text = $"{(int)SldGpuTempLim.Value} °C";
+        LblStartConfirm.Text = $"{(int)SldStartConfirm.Value}s";
+        LblExitDebounce.Text = $"{(int)SldExitDebounce.Value}s";
+        LblPollInterval.Text = $"{(int)SldPollInterval.Value}s";
+    }
+
+    private void SetAppRow(string key, bool val) { if (_appRows.TryGetValue(key, out var r)) r.Toggle.IsChecked = val; }
+
+    private void RefreshAudioDropdowns()
+    {
+        _suppressSave = true;
+        try
+        {
+            _audioInv = DaemonClient.InspectAudioInProcess();
+            LblCurrentOutput.Text = $"Current default: {_audioInv.DefaultRenderName}";
+            LblCurrentInput.Text = $"Current default: {_audioInv.DefaultCaptureName}";
+
+            CmbAudioOutput.Items.Clear();
+            bool matchedOut = false;
+            foreach (var d in _audioInv.ActiveRender)
+            {
+                CmbAudioOutput.Items.Add(d);
+                if (d.Name.Equals(_cfg.Actions.GamingAudioOutputMatch, StringComparison.OrdinalIgnoreCase)) { CmbAudioOutput.SelectedItem = d; matchedOut = true; }
+            }
+            if (!matchedOut && !string.IsNullOrWhiteSpace(_cfg.Actions.GamingAudioOutputMatch))
+            {
+                var s = new AudioDeviceItem { Id = "", Name = _cfg.Actions.GamingAudioOutputMatch };
+                CmbAudioOutput.Items.Insert(0, s); CmbAudioOutput.SelectedItem = s;
+            }
+
+            CmbAudioInput.Items.Clear();
+            bool matchedIn = false;
+            foreach (var d in _audioInv.ActiveCapture)
+            {
+                CmbAudioInput.Items.Add(d);
+                if (d.Name.Equals(_cfg.Actions.GamingAudioInputMatch, StringComparison.OrdinalIgnoreCase)) { CmbAudioInput.SelectedItem = d; matchedIn = true; }
+            }
+            if (!matchedIn && !string.IsNullOrWhiteSpace(_cfg.Actions.GamingAudioInputMatch))
+            {
+                var s = new AudioDeviceItem { Id = "", Name = _cfg.Actions.GamingAudioInputMatch };
+                CmbAudioInput.Items.Insert(0, s); CmbAudioInput.SelectedItem = s;
+            }
+        }
+        finally { _suppressSave = false; }
+    }
+
+    private void RefreshWindowsGameModeBanner()
+    {
+        bool winOn = GamingModeConfig.IsWindowsBuiltInGameModeOn();
+        WinGameModeCompareTitle.Text = $"Distinct from Windows Built-In Game Mode (Windows Setting: {(winOn ? "On" : "Off")})";
+    }
+
+    private async Task SaveAndSyncAsync()
+    {
+        if (_suppressSave) return;
+        try
+        {
+            _cfg.Enabled = ChkMasterEnabledOverview.IsChecked == true;
+            _cfg.Actions.DisableInternalDisplay = ChkDisableInternalDisplay.IsChecked == true;
+            _cfg.Actions.SwitchAudioToHeadphones = ChkSwitchAudioHeadphones.IsChecked == true;
+            _cfg.Actions.RestorePowerMode = ChkRestorePowerMode.IsChecked == true;
+            _cfg.Actions.PauseTailscaleExitNode = ChkPauseTailscale.IsChecked == true;
+            _cfg.Actions.RestoreAllOnExit = ChkRestoreAll.IsChecked == true;
+
+            _cfg.Tuning.GpuOcEnabled = ChkGpuOcEnabled.IsChecked == true;
+            _cfg.Tuning.GpuCoreOffsetMhz = (int)SldGpuCoreOc.Value;
+            _cfg.Tuning.GpuMemOffsetMhz = (int)SldGpuMemOc.Value;
+            _cfg.Tuning.GpuVoltCapMv = (int)SldGpuVoltCap.Value <= 775 ? 0 : (int)SldGpuVoltCap.Value;
+            _cfg.Tuning.CustomPowerLimitsEnabled = ChkCustomPowerLimits.IsChecked == true;
+            _cfg.Tuning.CpuPl2Watts = (int)SldCpuPl2.Value;
+            _cfg.Tuning.CpuPl1Watts = (int)SldCpuPl1.Value;
+            _cfg.Tuning.CpuCrossLoadWatts = (int)SldCpuCross.Value;
+            _cfg.Tuning.CpuTempLimitC = (int)SldCpuTempLim.Value;
+            _cfg.Tuning.GpuTempLimitC = (int)SldGpuTempLim.Value;
+            _cfg.Tuning.FanFullSpeed = ChkFanFullSpeed.IsChecked == true;
+            _cfg.Tuning.PurgeStandbyRam = ChkPurgeStandbyRam.IsChecked == true;
+            _cfg.Tuning.BoostGamePriority = ChkBoostGamePriority.IsChecked == true;
+            _cfg.Tuning.PinLaunchersToECores = ChkPinLaunchersECores.IsChecked == true;
+            _cfg.Tuning.LockWinKey = ChkLockWinKey.IsChecked == true;
+            _cfg.Tuning.LockTouchpad = ChkLockTouchpad.IsChecked == true;
+            _cfg.Telemetry.RecordSessions = ChkRecordSessions.IsChecked == true;
+            _cfg.Telemetry.RecordFpsEtw = ChkRecordFpsEtw.IsChecked == true;
+
+            if (CmbPowerMode.SelectedItem is ComboBoxItem pi) _cfg.Actions.PowerMode = pi.Tag?.ToString() ?? "extreme";
+            if (CmbAudioOutput.SelectedItem is AudioDeviceItem ao) _cfg.Actions.GamingAudioOutputMatch = ao.Name;
+            if (CmbAudioInput.SelectedItem is AudioDeviceItem ai) _cfg.Actions.GamingAudioInputMatch = ai.Name;
+
+            _cfg.GameStartConfirmSec = SldStartConfirm.Value;
+            _cfg.GameExitDebounceSec = SldExitDebounce.Value;
+            _cfg.PollIntervalSec = SldPollInterval.Value;
+
+            _cfg.Save();
+            bool reloaded = await DaemonClient.ReloadAsync();
+            var ts = DateTime.Now.ToString("HH:mm:ss");
+            FooterSyncDot.Fill = (System.Windows.Media.Brush)FindResource(reloaded ? "GreenBrush" : "AmberBrush");
+            FooterSyncText.Text = reloaded ? $"Saved & synced live to daemon · {ts}" : $"Saved to config.json (daemon offline) · {ts}";
+            if (_activeNav == 0) await RefreshLiveStateAsync(includeDryRun: true);
+        }
+        catch (Exception ex)
+        {
+            FooterSyncDot.Fill = (System.Windows.Media.Brush)FindResource("DangerBrush");
+            FooterSyncText.Text = $"Save error: {ex.Message}";
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Live Telemetry, Status, Games Catalog & Session Sparklines
+    // -----------------------------------------------------------------------
+
+    private async Task RefreshLiveStateAsync(bool includeDryRun)
+    {
+        var status = await DaemonClient.GetStatusAsync();
+        var liveApps = await Task.Run(DaemonClient.GetLiveAppPresence);
+
+        foreach (var kv in _appRows)
+        {
+            bool running = liveApps.TryGetValue(kv.Key, out bool r) && r;
+            kv.Value.LiveBadge.Text = running ? "Running" : "Stopped";
+            kv.Value.LiveBadge.Foreground = (System.Windows.Media.Brush)FindResource(running ? "GreenBrush" : "TextMuted");
+            kv.Value.LivePill.Background = running
+                ? (System.Windows.Media.Brush)FindResource("GreenSoftBrush")
+                : new SolidColorBrush(System.Windows.Media.Color.FromArgb(18, 255, 255, 255));
+        }
+
+        if (status == null)
+        {
+            NavDaemonDot.Fill = (System.Windows.Media.Brush)FindResource("DangerBrush");
+            NavDaemonTitle.Text = "Daemon Offline";
+            NavDaemonSub.Text = "Restart in Detection & Logs";
+            HeroBadgeBg.Background = (System.Windows.Media.Brush)FindResource("DangerSoftBrush");
+            HeroBadgeText.Foreground = (System.Windows.Media.Brush)FindResource("DangerBrush");
+            HeroBadgeText.Text = "DAEMON OFFLINE";
+            return;
+        }
+
+        string uptime = status.UptimeSec >= 3600 ? $"{status.UptimeSec / 3600:F1}h" : status.UptimeSec >= 60 ? $"{status.UptimeSec / 60:F0}m" : $"{status.UptimeSec:F0}s";
+        HeroUptimeText.Text = $"Daemon PID {status.DaemonPid} · Uptime {uptime}";
+        DiagSummaryText.Text = $"PID {status.DaemonPid} · Uptime {uptime} · Pipe \\\\.\\pipe\\LegionGamingMode_v2 · Config {GamingModeConfig.ConfigPath}";
+
+        if (status.Active)
+        {
+            NavDaemonDot.Fill = (System.Windows.Media.Brush)FindResource("AccentBrush");
+            NavDaemonTitle.Text = "LOCKDOWN ACTIVE";
+            NavDaemonSub.Text = status.ActiveGames.Count > 0 ? string.Join(", ", status.ActiveGames) : $"Manual ({status.Source})";
+            HeroBadgeBg.Background = (System.Windows.Media.Brush)FindResource("AccentSoftBrush");
+            HeroBadgeText.Foreground = (System.Windows.Media.Brush)FindResource("AccentBrush");
+            HeroBadgeText.Text = $"FULL LOCKDOWN ACTIVE ({status.Source.ToUpperInvariant()})";
+            HeroHeadline.Text = "Maximum Gaming Performance Engaged";
+            HeroPrimaryBtn.Content = "Restore Desktop Now";
+        }
+        else if (!status.Enabled)
+        {
+            NavDaemonDot.Fill = (System.Windows.Media.Brush)FindResource("AmberBrush");
+            NavDaemonTitle.Text = "Auto-Trigger Paused";
+            NavDaemonSub.Text = "Manual toggle still works";
+            HeroBadgeBg.Background = (System.Windows.Media.Brush)FindResource("AmberSoftBrush");
+            HeroBadgeText.Foreground = (System.Windows.Media.Brush)FindResource("AmberBrush");
+            HeroBadgeText.Text = "AUTO-TRIGGER OFF";
+            HeroHeadline.Text = "Automatic Game Detection Paused";
+            HeroPrimaryBtn.Content = "Engage Full Lockdown";
+        }
+        else
+        {
+            NavDaemonDot.Fill = (System.Windows.Media.Brush)FindResource("GreenBrush");
+            NavDaemonTitle.Text = "Daemon Live";
+            NavDaemonSub.Text = "Watching game launches";
+            HeroBadgeBg.Background = (System.Windows.Media.Brush)FindResource("GreenSoftBrush");
+            HeroBadgeText.Foreground = (System.Windows.Media.Brush)FindResource("GreenBrush");
+            HeroBadgeText.Text = "STANDBY — LAUNCHERS UNTOUCHED";
+            HeroHeadline.Text = "Desktop Normal · Armed for Next Game";
+            HeroPrimaryBtn.Content = "Engage Full Lockdown";
+        }
+
+        CardDisplaysVal.Text = status.Displays.Count > 0 ? string.Join(" + ", status.Displays.Select(d => $"{d.Name} ({d.Hz:F0} Hz)")) : "Unknown";
+        CardApolloVal.Text = status.ApolloStreaming ? $"STREAMING ACTIVE ({status.ApolloStatus}) — protected" : "Idle — safe to stop Apollo, switch displays & audio";
+        CardGamesVal.Text = status.ActiveGames.Count > 0 ? string.Join(", ", status.ActiveGames) : "None (launchers untouched until a game launches)";
+        CardAudioVal.Text = $"{_audioInv.DefaultRenderName} → {_cfg.Actions.GamingAudioOutputMatch}\nMic → {_cfg.Actions.GamingAudioInputMatch}";
+
+        if (includeDryRun)
+        {
+            var dr = await DaemonClient.GetDryRunAsync();
+            if (dr != null && dr.Ok) DryRunList.ItemsSource = dr.WouldStop;
+        }
+    }
+
+    private async Task RefreshTelemetryAsync()
+    {
+        var t = await DaemonClient.GetTelemetryAsync();
+        if (t == null || !t.Ok) return;
+        _lastTelemetry = t;
+
+        if (t.Nvml?.Ok == true)
+        {
+            double tgp = t.Nvml.EnforcedPowerLimitW > 0 ? t.Nvml.EnforcedPowerLimitW : 175.0;
+            OvGpuStat.Text = $"{t.Nvml.GpuTempC}°C · {t.Nvml.GpuPowerW:F0}W";
+            OvGpuClock.Text = $"{t.Nvml.GpuCoreMhz} / {t.Nvml.GpuMemMhz} MHz · P{t.Nvml.Pstate}";
+            OvMemStat.Text = $"{t.Nvml.VramUsedMb / 1024.0:F1} / {t.Nvml.VramTotalMb / 1024.0:F0} GB";
+
+            TelGpuTemp.Text = $"{t.Nvml.GpuTempC} °C";
+            TelGpuPower.Text = $"{t.Nvml.GpuPowerW:F1} W / {tgp:F0}W";
+            TelGpuCore.Text = $"{t.Nvml.GpuCoreMhz} MHz";
+            TelGpuMem.Text = $"VRAM {t.Nvml.GpuMemMhz} · MC {t.Nvml.GpuMemUtilPct}%";
+            TelVram.Text = $"{t.Nvml.VramUsedMb / 1024.0:F1} / 24G";
+        }
+        if (t.Wmi?.Ok == true)
+        {
+            string cpuDetail = t.CpuDetailed != null
+                ? $"P {t.CpuDetailed.PAvgPct:F0}% (Pk {t.CpuDetailed.PMaxPct:F0}%) · E {t.CpuDetailed.EAvgPct:F0}%"
+                : $"Load {t.CpuUtilPct:F0}%";
+            OvCpuStat.Text = $"{t.Wmi.CpuTemp}°C · {t.CpuUtilPct:F0}%";
+            OvFanStat.Text = t.Wmi.Fan3Rpm > 0
+                ? $"{t.Wmi.Fan1Rpm}/{t.Wmi.Fan2Rpm}/{t.Wmi.Fan3Rpm}"
+                : $"{t.Wmi.Fan1Rpm} / {t.Wmi.Fan2Rpm} RPM";
+            TelCpuTemp.Text = $"{t.Wmi.CpuTemp} °C";
+            TelCpuUtil.Text = cpuDetail;
+            TelFan1.Text = t.Wmi.Fan3Rpm > 0
+                ? $"{t.Wmi.Fan1Rpm}/{t.Wmi.Fan2Rpm}"
+                : $"{t.Wmi.Fan1Rpm} RPM";
+            TelFan2.Text = t.Wmi.Fan3Rpm > 0
+                ? $"F3: {t.Wmi.Fan3Rpm} · IC {t.Wmi.IcTemp}°C"
+                : $"Fan 2: {t.Wmi.Fan2Rpm} RPM";
+        }
+        if (t.CpuTopology != null && t.CpuTopology.PCount > 0)
+            OvCpuTopo.Text = $"{t.CpuTopology.PCount}P + {t.CpuTopology.ECount}E Arrow Lake";
+        if (t.Ram != null && t.Ram.TotalMb > 0)
+        {
+            OvRamStat.Text = $"RAM {t.Ram.UsedMb / 1024.0:F1} / {t.Ram.TotalMb / 1024.0:F0} GB";
+            TelRam.Text = $"RAM {t.Ram.UsedMb / 1024.0:F1} / 64G";
+        }
+        OvPowerMode.Text = $"Mode: {(string.IsNullOrEmpty(t.PowerMode) ? "—" : t.PowerMode)}";
+
+        if (t.GpuOc?.Ok == true)
+        {
+            string capTxt = t.GpuOc.VoltCapMv > 0 ? $" · Cap {t.GpuOc.VoltCapMv} mV (max {t.GpuOc.VfMaxMhz} MHz)" : (t.GpuOc.VfMaxMhz > 0 ? $" · Uncapped (max {t.GpuOc.VfMaxMhz} MHz)" : "");
+            LblLiveGpuOc.Text = $"Live NVAPI P0: {t.GpuOc.CoreMhz:+#;-#;0} MHz Core / {t.GpuOc.MemMhz:+#;-#;0} MHz VRAM{capTxt}";
+            if (t.GpuOc.LltGpuOcEnabled)
+            {
+                LltOcNoticeBorder.Visibility = Visibility.Visible;
+                LblLltOcNotice.Text = $"Note: Lenovo Legion Toolkit gpu_oc.json is currently enabled (+{t.GpuOc.LltCoreMhz} MHz Core / +{t.GpuOc.LltMemMhz} MHz VRAM @ {t.GpuOc.LltVoltCapMv} mV cap). Keep Game Mode Extreme GPU OC disabled unless you want per-game NVAPI P0 overrides instead of LLT's curve.";
+            }
+            else
+            {
+                LltOcNoticeBorder.Visibility = Visibility.Collapsed;
+            }
+        }
+    }
+
+    private async Task RefreshInstalledGamesAsync()
+    {
+        _installedGames = await DaemonClient.GetInstalledGamesAsync();
+        LblGamesCatalogCount.Text = $"Installed Games ({_installedGames.Count})";
+        LstInstalledGames.ItemsSource = null;
+        LstInstalledGames.ItemsSource = _installedGames.Select(g =>
+        {
+            bool hasProf = _cfg.Profiles.ContainsKey(g.Key);
+            return hasProf ? $"★ {g.Name} ({g.Source})" : $"   {g.Name} ({g.Source})";
+        }).ToList();
+        if (_installedGames.Count > 0 && LstInstalledGames.SelectedIndex < 0)
+            LstInstalledGames.SelectedIndex = 0;
+    }
+
+    private async Task RefreshSessionsAsync()
+    {
+        string prevId = _selectedSession?.Id ?? "";
+        _sessions = await DaemonClient.GetSessionsAsync();
+        LstSessions.ItemsSource = null;
+        LstSessions.ItemsSource = _sessions;
+        if (_sessions.Count > 0)
+        {
+            int idx = string.IsNullOrEmpty(prevId) ? 0 : _sessions.FindIndex(s => s.Id == prevId);
+            LstSessions.SelectedIndex = idx >= 0 ? idx : 0;
+        }
+    }
+
+    private void DrawSparkline(GameSessionReportDto? sess)
+    {
+        SparkCanvas.Children.Clear();
+        if (sess == null || sess.Series == null || sess.Series.Count < 2) return;
+        double w = SparkCanvas.ActualWidth > 40 ? SparkCanvas.ActualWidth : 440;
+        double h = SparkCanvas.ActualHeight > 20 ? SparkCanvas.ActualHeight : 96;
+
+        Polyline MakeLine(Func<SessionSampleDto, double> sel, double maxVal, string hex)
+        {
+            var pts = new PointCollection();
+            int n = sess.Series.Count;
+            for (int i = 0; i < n; i++)
+            {
+                double x = (i / (double)(n - 1)) * w;
+                double v = Math.Clamp(sel(sess.Series[i]) / maxVal, 0, 1);
+                double y = h - (v * (h - 14)) - 4;
+                pts.Add(new System.Windows.Point(x, y));
+            }
+            return new Polyline
+            {
+                Points = pts,
+                Stroke = (System.Windows.Media.Brush)new BrushConverter().ConvertFromString(hex)!,
+                StrokeThickness = 1.8,
+            };
+        }
+
+        SparkCanvas.Children.Add(MakeLine(s => s.Gp, 185.0, "#6CCB5F"));
+        SparkCanvas.Children.Add(MakeLine(s => s.Ct, 110.0, "#FFB900"));
+        SparkCanvas.Children.Add(MakeLine(s => s.Gt, 100.0, "#60CDFF"));
+
+        double peakFps = sess.Series.Max(s => s.Fps);
+        if (peakFps >= 5.0)
+        {
+            double fpsScale = Math.Max(60.0, Math.Ceiling(peakFps / 30.0) * 30.0);
+            SparkCanvas.Children.Add(MakeLine(s => s.Fps, fpsScale, "#B692FF"));
+            LegendFps.Text = $"━ FPS (0–{fpsScale:F0})  ";
+            LegendFps.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            LegendFps.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Event Handlers
+    // -----------------------------------------------------------------------
+
+    private async void ConfigChanged(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded || _suppressSave) return;
+        await SaveAndSyncAsync();
+    }
+    private async void ComboConfigChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!IsLoaded || _suppressSave) return;
+        await SaveAndSyncAsync();
+    }
+
+    private async void SliderConfigChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        UpdateSliderLabels();
+        if (!IsLoaded || _suppressSave) return;
+        await SaveAndSyncAsync();
+    }
+
+    private async void RefreshAll_Click(object sender, RoutedEventArgs e)
+    {
+        RefreshAudioDropdowns();
+        await RefreshLiveStateAsync(includeDryRun: true);
+        await RefreshTelemetryAsync();
+        await RefreshSessionsAsync();
+        TxtLog.Text = DaemonClient.TailLog();
+    }
+
+    private async void RefreshDryRun_Click(object sender, RoutedEventArgs e) => await RefreshLiveStateAsync(includeDryRun: true);
+
+    private async void HeroPrimaryBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var st = await DaemonClient.GetStatusAsync();
+        if (st?.Active == true)
+        {
+            var (_, msg) = await DaemonClient.TriggerAsync("off");
+            FooterSyncText.Text = msg;
+            await RefreshLiveStateAsync(includeDryRun: true);
+            return;
+        }
+        var confirm = MessageBox.Show(
+            "Engage Game Mode Extreme Full Lockdown right now?\n\nThis isolates PG32UCDP, switches audio to Headphones, runs RAM/CPU tuning, and pauses all selected background apps (including Antigravity, Chrome, Raycast, WarpKM, BeamWin, and this window).",
+            "Engage Game Mode Extreme", MessageBoxButton.YesNo, MessageBoxImage.Question);
+        if (confirm != MessageBoxResult.Yes) return;
+        var (_, msg2) = await DaemonClient.TriggerAsync("lockdown");
+        FooterSyncText.Text = msg2;
+    }
+
+    private async void RestoreDesktop_Click(object sender, RoutedEventArgs e)
+    {
+        var (_, msg) = await DaemonClient.TriggerAsync("off");
+        FooterSyncText.Text = msg;
+        RefreshAudioDropdowns();
+        await RefreshLiveStateAsync(includeDryRun: true);
+    }
+
+    private void OpenWinGameMode_Click(object sender, RoutedEventArgs e)
+    {
+        try { Process.Start(new ProcessStartInfo("ms-settings:gaming-gamemode") { UseShellExecute = true }); } catch { }
+    }
+
+    // Overclocking & Tuning Handlers
+    private async void GpuOcPresetStock_Click(object sender, RoutedEventArgs e) { SldGpuCoreOc.Value = 0; SldGpuMemOc.Value = 0; SldGpuVoltCap.Value = 775; await SaveAndSyncAsync(); }
+    private async void GpuOcPresetBal_Click(object sender, RoutedEventArgs e) { ChkGpuOcEnabled.IsChecked = true; SldGpuCoreOc.Value = 180; SldGpuMemOc.Value = 800; SldGpuVoltCap.Value = 950; await SaveAndSyncAsync(); }
+    private async void GpuOcPresetExt_Click(object sender, RoutedEventArgs e) { ChkGpuOcEnabled.IsChecked = true; SldGpuCoreOc.Value = 270; SldGpuMemOc.Value = 1000; SldGpuVoltCap.Value = 950; await SaveAndSyncAsync(); }
+
+    private async void ApplyGpuOcNow_Click(object sender, RoutedEventArgs e)
+    {
+        int c = (int)SldGpuCoreOc.Value, m = (int)SldGpuMemOc.Value, v = (int)SldGpuVoltCap.Value <= 775 ? 0 : (int)SldGpuVoltCap.Value;
+        var (ok, raw, err) = await DaemonClient.SendCommandAsync($"gpu-oc-set {c} {m} {v}", 10000);
+        FooterSyncText.Text = ok ? $"Applied live GPU OC ({c:+#;-#;0} / {m:+#;-#;0} MHz{(v > 0 ? $" @ {v} mV cap" : "")}) — {raw}" : $"GPU OC failed: {err}";
+        await RefreshTelemetryAsync();
+    }
+
+    private async void ResetGpuOcNow_Click(object sender, RoutedEventArgs e)
+    {
+        var (ok, _, err) = await DaemonClient.SendCommandAsync("gpu-oc-set 0 0 0", 10000);
+        FooterSyncText.Text = ok ? "Reset live NVAPI GPU P0 OC & VF curve to stock (0 / 0 MHz)" : $"Reset failed: {err}";
+        await RefreshTelemetryAsync();
+    }
+
+    private async void TestFullFans_Click(object sender, RoutedEventArgs e)
+    {
+        FooterSyncText.Text = "Testing Legion Full-Speed Fans for 5 seconds...";
+        await DaemonClient.SendCommandAsync("fan-fullspeed 1", 8000);
+        await Task.Delay(5000);
+        await DaemonClient.SendCommandAsync("fan-fullspeed 0", 8000);
+        FooterSyncText.Text = "Full-Speed Fan test complete — restored smart curve.";
+        await RefreshTelemetryAsync();
+    }
+
+    private async void PurgeRamNow_Click(object sender, RoutedEventArgs e)
+    {
+        var (ok, json, err) = await DaemonClient.SendCommandAsync("purge-ram", 8000);
+        if (ok)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(json);
+                double mb = doc.RootElement.GetProperty("freed_mb").GetDouble();
+                FooterSyncText.Text = $"Standby RAM purged cleanly: +{mb:F1} MB reclaimed";
+            }
+            catch { FooterSyncText.Text = "Standby RAM purged."; }
+            await RefreshTelemetryAsync();
+        }
+        else FooterSyncText.Text = $"RAM purge failed: {err}";
+    }
+
+    // Audio Handlers
+    private void RefreshAudio_Click(object sender, RoutedEventArgs e) => RefreshAudioDropdowns();
+
+    private async void TestAudioSwitch_Click(object sender, RoutedEventArgs e)
+    {
+        var outItem = CmbAudioOutput.SelectedItem as AudioDeviceItem;
+        var inItem = CmbAudioInput.SelectedItem as AudioDeviceItem;
+        if (outItem == null || string.IsNullOrEmpty(outItem.Id)) { FooterSyncText.Text = "Selected output device is not plugged in."; return; }
+        string prevOut = _audioInv.DefaultRenderId, prevIn = _audioInv.DefaultCaptureId;
+        DaemonClient.SetDefaultEndpointAllRoles(outItem.Id);
+        if (inItem != null && !string.IsNullOrEmpty(inItem.Id)) DaemonClient.SetDefaultEndpointAllRoles(inItem.Id);
+        FooterSyncText.Text = $"Switched to {outItem.Name} — restoring in 2s...";
+        await Task.Delay(2000);
+        if (!string.IsNullOrEmpty(prevOut)) DaemonClient.SetDefaultEndpointAllRoles(prevOut);
+        if (!string.IsNullOrEmpty(prevIn)) DaemonClient.SetDefaultEndpointAllRoles(prevIn);
+        RefreshAudioDropdowns();
+        FooterSyncText.Text = $"Audio round-trip verified & restored to {_audioInv.DefaultRenderName}";
+    }
+
+    // Per-Game Profiles Handlers
+    private InstalledGameDto? SelectedCatalogGame() =>
+        LstInstalledGames.SelectedIndex >= 0 && LstInstalledGames.SelectedIndex < _installedGames.Count
+            ? _installedGames[LstInstalledGames.SelectedIndex] : null;
+
+    private static bool ReadBool(Dictionary<string, object?> dict, string key, bool fallback)
+    {
+        if (!dict.TryGetValue(key, out var val) || val == null) return fallback;
+        if (val is bool b) return b;
+        if (val is JsonElement je && (je.ValueKind == JsonValueKind.True || je.ValueKind == JsonValueKind.False)) return je.GetBoolean();
+        return fallback;
+    }
+
+    private static int ReadInt(Dictionary<string, object?> dict, string key, int fallback)
+    {
+        if (!dict.TryGetValue(key, out var val) || val == null) return fallback;
+        if (val is int i) return i;
+        if (val is JsonElement je && je.TryGetInt32(out int ji)) return ji;
+        return fallback;
+    }
+
+    private static string ReadStr(Dictionary<string, object?> dict, string key, string fallback)
+    {
+        if (!dict.TryGetValue(key, out var val) || val == null) return fallback;
+        if (val is string s) return s;
+        if (val is JsonElement je && je.ValueKind == JsonValueKind.String) return je.GetString() ?? fallback;
+        return fallback;
+    }
+
+    private void LstInstalledGames_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        var g = SelectedCatalogGame();
+        if (g == null) return;
+        LblProfGameTitle.Text = $"{g.Name} ({g.Source})";
+        bool has = _cfg.Profiles.TryGetValue(g.Key, out var prof);
+        LblProfStatus.Text = has ? $"Active Custom Profile: {prof!.Label} ({g.Key})" : $"Inheriting Global Defaults ({g.Key})";
+
+        string pwr = has ? ReadStr(prof!.Actions, "power_mode", _cfg.Actions.PowerMode) : _cfg.Actions.PowerMode;
+        foreach (ComboBoxItem item in CmbProfPower.Items)
+            if (string.Equals(item.Tag?.ToString(), pwr, StringComparison.OrdinalIgnoreCase)) { CmbProfPower.SelectedItem = item; break; }
+
+        ChkProfDisableDisp.IsChecked = has ? ReadBool(prof!.Actions, "disable_internal_display", _cfg.Actions.DisableInternalDisplay) : _cfg.Actions.DisableInternalDisplay;
+        ChkProfHeadphones.IsChecked = has ? ReadBool(prof!.Actions, "switch_audio_to_headphones", _cfg.Actions.SwitchAudioToHeadphones) : _cfg.Actions.SwitchAudioToHeadphones;
+        ChkProfStopChrome.IsChecked = has ? ReadBool(prof!.Actions, "stop_chrome", _cfg.Actions.StopChrome) : _cfg.Actions.StopChrome;
+        ChkProfFullFan.IsChecked = has ? ReadBool(prof!.Tuning, "fan_full_speed", _cfg.Tuning.FanFullSpeed) : _cfg.Tuning.FanFullSpeed;
+        ChkProfGpuOc.IsChecked = has ? ReadBool(prof!.Tuning, "gpu_oc_enabled", _cfg.Tuning.GpuOcEnabled) : _cfg.Tuning.GpuOcEnabled;
+        TxtProfCoreMhz.Text = (has ? ReadInt(prof!.Tuning, "gpu_core_offset_mhz", _cfg.Tuning.GpuCoreOffsetMhz) : _cfg.Tuning.GpuCoreOffsetMhz).ToString();
+        TxtProfMemMhz.Text = (has ? ReadInt(prof!.Tuning, "gpu_mem_offset_mhz", _cfg.Tuning.GpuMemOffsetMhz) : _cfg.Tuning.GpuMemOffsetMhz).ToString();
+    }
+
+    private async Task ApplyProfileForSelectedAsync(string label, string pwr, bool disp, bool hp, bool chrome, bool fan, bool oc, int core, int mem, bool customCpu = false)
+    {
+        var g = SelectedCatalogGame();
+        if (g == null) return;
+        _cfg.Profiles[g.Key] = new PerGameProfile
+        {
+            Enabled = true,
+            Name = g.Name,
+            Label = label,
+            Actions = new Dictionary<string, object?>
+            {
+                ["power_mode"] = pwr,
+                ["disable_internal_display"] = disp,
+                ["switch_audio_to_headphones"] = hp,
+                ["stop_beam"] = hp,
+                ["stop_chrome"] = chrome,
+                ["stop_raycast"] = chrome,
+            },
+            Tuning = new Dictionary<string, object?>
+            {
+                ["fan_full_speed"] = fan,
+                ["gpu_oc_enabled"] = oc,
+                ["gpu_core_offset_mhz"] = core,
+                ["gpu_mem_offset_mhz"] = mem,
+                ["custom_power_limits_enabled"] = customCpu,
+                ["cpu_cross_load_watts"] = customCpu ? 100 : _cfg.Tuning.CpuCrossLoadWatts,
+                ["cpu_pl1_watts"] = customCpu ? 160 : _cfg.Tuning.CpuPl1Watts,
+            }
+        };
+        await SaveAndSyncAsync();
+        int idx = LstInstalledGames.SelectedIndex;
+        await RefreshInstalledGamesAsync();
+        LstInstalledGames.SelectedIndex = idx;
+    }
+
+    private async void ProfPresetExtreme_Click(object sender, RoutedEventArgs e) =>
+        await ApplyProfileForSelectedAsync("Max Extreme AAA", "extreme", true, true, true, true, false, 0, 0, false);
+
+    private async void ProfPresetCpu_Click(object sender, RoutedEventArgs e) =>
+        await ApplyProfileForSelectedAsync("CPU Cross-Load Boost", "godmode", true, true, true, false, false, 0, 0, true);
+
+    private async void ProfPresetChill_Click(object sender, RoutedEventArgs e) =>
+        await ApplyProfileForSelectedAsync("Chill / Keep Browser", "balance", false, false, false, false, false, 0, 0, false);
+
+    private async void ProfClear_Click(object sender, RoutedEventArgs e)
+    {
+        var g = SelectedCatalogGame();
+        if (g == null) return;
+        _cfg.Profiles.Remove(g.Key);
+        await SaveAndSyncAsync();
+        int idx = LstInstalledGames.SelectedIndex;
+        await RefreshInstalledGamesAsync();
+        LstInstalledGames.SelectedIndex = idx;
+    }
+
+    private async void SaveGameProfile_Click(object sender, RoutedEventArgs e)
+    {
+        string pwr = (CmbProfPower.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "extreme";
+        int.TryParse(TxtProfCoreMhz.Text, out int cMhz);
+        int.TryParse(TxtProfMemMhz.Text, out int mMhz);
+        await ApplyProfileForSelectedAsync(
+            "Custom",
+            pwr,
+            ChkProfDisableDisp.IsChecked == true,
+            ChkProfHeadphones.IsChecked == true,
+            ChkProfStopChrome.IsChecked == true,
+            ChkProfFullFan.IsChecked == true,
+            ChkProfGpuOc.IsChecked == true,
+            cMhz, mMhz,
+            pwr == "godmode");
+    }
+
+    // Apps Presets
+    private async void PresetAllOn_Click(object sender, RoutedEventArgs e)
+    {
+        _cfg.Actions.StopBeam = _cfg.Actions.StopWarpKm = _cfg.Actions.StopKeySight = _cfg.Actions.StopDeskLux =
+        _cfg.Actions.StopPixelWin = _cfg.Actions.PauseHex = _cfg.Actions.StopAntigravity = _cfg.Actions.StopChrome =
+        _cfg.Actions.StopPowerToys = _cfg.Actions.StopSpaceWin = _cfg.Actions.StopRaycast = _cfg.Actions.Stop1Password =
+        _cfg.Actions.StopBeeper = _cfg.Actions.StopApollo = _cfg.Actions.StopWSearch = _cfg.Actions.StopAdb = _cfg.Actions.StopCrossDevice = true;
+        BindConfigToUi();
+        await SaveAndSyncAsync();
+    }
+
+    private async void PresetKeepBrowser_Click(object sender, RoutedEventArgs e)
+    {
+        _cfg.Actions.StopChrome = false;
+        _cfg.Actions.StopRaycast = false;
+        BindConfigToUi();
+        await SaveAndSyncAsync();
+    }
+
+    // Telemetry & Antigravity AI Handlers
+    private async void RefreshSessions_Click(object sender, RoutedEventArgs e)
+    {
+        await RefreshTelemetryAsync();
+        await RefreshSessionsAsync();
+    }
+
+    private async void SaveSessionNow_Click(object sender, RoutedEventArgs e)
+    {
+        var (ok, _, err) = await DaemonClient.SendCommandAsync("save-session-now", 5000);
+        FooterSyncText.Text = ok ? "Saved live Flight Recorder checkpoint to sessions folder." : $"No active recording to save yet ({err})";
+        await RefreshSessionsAsync();
+    }
+
+    private void LstSessions_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        _selectedSession = LstSessions.SelectedItem as GameSessionReportDto;
+        if (_selectedSession?.Summary == null) return;
+        var s = _selectedSession.Summary;
+        string durText = s.DurationSec >= 60 ? $"{s.DurationSec / 60.0:F1} min" : $"{s.DurationSec:F0}s";
+        int totalErrs = s.NvlddmkmErrors + s.TdrResets + s.WheaErrors;
+        if (_selectedSession.IsLive)
+        {
+            LblSessTitle.Text = $"● LIVE · {_selectedSession.GameName} · {durText} ({_selectedSession.ProfileUsed})";
+            LblSessBottleneck.Text = $"● RECORDING ({s.SampleCount}s)";
+            SessBotBadge.Background = (System.Windows.Media.Brush)FindResource("GreenSoftBrush");
+            LblSessBottleneck.Foreground = (System.Windows.Media.Brush)FindResource("GreenBrush");
+        }
+        else
+        {
+            LblSessTitle.Text = $"{_selectedSession.GameName} · {durText} ({_selectedSession.ProfileUsed})";
+            LblSessBottleneck.Text = _selectedSession.Diagnosis?.PrimaryBottleneck ?? "Recorded";
+            SessBotBadge.Background = (System.Windows.Media.Brush)FindResource(totalErrs > 0 ? "DangerSoftBrush" : "AccentSoftBrush");
+            LblSessBottleneck.Foreground = (System.Windows.Media.Brush)FindResource(totalErrs > 0 ? "DangerBrush" : "AccentBrush");
+        }
+
+        if (s.HasFps && s.AvgFps > 0)
+        {
+            SessFpsStrip.Visibility = Visibility.Visible;
+            KpiAvgFps.Text = $"{s.AvgFps:F1} FPS";
+            KpiDispFps.Text = s.DlssFgDetected
+                ? $"Disp {s.AvgDisplayedFps:F0} FPS (DLSS FG)"
+                : (s.AvgDisplayedFps > 0 ? $"Disp {s.AvgDisplayedFps:F0} · {s.TrackedExe}" : $"{s.TrackedExe}");
+            KpiLowFps.Text = $"{s.Fps1Low:F0} / {s.Fps01Low:F0}";
+            KpiP99Ft.Text = $"P99 {s.P99FrametimeMs:F1} ms · {s.StutterCount} hitches";
+            KpiGpuBusy.Text = s.GpuBusyPct > 0 ? $"{s.GpuBusyPct:F0}% Busy" : $"{s.AvgFrametimeMs:F1} ms FT";
+            KpiLatency.Text = s.AvgPcLatencyMs > 0
+                ? $"PC {s.AvgPcLatencyMs:F1}ms · Disp {s.AvgDisplayLatencyMs:F1}ms"
+                : $"Disp {s.AvgDisplayLatencyMs:F1}ms · CPU {s.CpuBusyPct:F0}%";
+            bool healthyFlip = s.PctIndependentFlip >= 70.0;
+            bool healthyDrv = totalErrs == 0;
+            KpiFlipMode.Text = healthyFlip ? $"Indep Flip {s.PctIndependentFlip:F0}%" : (string.IsNullOrEmpty(s.DominantPresentMode) ? "Composed" : s.DominantPresentMode);
+            KpiFlipMode.Foreground = (System.Windows.Media.Brush)FindResource(healthyDrv && healthyFlip ? "GreenBrush" : (!healthyDrv ? "DangerBrush" : "AmberBrush"));
+            KpiHealthBorder.Background = (System.Windows.Media.Brush)FindResource(healthyDrv && healthyFlip ? "GreenSoftBrush" : (!healthyDrv ? "DangerSoftBrush" : "AmberSoftBrush"));
+            KpiDriverErrs.Text = healthyDrv
+                ? $"0 TDR · 0 WHEA · {s.DroppedFrames} drp"
+                : $"{s.NvlddmkmErrors} nvlddmkm · {s.TdrResets} TDR · {s.WheaErrors} WHEA";
+        }
+        else
+        {
+            SessFpsStrip.Visibility = Visibility.Collapsed;
+        }
+
+        string coreTxt = s.ActiveGpuCoreMhz > 0 && Math.Abs(s.ActiveGpuCoreMhz - s.AvgGpuCoreMhz) >= 30
+            ? $"{s.ActiveGpuCoreMhz:F0} MHz act ({s.MaxGpuCoreMhz:F0} pk)"
+            : $"{s.AvgGpuCoreMhz:F0} MHz avg ({s.MaxGpuCoreMhz:F0} pk)";
+        string pwrTxt = s.ActiveGpuPowerW > 0 && Math.Abs(s.ActiveGpuPowerW - s.AvgGpuPowerW) >= 8
+            ? $"{s.ActiveGpuPowerW:F0}W act ({s.MaxGpuPowerW:F0}W pk)"
+            : $"{s.AvgGpuPowerW:F0}W ({s.MaxGpuPowerW:F0}W pk)";
+        string fanTxt = s.MaxFan3Rpm > 0 ? $"{s.MaxFan1Rpm}/{s.MaxFan2Rpm}/{s.MaxFan3Rpm}" : $"{s.MaxFan1Rpm}/{s.MaxFan2Rpm}";
+        string pCoreTxt = s.MaxPCorePct > 0 ? $" · P-Pk {s.MaxPCorePct:F0}% · DPC {s.MaxDpcIsrPct:F1}%" : "";
+        string memCtrlTxt = s.AvgGpuMemUtilPct > 0 ? $" · MC {s.AvgGpuMemUtilPct:F0}%" : "";
+        string effTxt = s.FpsPerWatt > 0 ? $" · {s.FpsPerWatt:F2} FPS/W ({s.TotalGpuWh:F1} Wh)" : (s.TotalGpuWh > 0 ? $" · {s.TotalGpuWh:F1} Wh" : "");
+        string errTxt = totalErrs > 0 ? $" · ⚠ {s.NvlddmkmErrors} nvlddmkm/{s.TdrResets} TDR" : " · 0 GPU Errs";
+
+        LblSessStats.Text =
+            $"GPU: {coreTxt} · {pwrTxt} · {s.AvgGpuTempC:F0}°C ({s.MaxGpuTempC:F0}°C pk) · VRAM {s.PeakVramGb:F1}/24G{memCtrlTxt}{effTxt}\n" +
+            $"CPU: {s.AvgCpuTempC:F0}°C ({s.MaxCpuTempC:F0}°C pk){pCoreTxt} · Fans {fanTxt} RPM · PowerCap {s.PctPowerCapped:F0}% / Therm {s.PctThermalThrottled:F0}%{errTxt} · +{_selectedSession.RamFreedMb / 1024.0:F1}G RAM";
+        LblSessHint.Text = _selectedSession.Diagnosis?.Recommendations?.Count > 0
+            ? "Coach Hint: " + string.Join(" ", _selectedSession.Diagnosis.Recommendations)
+            : "";
+        DrawSparkline(_selectedSession);
+    }
+
+    private void CopyBriefAndOpenAntigravity_Click(object sender, RoutedEventArgs e)
+    {
+        var brief = DaemonClient.BuildAntigravityBrief(_cfg, _lastTelemetry, _selectedSession);
+        try { Clipboard.SetText(brief); } catch { }
+        TxtAiOutput.Text = brief;
+        DaemonClient.OpenAntigravityApp();
+        FooterSyncText.Text = "Telemetry brief copied to clipboard & saved to latest_ai_brief.md — paste in Antigravity (Ctrl+V)!";
+    }
+
+    private async void RunAgyAnalysis_Click(object sender, RoutedEventArgs e)
+    {
+        BtnRunAgy.IsEnabled = false;
+        TxtAiOutput.Text = "Generating telemetry brief & querying Gemini via agy CLI (this takes ~10–25s)...";
+        try
+        {
+            var brief = DaemonClient.BuildAntigravityBrief(_cfg, _lastTelemetry, _selectedSession);
+            var (ok, output) = await DaemonClient.RunAgyAnalysisAsync(brief);
+            TxtAiOutput.Text = ok ? output : $"agy CLI note: {output}\n\nTip: Click 'Copy Telemetry Brief & Open Antigravity' to analyze directly in the Antigravity app.";
+        }
+        finally { BtnRunAgy.IsEnabled = true; }
+    }
+
+    private void OpenBriefFile_Click(object sender, RoutedEventArgs e)
+    {
+        DaemonClient.BuildAntigravityBrief(_cfg, _lastTelemetry, _selectedSession);
+        try { Process.Start(new ProcessStartInfo(GamingModeConfig.BriefPath) { UseShellExecute = true }); } catch { }
+    }
+
+    // Detection & Logs Handlers
+    private void BrowseGameRoot_Click(object sender, RoutedEventArgs e)
+    {
+        using var dlg = new System.Windows.Forms.FolderBrowserDialog { Description = "Select a game library root folder" };
+        if (dlg.ShowDialog() == System.Windows.Forms.DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.SelectedPath))
+            TxtNewRoot.Text = (dlg.SelectedPath.TrimEnd('\\') + "\\").ToLowerInvariant();
+    }
+
+    private async void AddGameRoot_Click(object sender, RoutedEventArgs e)
+    {
+        var val = (TxtNewRoot.Text ?? "").Trim().ToLowerInvariant();
+        if (string.IsNullOrWhiteSpace(val) || _cfg.GamePathRoots.Contains(val, StringComparer.OrdinalIgnoreCase)) return;
+        _cfg.GamePathRoots.Add(val); TxtNewRoot.Text = ""; BindConfigToUi(); await SaveAndSyncAsync();
+    }
+
+    private async void RemoveGameRoot_Click(object sender, RoutedEventArgs e)
+    {
+        if (LstGameRoots.SelectedItem is string s) { _cfg.GamePathRoots.RemoveAll(x => x.Equals(s, StringComparison.OrdinalIgnoreCase)); BindConfigToUi(); await SaveAndSyncAsync(); }
+    }
+
+    private async void AddExtraExe_Click(object sender, RoutedEventArgs e)
+    {
+        var val = (TxtNewExe.Text ?? "").Trim().ToLowerInvariant();
+        if (string.IsNullOrWhiteSpace(val)) return;
+        if (!val.EndsWith(".exe")) val += ".exe";
+        if (_cfg.ExtraGameExes.Contains(val, StringComparer.OrdinalIgnoreCase)) return;
+        _cfg.ExtraGameExes.Add(val); TxtNewExe.Text = ""; BindConfigToUi(); await SaveAndSyncAsync();
+    }
+
+    private async void RemoveExtraExe_Click(object sender, RoutedEventArgs e)
+    {
+        if (LstExtraExes.SelectedItem is string s) { _cfg.ExtraGameExes.RemoveAll(x => x.Equals(s, StringComparison.OrdinalIgnoreCase)); BindConfigToUi(); await SaveAndSyncAsync(); }
+    }
+
+    private async void AddIgnoreAppId_Click(object sender, RoutedEventArgs e)
+    {
+        if (int.TryParse((TxtNewAppId.Text ?? "").Trim(), out int id) && id > 0 && !_cfg.IgnoreSteamAppIds.Contains(id))
+        { _cfg.IgnoreSteamAppIds.Add(id); TxtNewAppId.Text = ""; BindConfigToUi(); await SaveAndSyncAsync(); }
+    }
+
+    private async void RemoveIgnoreAppId_Click(object sender, RoutedEventArgs e)
+    {
+        if (LstIgnoreAppIds.SelectedItem is string s && int.TryParse(s, out int id)) { _cfg.IgnoreSteamAppIds.Remove(id); BindConfigToUi(); await SaveAndSyncAsync(); }
+    }
+
+    private void RefreshLog_Click(object sender, RoutedEventArgs e) => TxtLog.Text = DaemonClient.TailLog();
+    private void OpenConfig_Click(object sender, RoutedEventArgs e) { try { Process.Start(new ProcessStartInfo(GamingModeConfig.ConfigPath) { UseShellExecute = true }); } catch { } }
+    private void OpenLogFolder_Click(object sender, RoutedEventArgs e) { try { Process.Start(new ProcessStartInfo("explorer.exe", Path.GetDirectoryName(GamingModeConfig.LogPath)!) { UseShellExecute = true }); } catch { } }
+
+    private async void RestartDaemon_Click(object sender, RoutedEventArgs e)
+    {
+        FooterSyncText.Text = "Restarting \\LegionGamingModeWatcher...";
+        await Task.Run(DaemonClient.RestartDaemonTask);
+        await Task.Delay(1400);
+        await RefreshLiveStateAsync(includeDryRun: true);
+        await RefreshTelemetryAsync();
+        TxtLog.Text = DaemonClient.TailLog();
+        FooterSyncText.Text = "Daemon restarted & connected.";
+    }
+}
