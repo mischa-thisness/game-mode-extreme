@@ -1,4 +1,4 @@
-﻿param([Parameter(ValueFromRemainingArguments = $true)][string[]]$ArgsList)
+param([Parameter(ValueFromRemainingArguments = $true)][string[]]$ArgsList)
 
 $ErrorActionPreference = 'Stop'
 
@@ -27,7 +27,7 @@ Usage:
 }
 
 if ($first -in @("ui", "settings", "app", "open")) {
-    $exe = "C:\Users\Mischa\Projects\GameModeExtremeWin\publish\GameModeExtreme.exe"
+    $exe = "C:\Users\Mischa\Projects\game-mode-extreme\publish\GameModeExtreme.exe"
     if (Test-Path $exe) {
         Start-Process -FilePath $exe
         Write-Output "Opened Game Mode Extreme"
