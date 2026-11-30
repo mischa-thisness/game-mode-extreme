@@ -129,6 +129,13 @@
     "telemetry_light_max_gpu_util": 40.0,
     "telemetry_light_max_vram_gb": 4.0
   },
+  "agent": {
+    "agent_mcp_enabled": true,
+    "agent_mcp_host": "127.0.0.1",
+    "agent_mcp_port": 18440,
+    "agent_remote_token": "",
+    "agent_allow_oc": false
+  },
   "profiles": {
     "steam:231350": {
       "enabled": true,

@@ -1,28 +1,26 @@
 """
-Sovereign Gaming Mode Daemon v2 (Game-Only Full Lockdown) for m-legion-win.
+Game Mode Extreme Daemon v3.2 (Game-Only Full Lockdown + Light Multitask + Embedded MCP) for Windows 11.
 
 Runs hidden under pythonw.exe via elevated Scheduled Task \\LegionGamingModeWatcher
 (InteractiveToken + HighestAvailable in WinSta0\\Default, ~21 MB RAM, <0.1% CPU).
 
-State machine (binary, game-only):
+State machine (game-only, 3-tier: Bypass / Light Multitask / Full Lockdown):
   - OFF: Normal desktop. Steam / Epic / Xbox / Battle.net / GOG / Ubisoft / EA / Playnite
     may stay open all day with ZERO changes to displays, VPN, Hex, power mode, or desktop apps.
-  - LOCKDOWN: Triggered automatically 2s after an actual game launches (Steam RunningAppID or
-    game executable under D:\\Games\\ / standard launcher game roots) OR via manual toggle.
-      Applies Legion Extreme power mode (restoring prior mode on exit), pauses Tailscale Mullvad
-      exit node, pauses Hex (~3 GB VRAM), disables built-in Legion OLED (keeping PG32UCDP only via
-      Win32 CCD), stops Apollo (guarded against active Artemis/SudoVDA remote streaming), WarpKM,
-      KeySight, DeskLux, smart BeamWin (when USB SPDIF is local on Legion), Antigravity (+ full
-      MCP/LS child tree + PeerMesh), PowerToys, Raycast, 1Password, Google Chrome (graceful
-      Restart Manager session save), WSearch, adb, and CrossDeviceResume.
+  - LIGHT MULTITASK: Keeps desktop apps, Chrome, dual displays, desktop audio, VPN, Win-key,
+    and touchpad untouched while applying power mode and recording 1 Hz NVML + PresentMon ETW telemetry.
+  - LOCKDOWN: Triggered automatically 2s after an actual heavy game launches (Steam RunningAppID or
+    game executable under configured game roots) OR via manual toggle.
+      Applies configured power mode (restoring prior mode on exit), pauses Tailscale exit node,
+      pauses Hex, isolates primary external display (disabling built-in panel & idle virtual displays
+      via Win32 CCD), stops Apollo (guarded against active Artemis/SudoVDA remote streaming), companion
+      tray utilities, Antigravity (+ child MCP/LS tree + PeerMesh), PowerToys, Raycast, 1Password,
+      Google Chrome (graceful Restart Manager session save), WSearch, adb, and CrossDeviceResume.
   - AUTO-RESTORE: 15s after the game process exits, restores everything straight back to normal
-    desktop (dual display Extend, services, VPN exit node, power mode, elevated tray apps, Chrome
-    session, 1Password, and Antigravity silent to system tray at Medium integrity) even while
-    Steam/launchers remain open.
+    desktop even while Steam/launchers remain open.
 
-Exposes local Named Pipe IPC (\\\\.\\pipe\\LegionGamingMode_v2) with Authenticated Users R/W ACL so
-non-elevated Raycast scripts, Start Menu shortcuts, and CLI calls control elevated services/tasks
-with zero UAC prompts.
+Exposes local Named Pipe IPC (\\\\.\\pipe\\LegionGamingMode_v2) with Authenticated Users R/W ACL
+and an embedded loopback Streamable HTTP MCP / REST v1 / OpenAPI 3.1 / SSE server (127.0.0.1:18440).
 """
 
 import base64
@@ -43,6 +41,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gaming_telemetry_hw as hw
 import gaming_auto_classifier as auto_clf
+try:
+    import gme_agent_server as agent_srv
+except Exception:
+    agent_srv = None
 
 # ---------------------------------------------------------------------------
 # Paths & Constants
@@ -184,6 +186,13 @@ DEFAULT_CONFIG = {
         "max_saved_sessions": 40,
     },
     "auto_classify": dict(auto_clf.DEFAULT_AUTO_CLASSIFY_CONFIG),
+    "agent": {
+        "agent_mcp_enabled": True,
+        "agent_mcp_host": "127.0.0.1",
+        "agent_mcp_port": 18440,
+        "agent_remote_token": "",
+        "agent_allow_oc": False,
+    },
     "profiles": {},
 }
 
@@ -771,7 +780,7 @@ def query_active_displays() -> list:
             or ("SUDO" in dpath_u)
             or ("SMK" in dpath_u)
             or ("ROOT\\DISPLAY" in dpath_u)
-            or ("M-PIXEL" in fname_u)
+            or ("SUDOMAKER" in fname_u)
             or ("VIRTUAL" in fname_u)
         )
         is_internal = (not is_virtual) and ((tech in INTERNAL_TECHS) or ("SDC420B" in dpath_u))
@@ -793,7 +802,7 @@ def query_active_displays() -> list:
 
 
 def capture_display_config_snapshot() -> dict:
-    """Captures exact active CCD paths + modes so 2- or 3-display layouts (incl. m-pixel) restore faithfully."""
+    """Captures exact active CCD paths + modes so 2- or 3-display layouts (incl. virtual displays) restore faithfully."""
     np = wintypes.UINT(0)
     nm = wintypes.UINT(0)
     rc = user32.GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, ctypes.byref(np), ctypes.byref(nm))
@@ -878,8 +887,8 @@ def validate_display_isolation() -> dict:
 
 def set_display_external_only() -> bool:
     """
-    Isolates strictly the primary physical external monitor (PG32UCDP), disabling BOTH the
-    built-in Legion OLED (SDC420B) and any idle virtual displays (e.g. m-pixel SMKD1CE)
+    Isolates strictly the primary physical external monitor, disabling BOTH the
+    built-in laptop panel and any idle virtual displays (e.g. SudoMaker Virtual Display)
     at the Win32 CCD / WDDM VidPN level (zero DWM composition / zero GPU scanout waste).
     """
     built = _build_single_external_ccd()
@@ -989,7 +998,7 @@ def is_apollo_actively_streaming(procs: dict, displays: list) -> tuple:
     """
     Detects a live Apollo/Artemis remote stream via sunshine.exe's bound UDP streaming sockets
     (47998-48010) or established RTSP TCP session (48010). Does NOT false-positive on an idle
-    persistent SudoMaker virtual display (m-pixel) when no client is actually streaming.
+    persistent SudoMaker virtual display when no client is actually streaming.
     """
     sun_pids = pids_by_name(procs, {"sunshine.exe", "apollo.exe"})
     if not sun_pids:
@@ -1411,6 +1420,7 @@ class GamingModeEngine:
         self.nvml = hw.NvmlMonitor()
         self.cpu_sampler = hw.CpuUtilSampler()
         self.cpu_sampler.sample_pct()
+        self.on_state_change = None
         self.recorder = hw.SessionFlightRecorder(
             self.nvml, float((self.cfg.get("telemetry") or {}).get("sample_interval_sec", 1.0))
         )
@@ -1652,7 +1662,16 @@ class GamingModeEngine:
             log("Reloaded config.json")
             return {"ok": True, "config_path": str(CONFIG_FILE)}
 
-    def _enter_lockdown(self, games: list, source: str, game_paths: dict = None, resolved: dict = None, force_full_lockdown: bool = False):
+    def _enter_lockdown(
+        self,
+        games: list,
+        source: str,
+        game_paths: dict = None,
+        resolved: dict = None,
+        force_full_lockdown: bool = False,
+        force_light_multitask: bool = False,
+        override_game_name: str = "",
+    ):
         if self.state.get("active"):
             self.state["trigger_games"] = sorted(games)
             if source == "manual":
@@ -1663,12 +1682,34 @@ class GamingModeEngine:
         # Resolve game name & merge any matching per-game profile overrides onto global or Light Multitask base
         if resolved is None:
             resolved = hw.resolve_game_identity_and_profile(games, self.cfg, game_paths=game_paths)
-        if force_full_lockdown and (resolved.get("multitask_mode") or resolved.get("skip_lockdown")):
+        if force_light_multitask:
+            global_actions = dict(self.cfg.get("actions") or {})
+            mt_actions = dict(hw.LIGHT_MULTITASK_ACTIONS)
+            mt_actions["gaming_audio_output_match"] = global_actions.get(
+                "gaming_audio_output_match", "Headphones (Realtek(R) Audio)"
+            )
+            mt_actions["gaming_audio_input_match"] = global_actions.get(
+                "gaming_audio_input_match", "Microphone (Realtek(R) Audio)"
+            )
+            resolved = {
+                "game_name": override_game_name or resolved.get("game_name") or "Manual Light Multitask",
+                "profile_key": resolved.get("profile_key", ""),
+                "appid": int(resolved.get("appid", 0) or 0),
+                "matched_profile_name": "Manual Light Multitask",
+                "multitask_mode": True,
+                "skip_lockdown": False,
+                "auto_classified": False,
+                "auto_generated_profile": None,
+                "tier": 1,
+                "actions": mt_actions,
+                "tuning": dict(hw.LIGHT_MULTITASK_TUNING),
+            }
+        elif force_full_lockdown and (resolved.get("multitask_mode") or resolved.get("skip_lockdown")):
             resolved = hw._build_profile_resolution(
-                resolved.get("game_name", "Manual Lockdown"), "", 0, self.cfg
+                override_game_name or resolved.get("game_name", "Manual Lockdown"), "", 0, self.cfg
             )
             resolved["matched_profile_name"] = "Manual Full Lockdown"
-        is_multitask = bool(resolved.get("multitask_mode", False)) and not force_full_lockdown
+        is_multitask = (bool(resolved.get("multitask_mode", False)) and not force_full_lockdown) or force_light_multitask
         # Persist Day-1 auto-classified profile immediately & queue async Steam Store metadata fetch
         auto_gen = resolved.get("auto_generated_profile")
         if auto_gen and not force_full_lockdown:
@@ -1817,7 +1858,7 @@ class GamingModeEngine:
         if exit_node and os.path.exists(TS_EXE):
             run_hidden([TS_EXE, "set", "--exit-node="], timeout=10)
 
-        # 2. Display Topology: disable built-in Legion OLED & idle virtual displays (m-pixel) keeping PG32UCDP only
+        # 2. Display Topology: disable built-in laptop panel & idle virtual displays keeping primary external monitor only
         has_non_ext = any(d["is_internal"] or d["is_virtual"] for d in displays)
         if act.get("disable_internal_display", True):
             if apollo_streaming:
@@ -2026,6 +2067,11 @@ class GamingModeEngine:
                 f"GAMING LOCKDOWN ON ({source}) game={resolved['game_name']!r} profile={resolved['matched_profile_name']!r} | "
                 f"power={prior_power}->{target_power} | freed={ram_freed:.0f}MB RAM / {vram_freed:.0f}MB VRAM | paused=[{', '.join(paused)}]"
             )
+        if self.on_state_change:
+            try:
+                self.on_state_change("mode_changed")
+            except Exception:
+                pass
 
     def _exit_lockdown(self, reason: str):
         if not self.state.get("active"):
@@ -2174,6 +2220,11 @@ class GamingModeEngine:
         was_multitask = bool(saved.get("multitask_mode", False))
         mode_tag = "LIGHT MULTITASK OFF" if was_multitask else "GAMING LOCKDOWN OFF"
         log(f"{mode_tag} ({reason}) | restored=[{', '.join(restored)}]")
+        if self.on_state_change:
+            try:
+                self.on_state_change("mode_changed")
+            except Exception:
+                pass
 
     def _delayed_lockdown(self, games: list, source: str, delay_sec: float, game_paths: dict = None, force_full_lockdown: bool = False):
         time.sleep(delay_sec)
@@ -2464,6 +2515,41 @@ class GamingModeEngine:
                 ).start()
                 return {"ok": True, "state": "lockdown", "scheduled": True, "message": "Gaming Mode LOCKDOWN engaging (PG32UCDP Only + Pausing Desktop Apps)..."}
 
+            if cmd.startswith("light-multitask"):
+                self.manual_suppressed = False
+                custom_name = (raw_cmd or "").strip()[len("light-multitask"):].strip()
+                if is_active and not is_multitask_active:
+                    self._exit_lockdown("manual switch to light multitask")
+                if not self.state.get("active"):
+                    self._enter_lockdown(
+                        games,
+                        source="manual",
+                        game_paths=game_paths,
+                        force_light_multitask=True,
+                        override_game_name=custom_name,
+                    )
+                return {
+                    "ok": True,
+                    "state": "multitask",
+                    "message": "Light Multitask Mode ON (Desktop/Displays/Apps Untouched + Telemetry Active)",
+                }
+
+            if cmd == "bypass":
+                self.manual_suppressed = True
+                if is_active:
+                    self._exit_lockdown("manual bypass")
+                self._save_state()
+                if self.on_state_change:
+                    try:
+                        self.on_state_change("mode_changed")
+                    except Exception:
+                        pass
+                return {
+                    "ok": True,
+                    "state": "bypass",
+                    "message": "Gaming Mode BYPASS active (auto-lockdown suppressed for current session)",
+                }
+
             if cmd in ("off", "restore"):
                 self.manual_suppressed = bool(games)
                 if is_active:
@@ -2726,7 +2812,13 @@ def main():
         ipc_thread = threading.Thread(target=run_ipc_server, args=(engine,), daemon=True)
         ipc_thread.start()
 
-        log("Sovereign Gaming Mode Daemon v2 started (Game-Only Full Lockdown — launchers alone untouched).")
+        http_agent = None
+        if agent_srv is not None:
+            http_agent = agent_srv.start_embedded_agent_server(engine, log_fn=log)
+            if http_agent is not None:
+                engine.on_state_change = http_agent.notify_state_change
+
+        log("Game Mode Extreme Daemon v3.2 started (Game-Only Lockdown + Light Multitask + Embedded MCP).")
         while True:
             try:
                 engine.tick()

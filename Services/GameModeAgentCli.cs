@@ -1,0 +1,702 @@
+using System.Diagnostics;
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization.Metadata;
+using GameModeExtremeWin.Models;
+
+namespace GameModeExtremeWin.Services;
+
+/// <summary>
+/// Native zero-Python Windows CLI &amp; stdio MCP runner embedded in GameModeExtreme.exe:
+///   - GameModeExtreme.exe --mcp
+///   - GameModeExtreme.exe --mcp-config [http|stdio|claude|cursor|antigravity|codex|vscode|native|python]
+///   - GameModeExtreme.exe --help
+/// </summary>
+public static class GameModeAgentCli
+{
+    public const string ServerVersion = "3.2.0";
+    public const int DefaultPort = 18440;
+
+    private static readonly HashSet<string> SupportedProtocols = new(StringComparer.Ordinal)
+    {
+        "2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25", "2026-01-26"
+    };
+
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+    private static readonly JsonSerializerOptions CompactJson = new()
+    {
+        WriteIndented = false,
+        TypeInfoResolver = new DefaultJsonTypeInfoResolver()
+    };
+    private static readonly JsonSerializerOptions PrettyJson = new()
+    {
+        WriteIndented = true,
+        TypeInfoResolver = new DefaultJsonTypeInfoResolver()
+    };
+
+    [DllImport("kernel32.dll")]
+    private static extern bool AttachConsole(int dwProcessId);
+
+    public static bool IsAgentCliInvocation(string[] args)
+    {
+        if (args.Length == 0) return false;
+        string first = args[0].Trim().ToLowerInvariant();
+        return first is "--mcp" or "--mcp-config" or "--help" or "-h";
+    }
+
+    public static int Run(string[] args)
+    {
+        if (!Console.IsOutputRedirected)
+        {
+            AttachConsole(-1);
+        }
+        else
+        {
+            try { Console.OutputEncoding = Utf8NoBom; } catch { }
+            try { Console.InputEncoding = Utf8NoBom; } catch { }
+        }
+
+        try
+        {
+            return Task.Run(() => RunAsync(args)).GetAwaiter().GetResult();
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"GameModeExtreme CLI error: {ex.Message}");
+            return 1;
+        }
+        finally
+        {
+            try { Console.Out.Flush(); Console.Error.Flush(); } catch { }
+        }
+    }
+
+    private static async Task<int> RunAsync(string[] args)
+    {
+        string cmd = args[0].Trim().ToLowerInvariant();
+        string? arg1 = args.Length > 1 ? args[1].Trim() : null;
+
+        if (cmd is "--help" or "-h")
+        {
+            Console.WriteLine(
+                $"Game Mode Extreme v{ServerVersion} — Native Windows 11 Control Center & AI Agent MCP CLI\n\n" +
+                "Usage:\n" +
+                "  GameModeExtreme.exe                               Launch native Win11 Fluent Control Center\n" +
+                "  GameModeExtreme.exe --mcp                         Run native zero-Python stdio MCP server\n" +
+                "  GameModeExtreme.exe --mcp-config [target]         Print MCP client config JSON\n" +
+                "      Targets: http (default), stdio, native, claude, cursor, antigravity, codex, vscode, python\n" +
+                "  GameModeExtreme.exe --export-icon <path.ico>      Export embedded Fluent app icon\n" +
+                "  GameModeExtreme.exe --render-preview <dir>        Render headless tab previews\n\n" +
+                "Environment Variables:\n" +
+                "  GME_MCP_HOST   Embedded MCP host (default: 127.0.0.1)\n" +
+                "  GME_MCP_PORT   Embedded MCP port (default: 18440)\n" +
+                "  GME_MCP_TOKEN  Optional Bearer token for remote MCP authentication"
+            );
+            return 0;
+        }
+
+        if (cmd == "--mcp-config")
+        {
+            Console.WriteLine(FormatMcpClientConfig(arg1 ?? "http"));
+            return 0;
+        }
+
+        if (cmd == "--mcp")
+        {
+            return await RunStdioMcpAsync().ConfigureAwait(false);
+        }
+
+        return 2;
+    }
+
+    public static string FormatMcpClientConfig(string target)
+    {
+        var cfg = GamingModeConfig.Load();
+        string host = Environment.GetEnvironmentVariable("GME_MCP_HOST")?.Trim() ?? "";
+        if (string.IsNullOrEmpty(host)) host = string.IsNullOrWhiteSpace(cfg.Agent.AgentMcpHost) ? "127.0.0.1" : cfg.Agent.AgentMcpHost.Trim();
+
+        int port = cfg.Agent.AgentMcpPort is > 0 and <= 65535 ? cfg.Agent.AgentMcpPort : DefaultPort;
+        if (int.TryParse(Environment.GetEnvironmentVariable("GME_MCP_PORT"), out int envPort) && envPort is > 0 and <= 65535)
+            port = envPort;
+
+        string url = $"http://{host}:{port}/mcp";
+        string exePath = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "GameModeExtreme.exe");
+        string t = (target ?? "http").Trim().ToLowerInvariant();
+
+        JsonObject root;
+        if (t == "vscode")
+        {
+            root = new JsonObject
+            {
+                ["servers"] = new JsonObject
+                {
+                    ["game-mode-extreme"] = new JsonObject
+                    {
+                        ["type"] = "http",
+                        ["url"] = url
+                    }
+                }
+            };
+        }
+        else if (t is "stdio" or "native" or "claude")
+        {
+            root = new JsonObject
+            {
+                ["mcpServers"] = new JsonObject
+                {
+                    ["game-mode-extreme"] = new JsonObject
+                    {
+                        ["command"] = exePath,
+                        ["args"] = new JsonArray("--mcp")
+                    }
+                }
+            };
+        }
+        else if (t == "python")
+        {
+            string pyScript = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "mcp", "game_mode_extreme_mcp.py"));
+            if (!File.Exists(pyScript))
+                pyScript = @"C:\path\to\game-mode-extreme\mcp\game_mode_extreme_mcp.py";
+            root = new JsonObject
+            {
+                ["mcpServers"] = new JsonObject
+                {
+                    ["game-mode-extreme"] = new JsonObject
+                    {
+                        ["command"] = "python",
+                        ["args"] = new JsonArray(pyScript)
+                    }
+                }
+            };
+        }
+        else
+        {
+            // http, cursor, antigravity, codex
+            root = new JsonObject
+            {
+                ["mcpServers"] = new JsonObject
+                {
+                    ["game-mode-extreme"] = new JsonObject
+                    {
+                        ["url"] = url
+                    }
+                }
+            };
+        }
+
+        return root.ToJsonString(PrettyJson);
+    }
+
+    private static string ResolveMcpBaseUrl()
+    {
+        var explicitUrl = Environment.GetEnvironmentVariable("GME_MCP_URL")?.Trim().TrimEnd('/');
+        if (!string.IsNullOrEmpty(explicitUrl)) return explicitUrl;
+
+        var cfg = GamingModeConfig.Load();
+        string host = Environment.GetEnvironmentVariable("GME_MCP_HOST")?.Trim() ?? "";
+        if (string.IsNullOrEmpty(host)) host = string.IsNullOrWhiteSpace(cfg.Agent.AgentMcpHost) ? "127.0.0.1" : cfg.Agent.AgentMcpHost.Trim();
+
+        int port = cfg.Agent.AgentMcpPort is > 0 and <= 65535 ? cfg.Agent.AgentMcpPort : DefaultPort;
+        if (int.TryParse(Environment.GetEnvironmentVariable("GME_MCP_PORT"), out int envPort) && envPort is > 0 and <= 65535)
+            port = envPort;
+
+        return $"http://{host}:{port}";
+    }
+
+    private static async Task<int> RunStdioMcpAsync()
+    {
+        string baseUrl = ResolveMcpBaseUrl();
+        string token = Environment.GetEnvironmentVariable("GME_MCP_TOKEN")?.Trim() ?? "";
+
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(12) };
+        if (!string.IsNullOrEmpty(token))
+        {
+            http.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+        }
+
+        using var stdin = new StreamReader(Console.OpenStandardInput(), Utf8NoBom);
+        using var stdout = new StreamWriter(Console.OpenStandardOutput(), Utf8NoBom) { AutoFlush = true };
+
+        string? line;
+        while ((line = await stdin.ReadLineAsync().ConfigureAwait(false)) != null)
+        {
+            line = line.Trim();
+            if (string.IsNullOrEmpty(line)) continue;
+
+            JsonObject? req;
+            try
+            {
+                req = JsonNode.Parse(line) as JsonObject;
+            }
+            catch (Exception ex)
+            {
+                await stdout.WriteLineAsync(JsonRpcError(null, -32700, $"Parse error: {ex.Message}").ToJsonString(CompactJson)).ConfigureAwait(false);
+                continue;
+            }
+            if (req == null) continue;
+
+            // Fast path: proxy to live daemon embedded HTTP MCP (:18440/mcp)
+            bool proxied = false;
+            try
+            {
+                using var content = new StringContent(line, Utf8NoBom, "application/json");
+                using var resp = await http.PostAsync($"{baseUrl}/mcp", content).ConfigureAwait(false);
+                if (resp.StatusCode == HttpStatusCode.Accepted)
+                {
+                    proxied = true;
+                }
+                else
+                {
+                    string respText = (await resp.Content.ReadAsStringAsync().ConfigureAwait(false)).Trim();
+                    if (resp.IsSuccessStatusCode)
+                    {
+                        if (!string.IsNullOrEmpty(respText))
+                            await stdout.WriteLineAsync(respText).ConfigureAwait(false);
+                        proxied = true;
+                    }
+                    else if (resp.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.ServiceUnavailable)
+                    {
+                        var idNode = req["id"]?.DeepClone();
+                        if (idNode != null)
+                        {
+                            var wrapped = JsonRpcError(idNode, -32000 - (int)resp.StatusCode, $"MCP server HTTP {(int)resp.StatusCode}: {respText}");
+                            await stdout.WriteLineAsync(wrapped.ToJsonString(CompactJson)).ConfigureAwait(false);
+                        }
+                        proxied = true;
+                    }
+                }
+            }
+            catch
+            {
+                // Daemon HTTP server unavailable; fall back to Named Pipe IPC + direct config/session handling
+            }
+
+            if (proxied) continue;
+
+            string method = req["method"]?.GetValue<string>() ?? "";
+            if (!req.ContainsKey("id") || method.StartsWith("notifications/", StringComparison.Ordinal))
+                continue;
+
+            var fallback = await HandleFallbackRpcAsync(req).ConfigureAwait(false);
+            if (fallback != null)
+            {
+                await stdout.WriteLineAsync(fallback.ToJsonString(CompactJson)).ConfigureAwait(false);
+            }
+        }
+        return 0;
+    }
+
+    private static async Task<JsonObject?> HandleFallbackRpcAsync(JsonObject req)
+    {
+        string method = req["method"]?.GetValue<string>() ?? "";
+        JsonNode? idNode = req["id"]?.DeepClone();
+        var paramObj = req["params"] as JsonObject ?? new JsonObject();
+
+        switch (method)
+        {
+            case "initialize":
+            {
+                string reqVer = paramObj["protocolVersion"]?.GetValue<string>() ?? "2025-11-25";
+                string negotiated = SupportedProtocols.Contains(reqVer) ? reqVer : "2025-11-25";
+                return JsonRpcResult(idNode, new JsonObject
+                {
+                    ["protocolVersion"] = negotiated,
+                    ["capabilities"] = new JsonObject
+                    {
+                        ["tools"] = new JsonObject { ["listChanged"] = false },
+                        ["resources"] = new JsonObject { ["subscribe"] = false, ["listChanged"] = false },
+                        ["prompts"] = new JsonObject { ["listChanged"] = false }
+                    },
+                    ["serverInfo"] = new JsonObject
+                    {
+                        ["name"] = "game-mode-extreme-native",
+                        ["version"] = ServerVersion
+                    }
+                });
+            }
+            case "ping":
+                return JsonRpcResult(idNode, new JsonObject());
+            case "tools/list":
+                return JsonRpcResult(idNode, new JsonObject { ["tools"] = BuildToolsList() });
+            case "resources/list":
+                return JsonRpcResult(idNode, new JsonObject { ["resources"] = BuildResourcesList() });
+            case "resources/read":
+            {
+                string uri = paramObj["uri"]?.GetValue<string>() ?? "";
+                var (ok, text) = await ReadResourceAsync(uri).ConfigureAwait(false);
+                if (!ok) return JsonRpcError(idNode, -32602, $"Resource not found: {uri}");
+                return JsonRpcResult(idNode, new JsonObject
+                {
+                    ["contents"] = new JsonArray
+                    {
+                        new JsonObject
+                        {
+                            ["uri"] = uri,
+                            ["mimeType"] = "application/json",
+                            ["text"] = text
+                        }
+                    }
+                });
+            }
+            case "prompts/list":
+                return JsonRpcResult(idNode, new JsonObject { ["prompts"] = BuildPromptsList() });
+            case "prompts/get":
+            {
+                string pname = paramObj["name"]?.GetValue<string>() ?? "";
+                var pargs = paramObj["arguments"] as JsonObject ?? new JsonObject();
+                var pr = GetPrompt(pname, pargs);
+                return pr != null ? JsonRpcResult(idNode, pr) : JsonRpcError(idNode, -32602, $"Prompt not found: {pname}");
+            }
+            case "tools/call":
+            {
+                string tname = paramObj["name"]?.GetValue<string>() ?? "";
+                var targs = paramObj["arguments"] as JsonObject ?? new JsonObject();
+                var (ok, payload) = await ExecuteFallbackToolAsync(tname, targs).ConfigureAwait(false);
+                return JsonRpcResult(idNode, new JsonObject
+                {
+                    ["content"] = new JsonArray
+                    {
+                        new JsonObject { ["type"] = "text", ["text"] = payload.ToJsonString(PrettyJson) }
+                    },
+                    ["structuredContent"] = payload,
+                    ["isError"] = !ok
+                });
+            }
+            default:
+                return JsonRpcError(idNode, -32601, $"Method not found: {method}");
+        }
+    }
+
+    private static async Task<(bool Ok, JsonNode Payload)> ExecuteFallbackToolAsync(string name, JsonObject args)
+    {
+        var cfg = GamingModeConfig.Load();
+
+        if (name == "gme_status")
+        {
+            var st = await DaemonClient.GetStatusAsync().ConfigureAwait(false);
+            string mode = st == null ? "off" : (st.State == "lockdown" ? "full" : st.State == "multitask" ? "light_multitask" : (st.ManualSuppressed ? "bypass" : "off"));
+            return (true, JsonSerializer.SerializeToNode(new
+            {
+                ok = true,
+                version = ServerVersion,
+                mode,
+                daemon_state = st?.State ?? "offline",
+                enabled = st?.Enabled ?? cfg.Enabled,
+                detected_games = st?.ActiveGames ?? new List<string>(),
+                bypassed_games = st?.BypassedGames ?? new List<string>(),
+                watcher = new { running = st != null, transport = st != null ? "named_pipe" : "native_offline", pid = st?.DaemonPid ?? 0, uptime_sec = st?.UptimeSec ?? 0 },
+                safety_guardrails = new
+                {
+                    agent_mcp_enabled = cfg.Agent.AgentMcpEnabled,
+                    agent_allow_oc = cfg.Agent.AgentAllowOc,
+                    token_configured = !string.IsNullOrWhiteSpace(cfg.Agent.AgentRemoteToken)
+                }
+            }, CompactJson)!);
+        }
+
+        if (name == "gme_telemetry")
+        {
+            var tel = await DaemonClient.GetTelemetryAsync().ConfigureAwait(false);
+            return (true, JsonSerializer.SerializeToNode(new
+            {
+                ok = true,
+                source = tel != null ? "named_pipe" : "native_offline",
+                telemetry = tel
+            }, CompactJson)!);
+        }
+
+        if (name == "gme_mode")
+        {
+            string act = (args["action"]?.GetValue<string>() ?? "").Trim().ToLowerInvariant();
+            string pipeCmd = act switch
+            {
+                "engage_full" => "on",
+                "engage_light_multitask" => "light-multitask",
+                "bypass" => "bypass",
+                "disengage" => "off",
+                "reload_watcher" => "reload",
+                _ => ""
+            };
+            if (string.IsNullOrEmpty(pipeCmd))
+                return (false, JsonSerializer.SerializeToNode(new { ok = false, error = "invalid_action", action = act }, CompactJson)!);
+
+            var (ok, msg) = await DaemonClient.TriggerAsync(pipeCmd).ConfigureAwait(false);
+            return (ok, JsonSerializer.SerializeToNode(new { ok, action = act, message = msg }, CompactJson)!);
+        }
+
+        if (name == "gme_profiles")
+        {
+            string act = (args["action"]?.GetValue<string>() ?? "list").Trim().ToLowerInvariant();
+            if (act == "list")
+            {
+                var list = cfg.Profiles.OrderBy(kv => kv.Key).Select(kv => new
+                {
+                    profile_key = kv.Key,
+                    name = kv.Value.Name,
+                    label = kv.Value.Label,
+                    tier = kv.Value.SkipLockdown ? "bypass" : (kv.Value.MultitaskMode ? "light_multitask" : "full"),
+                    enabled = kv.Value.Enabled,
+                    auto_classified = kv.Value.AutoClassified
+                }).ToList();
+                return (true, JsonSerializer.SerializeToNode(new { ok = true, count = list.Count, profiles = list }, CompactJson)!);
+            }
+            string pkey = (args["profile_key"]?.GetValue<string>() ?? "").Trim();
+            if (string.IsNullOrEmpty(pkey))
+                return (false, JsonSerializer.SerializeToNode(new { ok = false, error = "missing_profile_key" }, CompactJson)!);
+            if (act == "get")
+            {
+                if (!cfg.Profiles.TryGetValue(pkey, out var p))
+                    return (false, JsonSerializer.SerializeToNode(new { ok = false, error = "profile_not_found", profile_key = pkey }, CompactJson)!);
+                return (true, JsonSerializer.SerializeToNode(new { ok = true, profile_key = pkey, profile = p }, CompactJson)!);
+            }
+            if (act == "delete")
+            {
+                if (!cfg.Profiles.Remove(pkey))
+                    return (false, JsonSerializer.SerializeToNode(new { ok = false, error = "profile_not_found", profile_key = pkey }, CompactJson)!);
+                cfg.Save();
+                await DaemonClient.ReloadAsync().ConfigureAwait(false);
+                return (true, JsonSerializer.SerializeToNode(new { ok = true, deleted = pkey }, CompactJson)!);
+            }
+            if (act == "upsert")
+            {
+                var p = cfg.Profiles.TryGetValue(pkey, out var existing) ? existing : new PerGameProfile { Name = pkey };
+                if (args["name"]?.GetValue<string>() is string nm && !string.IsNullOrWhiteSpace(nm)) p.Name = nm.Trim();
+                if (args["label"]?.GetValue<string>() is string lb && !string.IsNullOrWhiteSpace(lb)) p.Label = lb.Trim();
+                if (args["tier"]?.GetValue<string>() is string tier)
+                {
+                    switch (tier.Trim().ToLowerInvariant())
+                    {
+                        case "full": p.MultitaskMode = false; p.SkipLockdown = false; break;
+                        case "light_multitask": p.MultitaskMode = true; p.SkipLockdown = false; break;
+                        case "bypass": p.MultitaskMode = false; p.SkipLockdown = true; break;
+                    }
+                }
+                p.AutoClassified = false;
+                cfg.Profiles[pkey] = p;
+                cfg.Save();
+                await DaemonClient.ReloadAsync().ConfigureAwait(false);
+                return (true, JsonSerializer.SerializeToNode(new { ok = true, profile_key = pkey, profile = p }, CompactJson)!);
+            }
+            return (false, JsonSerializer.SerializeToNode(new { ok = false, error = "invalid_action" }, CompactJson)!);
+        }
+
+        if (name == "gme_live_session")
+        {
+            var sessions = await DaemonClient.GetSessionsAsync().ConfigureAwait(false);
+            return (true, JsonSerializer.SerializeToNode(new { ok = true, count = sessions.Count, sessions = sessions.Take(10) }, CompactJson)!);
+        }
+
+        if (name == "gme_config")
+        {
+            string act = (args["action"]?.GetValue<string>() ?? "get").Trim().ToLowerInvariant();
+            if (act == "get")
+            {
+                return (true, new JsonObject
+                {
+                    ["ok"] = true,
+                    ["config_path"] = GamingModeConfig.ConfigPath,
+                    ["config"] = RedactConfigNode(cfg)
+                });
+            }
+            return (false, JsonSerializer.SerializeToNode(new
+            {
+                ok = false,
+                error = "embedded_daemon_required",
+                hint = "Start \\LegionGamingModeWatcher (127.0.0.1:18440) or run mcp/game_mode_extreme_mcp.py for full config mutation."
+            }, CompactJson)!);
+        }
+
+        if (name == "gme_oc_profile")
+        {
+            string act = (args["action"]?.GetValue<string>() ?? "get").Trim().ToLowerInvariant();
+            if (act == "get")
+            {
+                return (true, JsonSerializer.SerializeToNode(new
+                {
+                    ok = true,
+                    agent_allow_oc = cfg.Agent.AgentAllowOc,
+                    global_tuning = cfg.Tuning
+                }, CompactJson)!);
+            }
+            if (!cfg.Agent.AgentAllowOc)
+            {
+                return (false, JsonSerializer.SerializeToNode(new
+                {
+                    ok = false,
+                    error = "agent_oc_disabled",
+                    hint = "Manually set agent.agent_allow_oc=true in ~/.config/gaming-mode/config.json and pass confirm=true."
+                }, CompactJson)!);
+            }
+            return (false, JsonSerializer.SerializeToNode(new
+            {
+                ok = false,
+                error = "embedded_daemon_required",
+                hint = "Start \\LegionGamingModeWatcher (127.0.0.1:18440) for validated OC profile updates."
+            }, CompactJson)!);
+        }
+
+        return (false, JsonSerializer.SerializeToNode(new
+        {
+            ok = false,
+            error = "embedded_daemon_required",
+            tool = name,
+            hint = "Ensure \\LegionGamingModeWatcher is running on http://127.0.0.1:18440/mcp (or run python mcp/game_mode_extreme_mcp.py)."
+        }, CompactJson)!);
+    }
+
+    private static async Task<(bool Ok, string Json)> ReadResourceAsync(string uri)
+    {
+        if (uri == "gme://config")
+        {
+            return (true, RedactConfigNode(GamingModeConfig.Load()).ToJsonString(PrettyJson));
+        }
+        if (uri == "gme://status")
+        {
+            var (_, node) = await ExecuteFallbackToolAsync("gme_status", new JsonObject()).ConfigureAwait(false);
+            return (true, node.ToJsonString(PrettyJson));
+        }
+        if (uri == "gme://telemetry")
+        {
+            var (_, node) = await ExecuteFallbackToolAsync("gme_telemetry", new JsonObject()).ConfigureAwait(false);
+            return (true, node.ToJsonString(PrettyJson));
+        }
+        if (uri == "gme://profiles")
+        {
+            var (_, node) = await ExecuteFallbackToolAsync("gme_profiles", new JsonObject { ["action"] = "list" }).ConfigureAwait(false);
+            return (true, node.ToJsonString(PrettyJson));
+        }
+        return (false, "{}");
+    }
+
+    private static JsonNode RedactConfigNode(GamingModeConfig cfg)
+    {
+        var node = JsonSerializer.SerializeToNode(cfg, CompactJson) as JsonObject ?? new JsonObject();
+        if (node["agent"] is JsonObject ag && ag["agent_remote_token"] is JsonValue tok && !string.IsNullOrWhiteSpace(tok.GetValue<string>()))
+        {
+            ag["agent_remote_token"] = "***REDACTED***";
+        }
+        return node;
+    }
+
+    private static JsonObject ToolSpec(string name, string title, string desc, bool readOnly, bool destructive, bool idempotent, JsonObject props, string[]? required = null)
+    {
+        var schema = new JsonObject { ["type"] = "object", ["properties"] = props };
+        if (required is { Length: > 0 })
+        {
+            var reqArr = new JsonArray();
+            foreach (var r in required) reqArr.Add(r);
+            schema["required"] = reqArr;
+        }
+        return new JsonObject
+        {
+            ["name"] = name,
+            ["title"] = title,
+            ["description"] = desc,
+            ["inputSchema"] = schema,
+            ["annotations"] = new JsonObject
+            {
+                ["title"] = title,
+                ["readOnlyHint"] = readOnly,
+                ["destructiveHint"] = destructive,
+                ["idempotentHint"] = idempotent,
+                ["openWorldHint"] = false
+            }
+        };
+    }
+
+    private static JsonArray BuildToolsList() => new(
+        ToolSpec("gme_status", "Get Game Mode Extreme Status", "Inspect active lockdown mode, detected games, profile, paused apps/services, watcher health, and safety guardrails.", true, false, true, new JsonObject { ["include_dry_run"] = new JsonObject { ["type"] = "boolean" } }),
+        ToolSpec("gme_telemetry", "Get Live Hardware & PresentMon ETW Telemetry", "Read PresentMon ETW FPS/1%-low/0.1%-low, GPU busy, flip health, NVML temp/power/clocks, CPU P/E/DPC, and EC fans.", true, false, true, new JsonObject { ["include_live_session_fps"] = new JsonObject { ["type"] = "boolean" } }),
+        ToolSpec("gme_mode", "Switch Lockdown Mode or Reload Watcher", "Switch between engage_full, engage_light_multitask, bypass, disengage, or reload_watcher.", false, false, false, new JsonObject { ["action"] = new JsonObject { ["type"] = "string" }, ["game_key"] = new JsonObject { ["type"] = "string" } }, new[] { "action" }),
+        ToolSpec("gme_profiles", "Manage Per-Game Profiles", "List, get, upsert, or delete per-game profiles in config.json.", false, false, true, new JsonObject { ["action"] = new JsonObject { ["type"] = "string" }, ["profile_key"] = new JsonObject { ["type"] = "string" } }, new[] { "action" }),
+        ToolSpec("gme_classify_game", "Run 3-Layer Auto-Classifier", "Run the 3-Layer Auto-Classifier on any exe_path, steam_appid, or process_name.", true, false, true, new JsonObject { ["exe_path"] = new JsonObject { ["type"] = "string" }, ["steam_appid"] = new JsonObject { ["type"] = "integer" }, ["process_name"] = new JsonObject { ["type"] = "string" } }),
+        ToolSpec("gme_live_session", "Inspect Live or Historical Sessions", "Read live or recent recorded session telemetry, frame pacing stats, and diagnoses.", true, false, true, new JsonObject { ["mode"] = new JsonObject { ["type"] = "string" }, ["session_id"] = new JsonObject { ["type"] = "string" } }),
+        ToolSpec("gme_health_audit", "Audit Driver TDR & WHEA Stability", "Inspect nvlddmkm, Display-4101 TDR, and WHEA hardware stability counts.", true, false, true, new JsonObject { ["hours"] = new JsonObject { ["type"] = "number" } }),
+        ToolSpec("gme_services_policy", "Inspect or Update Service Pause Policy", "Inspect or update background app/service pause rules for Full vs Light Multitask mode.", false, false, true, new JsonObject { ["action"] = new JsonObject { ["type"] = "string" }, ["updates"] = new JsonObject { ["type"] = "object" } }, new[] { "action" }),
+        ToolSpec("gme_oc_profile", "Inspect or Update GPU OC & EC Power Limits", "Inspect or update NVAPI GPU OC, VF voltage cap, and EC limits (strictly gated by agent_allow_oc + confirm).", false, true, false, new JsonObject { ["action"] = new JsonObject { ["type"] = "string" }, ["confirm"] = new JsonObject { ["type"] = "boolean" } }, new[] { "action" }),
+        ToolSpec("gme_config", "Read or Update Watcher Config", "Read redacted config.json or update general watcher settings.", false, false, true, new JsonObject { ["action"] = new JsonObject { ["type"] = "string" }, ["updates"] = new JsonObject { ["type"] = "object" } }, new[] { "action" })
+    );
+
+    private static JsonArray BuildResourcesList() => new(
+        new JsonObject { ["uri"] = "gme://status", ["name"] = "Live Lockdown & Watcher Status", ["mimeType"] = "application/json" },
+        new JsonObject { ["uri"] = "gme://telemetry", ["name"] = "Live Hardware & PresentMon ETW Telemetry", ["mimeType"] = "application/json" },
+        new JsonObject { ["uri"] = "gme://profiles", ["name"] = "Per-Game Profiles & Catalog", ["mimeType"] = "application/json" },
+        new JsonObject { ["uri"] = "gme://config", ["name"] = "Sanitized Configuration", ["mimeType"] = "application/json" }
+    );
+
+    private static JsonArray BuildPromptsList() => new(
+        new JsonObject { ["name"] = "tune-game-profile", ["description"] = "Classify a game and build an optimal Full Lockdown or Light Multitask profile." },
+        new JsonObject { ["name"] = "diagnose-frame-pacing", ["description"] = "Analyze PresentMon ETW FPS, 1%/0.1% lows, flip health, and DPC latency." },
+        new JsonObject { ["name"] = "audit-session-stability", ["description"] = "Audit nvlddmkm, Display-4101 TDR, and WHEA hardware stability." }
+    );
+
+    private static JsonObject? GetPrompt(string name, JsonObject args)
+    {
+        if (name == "tune-game-profile")
+        {
+            string game = args["game"]?.GetValue<string>() ?? "<game>";
+            return new JsonObject
+            {
+                ["description"] = $"Tune a Game Mode Extreme profile for {game}.",
+                ["messages"] = new JsonArray
+                {
+                    new JsonObject
+                    {
+                        ["role"] = "user",
+                        ["content"] = new JsonObject { ["type"] = "text", ["text"] = $"Call gme_classify_game and gme_live_session for '{game}', then recommend and save an optimal profile via gme_profiles." }
+                    }
+                }
+            };
+        }
+        if (name == "diagnose-frame-pacing")
+        {
+            return new JsonObject
+            {
+                ["description"] = "Diagnose PresentMon ETW frame pacing and latency.",
+                ["messages"] = new JsonArray
+                {
+                    new JsonObject
+                    {
+                        ["role"] = "user",
+                        ["content"] = new JsonObject { ["type"] = "text", ["text"] = "Call gme_live_session(mode='current') and gme_telemetry to diagnose FPS lows, stutters, flip health, and latency." }
+                    }
+                }
+            };
+        }
+        if (name == "audit-session-stability")
+        {
+            return new JsonObject
+            {
+                ["description"] = "Audit GPU driver TDR and WHEA stability.",
+                ["messages"] = new JsonArray
+                {
+                    new JsonObject
+                    {
+                        ["role"] = "user",
+                        ["content"] = new JsonObject { ["type"] = "text", ["text"] = "Call gme_health_audit and gme_oc_profile(action='get') to verify driver TDR and WHEA stability." }
+                    }
+                }
+            };
+        }
+        return null;
+    }
+
+    private static JsonObject JsonRpcResult(JsonNode? id, JsonNode result) => new()
+    {
+        ["jsonrpc"] = "2.0",
+        ["id"] = id,
+        ["result"] = result
+    };
+
+    private static JsonObject JsonRpcError(JsonNode? id, int code, string message) => new()
+    {
+        ["jsonrpc"] = "2.0",
+        ["id"] = id,
+        ["error"] = new JsonObject { ["code"] = code, ["message"] = message }
+    };
+}

@@ -1,0 +1,43 @@
+# Game Mode Extreme (v3.2.0)
+
+> Windows 11 game-only lockdown daemon, Light Multitask Mode, 3-Layer Auto-Classifier, zero-injection PresentMon ETW FPS/latency Flight Recorder, NVAPI VF-curve overclocking, Lenovo EC power/fan control, native Fluent WPF Control Center, and embedded Streamable HTTP + stdio MCP / REST v1 / OpenAPI 3.1 / SSE AI agent server.
+
+## Quick AI Agent Connection
+
+- **Streamable HTTP MCP (embedded in daemon, zero pip deps):** `http://127.0.0.1:18440/mcp`
+- **Stdio MCP (Python 3.9+ stdlib, zero pip deps, offline fallback):** `python mcp/game_mode_extreme_mcp.py`
+- **Stdio MCP (Windows native, zero Python):** `GameModeExtreme.exe --mcp`
+- **OpenAPI 3.1 Schema:** `http://127.0.0.1:18440/openapi.json`
+- **Live SSE State Stream:** `http://127.0.0.1:18440/api/v1/events`
+- **Agent Discovery Manifest:** `http://127.0.0.1:18440/.well-known/agent.json`
+
+## MCP Tools (10)
+- `gme_status` (read-only): Active mode (`off` / `full` / `light_multitask` / `bypass`), detected games, active profile, paused apps/services, displays, Apollo guard, watcher health, and safety guardrails
+- `gme_telemetry` (read-only): Live/latest PresentMon ETW FPS, 1%-low, 0.1%-low, GPU busy, flip health, NVML temp/power/clocks/VRAM, hybrid CPU P/E/DPC utilization, and Lenovo EC triple-fan RPM
+- `gme_mode`: Switch mode (`engage_full`, `engage_light_multitask`, `bypass`, `disengage`, `reload_watcher`) for a game or manual session
+- `gme_profiles`: `list`, `get`, `upsert`, or `delete` per-game profiles in `~/.config/gaming-mode/config.json` with schema & hardware bounds validation
+- `gme_classify_game` (read-only): Run the real 3-Layer Auto-Classifier against any executable path, Steam AppID, or process name (`full` / `light_multitask` / `bypass` / `ignore`)
+- `gme_live_session` (read-only): Inspect live or historical session summaries, PresentMon frame pacing stats, and automated bottleneck diagnoses
+- `gme_health_audit` (read-only): Audit recent `nvlddmkm` (Event 13/14/153), Display TDR (4101), and WHEA hardware stability errors
+- `gme_services_policy`: Inspect or update which background apps, tray tools, overlays, displays, audio routes, and services are paused in Full vs Light Multitask mode
+- `gme_oc_profile`: Inspect or update NVAPI GPU Core/VRAM clock offsets, VF voltage cap (mV), and Lenovo EC power/fan limits — **strictly gated by `agent_allow_oc: false` default + `confirm: true` + hard hardware safety ceilings**
+- `gme_config`: Read (`agent_remote_token` redacted) or update general watcher, telemetry, detection, and auto-classifier settings
+
+## MCP Resources (4)
+- `gme://status`
+- `gme://telemetry`
+- `gme://profiles`
+- `gme://config` (secrets redacted)
+
+## MCP Prompts (3)
+- `tune-game-profile` (`game`, optional `goal`)
+- `diagnose-frame-pacing` (optional `session_id`)
+- `audit-session-stability` (optional `hours`)
+
+## Key Documentation
+- [README.md](README.md): Overview, highlights, example agent prompts, quickstart, architecture, configuration, and safety model
+- [mcp/README.md](mcp/README.md): MCP Streamable HTTP & stdio setup, full tool/resource/prompt schemas, REST/SSE examples, and security guardrails
+- [skills/game-mode-extreme/SKILL.md](skills/game-mode-extreme/SKILL.md): Portable cross-agent skill instructions
+- [config/config.example.json](config/config.example.json): Complete `~/.config/gaming-mode/config.json` schema
+- [SECURITY.md](SECURITY.md): Security model, threat boundaries, and hardware safety policy
+- [CHANGELOG.md](CHANGELOG.md): Release history

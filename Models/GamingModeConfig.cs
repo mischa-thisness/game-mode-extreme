@@ -81,6 +81,15 @@ public sealed class AutoClassifyConfig
     [JsonPropertyName("telemetry_light_max_vram_gb")] public double TelemetryLightMaxVramGb { get; set; } = 4.0;
 }
 
+public sealed class AgentConfig
+{
+    [JsonPropertyName("agent_mcp_enabled")] public bool AgentMcpEnabled { get; set; } = true;
+    [JsonPropertyName("agent_mcp_host")] public string AgentMcpHost { get; set; } = "127.0.0.1";
+    [JsonPropertyName("agent_mcp_port")] public int AgentMcpPort { get; set; } = 18440;
+    [JsonPropertyName("agent_remote_token")] public string AgentRemoteToken { get; set; } = "";
+    [JsonPropertyName("agent_allow_oc")] public bool AgentAllowOc { get; set; } = false;
+}
+
 public sealed class PerGameProfile
 {
     [JsonPropertyName("enabled")] public bool Enabled { get; set; } = true;
@@ -132,6 +141,7 @@ public sealed class GamingModeConfig
     [JsonPropertyName("tuning")] public HardwareTuningConfig Tuning { get; set; } = new();
     [JsonPropertyName("telemetry")] public TelemetryConfig Telemetry { get; set; } = new();
     [JsonPropertyName("auto_classify")] public AutoClassifyConfig AutoClassify { get; set; } = new();
+    [JsonPropertyName("agent")] public AgentConfig Agent { get; set; } = new();
     [JsonPropertyName("profiles")] public Dictionary<string, PerGameProfile> Profiles { get; set; } = new();
 
     public static string ConfigDir => Path.Combine(
@@ -164,6 +174,7 @@ public sealed class GamingModeConfig
                     cfg.Tuning ??= new HardwareTuningConfig();
                     cfg.Telemetry ??= new TelemetryConfig();
                     cfg.AutoClassify ??= new AutoClassifyConfig();
+                    cfg.Agent ??= new AgentConfig();
                     cfg.Profiles ??= new Dictionary<string, PerGameProfile>();
                     cfg.GamePathRoots ??= new List<string>();
                     cfg.IgnoreGamePathSubstrings ??= new List<string>();

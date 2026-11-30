@@ -2,6 +2,31 @@
 
 All notable changes to **Game Mode Extreme** are documented in this file.
 
+## [v3.2.0] — 2026-11-30
+
+### Added
+- **Embedded Streamable HTTP MCP, REST API v1, OpenAPI 3.1, Agent Discovery Manifest & Live SSE (`daemon/gme_agent_server.py`):**
+  - Runs automatically as a non-blocking loopback daemon thread (`http://127.0.0.1:18440`, configurable via `agent.agent_mcp_port` / `GME_MCP_PORT` and `agent.agent_remote_token` / `GME_MCP_TOKEN`) using pure Python stdlib with zero external packages.
+  - Exposes Streamable HTTP MCP (`POST/GET/DELETE /mcp`, JSON-RPC 2.0 protocol versions `2024-11-05`..`2026-01-26`), `GET /.well-known/agent.json`, `GET /openapi.json` (OpenAPI 3.1.0), `/api/v1/*` REST routes, and real-time Server-Sent Events (`GET /api/v1/events`).
+  - **10 Read & Write MCP Tools** (with MCP annotations & `structuredContent`): `gme_status`, `gme_telemetry`, `gme_mode`, `gme_profiles`, `gme_classify_game`, `gme_live_session`, `gme_health_audit`, `gme_services_policy`, `gme_oc_profile`, and `gme_config`.
+  - **4 Live Resources:** `gme://status`, `gme://telemetry`, `gme://profiles`, and `gme://config` (secrets redacted).
+  - **3 Built-In Prompts:** `tune-game-profile`, `diagnose-frame-pacing`, and `audit-session-stability`.
+- **Universal Zero-Dependency Python Stdio & HTTP MCP Server (`mcp/game_mode_extreme_mcp.py`):**
+  - Fast-path proxies live `http://127.0.0.1:18440/mcp` with full Named Pipe & standalone offline fallback (`config.json`, `active_live_session.json`, `sessions/*.json`, and the real 3-Layer Auto-Classifier).
+  - Supports `--http`, `--print-config [http|stdio|claude|cursor|antigravity|codex|vscode]`, and a 34-check isolated `--self-test` (temporary directory only — never touches live config or hardware).
+- **Native Zero-Python Windows MCP CLI (`Services/GameModeAgentCli.cs`, `App.xaml.cs`):**
+  - Added `GameModeExtreme.exe --mcp` (native Windows stdio MCP server), `GameModeExtreme.exe --mcp-config [target]`, and `--help`.
+  - Added typed `AgentConfig` (`agent` section) to `Models/GamingModeConfig.cs` and `config/config.example.json` so WPF saves preserve all MCP guardrails cleanly.
+- **Daemon IPC Mode Commands:** Added `light-multitask` and `bypass` Named Pipe IPC commands in `daemon/gaming_mode_watcher.py` and updated `scripts/sync-daemon.ps1` + `daemon/gaming-mode.ps1`.
+- **Defense-in-Depth Security & Hardware Guardrails:**
+  - Loopback-only (`127.0.0.1`) default, strict browser `Origin:` CSRF rejection (`403`), `Cache-Control: no-store`, constant-time Bearer token auth (`hmac.compare_digest`), master kill switch (`agent_mcp_enabled` -> `503`), automatic secret redaction, anti-escalation check in `gme_config`, and strict `agent_allow_oc: false` default + `confirm: true` + hard clock/voltage/wattage ceilings + `lock_vram_p0` TGP warning guard.
+- **Public Open-Source Packaging, AI Discovery & CI:**
+  - Added `llms.txt`, `AGENTS.md`, `mcp/README.md`, `skills/game-mode-extreme/SKILL.md`, `SECURITY.md`, `CONTRIBUTING.md`, and `.github/workflows/ci.yml` (Windows `.NET 8` zero-warning Release build + Python syntax + `--self-test` + native CLI check + Zero-PII audit).
+
+### Changed
+- Sanitized remaining reference display/host comments in `daemon/gaming_mode_watcher.py` and `UI/MainWindow.xaml` for clean public release.
+- Upgraded `README.md` with AI-native quickstart, example agent prompts, full MCP/REST/SSE documentation, and badges.
+
 ## [v3.1.0] — 2026-11-29
 
 ### Added

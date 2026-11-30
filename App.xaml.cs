@@ -24,6 +24,13 @@ public partial class App : System.Windows.Application
     {
         base.OnStartup(e);
 
+        if (GameModeAgentCli.IsAgentCliInvocation(e.Args))
+        {
+            int code = GameModeAgentCli.Run(e.Args);
+            Shutdown(code);
+            return;
+        }
+
         int icoIdx = Array.FindIndex(e.Args, a => a.Equals("--export-icon", StringComparison.OrdinalIgnoreCase));
         if (icoIdx >= 0 && icoIdx + 1 < e.Args.Length)
         {

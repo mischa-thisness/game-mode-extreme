@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build GameModeExtremeWin (Release, zero warnings)
+        run: dotnet build GameModeExtremeWin.csproj -c Release -warnaserror
+
+      - name: Verify Python syntax (daemon & MCP)
+        run: |
+          python -m py_compile daemon/gaming_mode_watcher.py daemon/gaming_telemetry_hw.py daemon/gaming_auto_classifier.py daemon/gme_agent_server.py mcp/game_mode_extreme_mcp.py
+
+      - name: Run isolated MCP / REST / SSE / Security self-test
+        run: python mcp/game_mode_extreme_mcp.py --self-test
+
+      - name: Verify native C# CLI --mcp-config & --mcp handshake
+        shell: pwsh
+        run: |
+          $exe = ".\bin\Release\net8.0-windows\GameModeExtreme.exe"
+          $cfg = (& $exe --mcp-config http | Out-String).Trim()
+          if (-not ($cfg -match "127\.0\.0\.1:18440/mcp")) {
+            throw "Unexpected --mcp-config output: $cfg"
+          }
+          $env:GME_MCP_PORT = "19999"
+          $req = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-01-26"}}'
+          $resp = ($req | & $exe --mcp | Out-String).Trim()
+          if (-not ($resp -match '"protocolVersion":"2026-01-26"')) {
+            throw "Unexpected --mcp initialize response: $resp"
+          }
+
+      - name: Generic Hygiene & Zero-PII Audit
+        shell: pwsh
+        run: |
+          python -c "
+          import pathlib, re, sys
+          root = pathlib.Path('.')
+          pats = [
+              (r'[A-Za-z]:\\Users\\(?!Public|Default|runneradmin|user|YourName|<)[A-Za-z0-9._-]+', 'hardcoded Windows user path'),
+              (r'/Users/(?!Shared|runner|user|yourname|<)[A-Za-z0-9._-]+', 'hardcoded macOS user path'),
+              (r'\b[A-Za-z0-9-]+\.(?!example|tailnet)[A-Za-z0-9-]+\.ts\.net\b', 'Tailscale domain'),
+              (r'\b100\.(?!64\.0\.)(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+\b', 'non-doc Tailscale IP'),
+              (r'\bRINCON_[0-9A-Fa-f]{12,}\b', 'hardware device UDN'),
+          ]
+          compiled = [(re.compile(p), label) for p, label in pats]
+          hits = []
+          for p in sorted(root.rglob('*')):
+              if any(part in {'.git', 'bin', 'obj', 'publish', 'release', '__pycache__', '.github'} for part in p.parts):
+                  continue
+              if p.is_file():
+                  txt = p.read_text(encoding='utf-8', errors='ignore')
+                  for idx, line in enumerate(txt.splitlines(), 1):
+                      for rx, label in compiled:
+                          if rx.search(line):
+                              hits.append(f'{p}:{idx} [{label}]: {line.strip()[:120]}')
+          if hits:
+              print('Hygiene / PII audit FAILED:\n' + '\n'.join(hits))
+              sys.exit(1)
+          print('Hygiene / Zero-PII audit PASSED (0 leaks).')
+          "

@@ -1,0 +1,36 @@
+# Contributing to Game Mode Extreme
+
+Contributions, bug reports, hardware compatibility improvements, and documentation PRs are welcome!
+
+## Development Prerequisites (Windows 11 x64)
+
+- [.NET 8 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/8.0) (for building `GameModeExtremeWin.csproj`)
+- Python 3.10+ (zero third-party `pip` packages — pure standard library only)
+- PowerShell 5.1+ / PowerShell 7+
+
+## Local Build & Verification Checklist
+
+Before opening a pull request, run all checks below and ensure zero warnings and zero errors:
+
+```powershell
+# 1. Build WPF Control Center & native MCP CLI in Release mode (0 warnings, 0 errors)
+dotnet build GameModeExtremeWin.csproj -c Release
+
+# 2. Verify Python syntax across daemon and MCP server
+python -m py_compile daemon\gaming_mode_watcher.py daemon\gaming_telemetry_hw.py daemon\gaming_auto_classifier.py daemon\gme_agent_server.py mcp\game_mode_extreme_mcp.py
+
+# 3. Run isolated 34-check MCP/REST/SSE/security self-test (never touches your real config or GPU)
+python mcp\game_mode_extreme_mcp.py --self-test
+```
+
+## Coding & Safety Standards
+
+1. **Zero External Python Dependencies:** Keep `daemon/*.py` and `mcp/*.py` strictly on Python 3.9+ stdlib so installation stays instant and self-contained.
+2. **Never Hardcode Personal Data:** Do not commit personal hostnames, LAN/Tailscale IPs, device serial numbers, emails, tokens, or `C:\Users\<name>` paths. Always derive runtime paths from `%USERPROFILE%` / `Path.home()` and externalize user settings to `~/.config/gaming-mode/config.json`.
+3. **Preserve Hardware Safety Ceilings:** Keep `gpu_oc_enabled: false`, `custom_power_limits_enabled: false`, `lock_vram_p0: false`, and `agent.agent_allow_oc: false` as defaults in `config/config.example.json` and code defaults.
+4. **PowerShell 5.1 Compatibility:** Avoid unescaped non-ASCII punctuation in `.ps1` files without UTF-8 BOM so Windows PowerShell 5.1 parses them cleanly.
+5. **Non-Destructive Testing:** Tests must run inside isolated temporary directories (`GME_CONFIG_DIR`, `GME_STATE_DIR`, `GME_SKIP_PIPE=1`, `GME_SKIP_HARDWARE=1`) without mutating live system state or hardware.
+
+## License
+
+By contributing, you agree that your contributions will be licensed under the [MIT License](LICENSE).

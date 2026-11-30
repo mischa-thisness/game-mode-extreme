@@ -749,7 +749,7 @@
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                 <TextBlock FontFamily="Segoe Fluent Icons" Text="&#xE7F4;" FontSize="19" Foreground="{StaticResource AccentBrush}" VerticalAlignment="Center" Margin="0,0,14,0"/>
                                 <StackPanel Grid.Column="1" Margin="0,0,14,0">
-                                    <TextBlock Text="Isolate PG32UCDP Only (Disable Built-In OLED &amp; Idle m-pixel)" FontSize="14" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Isolate Primary External Monitor Only (Disable Built-In Panel &amp; Idle Virtual Displays)" FontSize="14" FontWeight="SemiBold"/>
                                     <TextBlock Text="Snapshots your exact Win32 CCD multi-monitor layout before disabling secondary/virtual displays, and restores it cleanly on quit. Auto-skipped if undocked or streaming via Apollo."
                                                FontSize="12" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,2,0,0"/>
                                 </StackPanel>

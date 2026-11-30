@@ -7,7 +7,7 @@ $first = $ArgsList[0].TrimStart('-').ToLowerInvariant()
 
 if ($first -in @("help", "h")) {
 @"
-Game Mode Extreme v3 CLI (Windows 11 -- Game-Only Full Lockdown + Light Multitask + 3-Layer Auto-Classifier + AI Telemetry)
+Game Mode Extreme v3.2 CLI (Windows 11 -- Game-Only Full Lockdown + Light Multitask + 3-Layer Auto-Classifier + Embedded MCP)
 
 Usage:
   gaming-mode ui | settings    Open the native Windows 11 Game Mode Extreme settings app
@@ -20,10 +20,19 @@ Usage:
   gaming-mode purge-ram        Run one-shot Windows Standby RAM purge right now
   gaming-mode toggle           Toggle Full Gaming Lockdown ON / Restore Full Desktop OFF
   gaming-mode on | lockdown    Engage Full Gaming Lockdown immediately (manual)
+  gaming-mode light-multitask  Engage Light Multitask Mode (desktop/displays untouched + telemetry)
+  gaming-mode bypass           Bypass auto-lockdown for the current game session
   gaming-mode off | restore    Restore Full Desktop immediately (Exit Gaming Mode)
   gaming-mode reload           Reload %USERPROFILE%\.config\gaming-mode\config.json
   gaming-mode log              Tail recent watcher daemon log entries
   gaming-mode json <cmd>       Print raw JSON response for any command
+
+AI / MCP Endpoints (embedded in daemon on 127.0.0.1:18440):
+  Streamable HTTP MCP          http://127.0.0.1:18440/mcp
+  REST API v1 / OpenAPI 3.1    http://127.0.0.1:18440/openapi.json
+  Live SSE Stream              http://127.0.0.1:18440/api/v1/events
+  Native Stdio MCP             GameModeExtreme.exe --mcp
+  MCP Client Config            GameModeExtreme.exe --mcp-config [http|stdio|claude|cursor|antigravity|codex|vscode]
 "@ | Write-Output
     exit 0
 }

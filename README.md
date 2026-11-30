@@ -1,10 +1,147 @@
-# Game Mode Extreme v3.1
+# Game Mode Extreme (v3.2.0)
 
-> **Windows 11 game-only lockdown daemon, Light Multitask Mode, 3-Layer Auto-Classifier, zero-injection PresentMon ETW FPS/latency Flight Recorder, NVAPI VF-curve overclocking, Lenovo EC power/fan control, and a native Win11 Fluent/Mica WPF Control Center.**
+[![Release](https://img.shields.io/github/v/release/mischa-thisness/game-mode-extreme?style=flat-square)](https://github.com/mischa-thisness/game-mode-extreme/releases)
+[![CI](https://img.shields.io/github/actions/workflow/status/mischa-thisness/game-mode-extreme/ci.yml?style=flat-square&label=CI)](https://github.com/mischa-thisness/game-mode-extreme/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2011%20x64-0078D4?style=flat-square)](#quick-start)
+[![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP%20%26%20Stdio-6E56CF?style=flat-square)](#ai-agent--mcp-integration)
+[![Zero Cloud](https://img.shields.io/badge/Cloud-Zero%20Cloud%20Local-16A34A?style=flat-square)](#safety--security-model)
+
+**Windows 11 game-only lockdown daemon, Light Multitask Mode, 3-Layer Auto-Classifier, zero-injection PresentMon ETW FPS/latency Flight Recorder, NVAPI VF-curve overclocking, Lenovo EC power/fan control, native Fluent/Mica WPF Control Center, and an embedded Streamable HTTP + stdio MCP / REST v1 / OpenAPI 3.1 / SSE AI agent server.**
+
+[Highlights](#highlights) · [What Your AI Agent Can Do](#what-your-ai-agent-can-do-example-prompts) · [AI Agent & MCP](#ai-agent--mcp-integration) · [How It Works](#how-it-works) · [Architecture](#architecture--repository-layout) · [Quick Start](#quick-start) · [Configuration](#configuration) · [Safety & Security](#safety--security-model) · [Documentation](#documentation)
 
 Unlike Windows' built-in Game Mode (which defers updates and gives OS scheduling hints), **Game Mode Extreme** leaves your desktop completely untouched while game launchers stay open all day—then automatically engages either **Full Extreme Lockdown** for demanding 3D/AAA/competitive games or **Light Multitask Mode** for lightweight indie, roguelike, deckbuilder, puzzle, and tactics games where you want Chrome, dual monitors, voice dictation, and desktop apps to stay open.
 
-> **Built for Lenovo Legion Pro 7 (16IAX10H / 83F5 BIOS, Core Ultra 9 275HX, RTX 5090 Laptop), portable to Windows 11:** The core game watcher, Win32 CCD display isolation, CoreAudio endpoint switching, NVML telemetry, PresentMon ETW capture, Light Multitask Mode, and 3-Layer Auto-Classifier work on standard Windows 11 x64 PCs. Lenovo EC WMI power/fan tuning, `llt.exe` power-mode switches, and `NvAPIWrapper.dll` OC are auto-detected and gracefully skipped on non-Legion systems; some WPF labels still reflect the reference Legion Pro 7 hardware.
+> **Built for Lenovo Legion Pro 7 (16IAX10H / 83F5 BIOS, Core Ultra 9 275HX, RTX 5090 Laptop), portable to Windows 11:** The core game watcher, embedded MCP/REST/SSE server, Win32 CCD display isolation, CoreAudio endpoint switching, NVML telemetry, PresentMon ETW capture, Light Multitask Mode, and 3-Layer Auto-Classifier work on standard Windows 11 x64 PCs. Lenovo EC WMI power/fan tuning, `llt.exe` power-mode switches, and `NvAPIWrapper.dll` OC are auto-detected and gracefully skipped on non-Legion systems.
+
+---
+
+## Highlights
+
+- **AI-Native / Full MCP Controllability (Zero Dependencies):**
+  - **Embedded Streamable HTTP MCP (`http://127.0.0.1:18440/mcp`):** Built directly into `\LegionGamingModeWatcher` (`daemon/gme_agent_server.py`, pure Python stdlib, zero pip installs) — connect Claude Code, Cursor, Antigravity, Codex, VS Code, Windsurf, or OpenAI Agents in one line.
+  - **Universal Stdio & Standalone HTTP MCP (`mcp/game_mode_extreme_mcp.py`):** Zero-dependency Python 3.9+ stdlib server with full Named Pipe & offline fallback (`config.json`, live/historical sessions, and real 3-Layer Auto-Classifier), `--http`, `--print-config`, and isolated 34-check `--self-test` — PLUS native zero-Python `GameModeExtreme.exe --mcp` & `--mcp-config` on Windows.
+  - **10 Read & Write Tools + 4 Live Resources + 3 Prompts:** Inspect live PresentMon ETW FPS/1%-lows/flip health & NVML/EC telemetry, switch modes (`full` / `light_multitask` / `bypass` / `disengage`), manage per-game profiles, classify executables through the real 3-Layer Auto-Classifier, customize service pause policies, and audit `nvlddmkm` / Display-4101 TDR / WHEA driver stability.
+  - **Local REST API v1 + OpenAPI 3.1 + Live SSE + AI Discovery:** `/api/v1/*`, `/openapi.json`, `/.well-known/agent.json`, `/api/v1/events` SSE stream, repo-root [llms.txt](llms.txt), [AGENTS.md](AGENTS.md), and portable [skills/game-mode-extreme/SKILL.md](skills/game-mode-extreme/SKILL.md).
+  - **Defense-in-Depth Hardware Safety Guardrails:** Loopback-only (`127.0.0.1`) default, browser `Origin:` CSRF rejection (`403`), `Cache-Control: no-store`, constant-time Bearer token auth, master kill switch (`agent_mcp_enabled` -> `503`), automatic secret redaction, and strict `agent_allow_oc: false` default + `confirm: true` + hard clock/voltage/wattage ceilings.
+- **3 Per-Game Execution Tiers & Automatic Multi-Game Precedence:**
+  - **Full Extreme Lockdown** (AAA / Competitive / Heavy 3D): Win32 CCD single-external display isolation (with exact multi-monitor restore and Apollo active-stream guard), graceful Chrome Restart Manager session save + Medium-Integrity app restore (`CreateProcessWithTokenW`), CoreAudio multi-role headset switching, Lenovo EC / NVAPI VF-curve tuning, Standby RAM purge, game `HIGH_PRIORITY_CLASS`, and hybrid E-core launcher pinning.
+  - **Light Multitask Mode** (`multitask_mode: true`): Keeps Chrome, dual monitors, desktop audio, VPN, Win-key, touchpad, and desktop apps 100% open while setting quiet power mode (`balance`) and recording full 1 Hz NVML + PresentMon ETW telemetry.
+  - **Bypass Completely** (`skip_lockdown: true`) + seamless live transitions (`Full Lockdown > Light Multitask > Bypass`).
+- **3-Layer Auto-Classifier:** Instant < 5 ms offline binary/size fingerprinting (DLSS/FSR/XeSS/RT/Unreal/AntiCheat/DirectStorage vs LÖVE2D/Godot/GameMaker/RPGMaker/Ren'Py/Unity), async background Steam Store metadata cache, and Layer 3 closed-loop post-session telemetry self-correction with Windows 11 Toast notifications (manual profiles are permanently locked).
+- **Zero-Injection Kernel ETW Flight Recorder:** E-core-pinned Intel PresentMon stdout streaming (anti-cheat safe, zero DLL injection) + 1 Hz in-process `nvml.dll` & `NtQuerySystemInformation` per-core P/E/DPC sampling + 5s Lenovo EC WMI triple-fan polling + post-session `wevtutil` `nvlddmkm`/TDR/WHEA audit.
+
+---
+
+## What Your AI Agent Can Do (Example Prompts)
+
+Once connected via MCP, ask Claude, Cursor, Antigravity, Codex, or any MCP-compatible assistant in plain English:
+
+- *"Check my last Cyberpunk 2077 session — why were my 1% lows dipping, and did PresentMon stay in Hardware Independent Flip?"*
+- *"Classify `D:\Games\Steam\steamapps\common\Balatro\Balatro.exe` with the 3-Layer Auto-Classifier and create a Light Multitask profile so Chrome and dual monitors stay open."*
+- *"Audit my Windows Event Log for any `nvlddmkm`, Display-4101 TDR, or WHEA errors over the last 48 hours before I test a higher GPU offset."*
+- *"Update my Full Lockdown policy so Google Chrome stays open, while still pausing PowerToys, Beeper, and Windows Search, then reload the watcher."*
+- *"Switch into Light Multitask Mode right now and stream live NVML GPU watts, temp, and P-core peak utilization."*
+- *"Compare my last 5 recorded sessions by FPS/W, 0.1% lows, and primary bottleneck, and tell me which games should move from Full Lockdown to Light Multitask."*
+
+---
+
+## AI Agent & MCP Integration
+
+Whenever `\LegionGamingModeWatcher` (or `python mcp/game_mode_extreme_mcp.py --http`) is running, Game Mode Extreme exposes **Streamable HTTP MCP**, **stdio MCP**, **REST API v1**, **OpenAPI 3.1**, and **live SSE** on `http://127.0.0.1:18440` (override via `GME_MCP_PORT`, `GME_MCP_HOST`, `GME_MCP_TOKEN`).
+
+### 1-Step MCP Connection
+
+**Option A — Embedded Streamable HTTP MCP (Recommended · Zero Dependencies):**
+Works with Antigravity, Cursor, Claude Code, Codex, Windsurf, and OpenAI Agents SDK:
+```json
+{
+  "mcpServers": {
+    "game-mode-extreme": {
+      "url": "http://127.0.0.1:18440/mcp"
+    }
+  }
+}
+```
+For **VS Code** (`.vscode/mcp.json`), use:
+```json
+{
+  "servers": {
+    "game-mode-extreme": {
+      "type": "http",
+      "url": "http://127.0.0.1:18440/mcp"
+    }
+  }
+}
+```
+
+**Option B — Stdio MCP (Claude Desktop / Offline Fallback / Zero-Python Windows):**
+- **Python 3.9+ stdlib** (zero pip packages; proxies `:18440/mcp` with full Named Pipe & offline fallback):
+  ```json
+  {
+    "mcpServers": {
+      "game-mode-extreme": {
+        "command": "python",
+        "args": ["C:\\path\\to\\game-mode-extreme\\mcp\\game_mode_extreme_mcp.py"]
+      }
+    }
+  }
+  ```
+- **Windows native binary (zero Python required):**
+  ```json
+  {
+    "mcpServers": {
+      "game-mode-extreme": {
+        "command": "C:\\path\\to\\GameModeExtreme.exe",
+        "args": ["--mcp"]
+      }
+    }
+  }
+  ```
+- **CLI Config Generators:** Run `python mcp\game_mode_extreme_mcp.py --print-config [http|stdio|claude|cursor|antigravity|codex|vscode]` or `GameModeExtreme.exe --mcp-config [http|native|claude|cursor|antigravity|codex|vscode|python]`.
+
+### MCP Tools (10), Resources (4) & Prompts (3)
+
+| Tool | Read-Only | Destructive | Controls |
+|---|---|---|---|
+| `gme_status` | Yes | No | Active mode (`off`/`full`/`light_multitask`/`bypass`), detected games, active profile, paused apps/services, displays, Apollo guard, watcher health & guardrails |
+| `gme_telemetry` | Yes | No | Live/latest PresentMon ETW FPS, 1%-low, 0.1%-low, GPU busy, flip health, NVML temp/power/clocks/VRAM, hybrid CPU P/E/DPC utilization & triple-fan EC RPM |
+| `gme_mode` | No | No | Switch mode (`engage_full`, `engage_light_multitask`, `bypass`, `disengage`, `reload_watcher`), optionally persisting a profile for `game_key` |
+| `gme_profiles` | No | No | `list`, `get`, `upsert`, or `delete` per-game profiles in `config.json` with schema & hardware bounds validation |
+| `gme_classify_game` | Yes | No | Run the real 3-Layer Auto-Classifier on any `exe_path`, `steam_appid`, or `process_name` (`full` / `light_multitask` / `bypass` / `ignore`) |
+| `gme_live_session` | Yes | No | Read active live or historical session performance summaries, frame pacing stats, and post-session bottleneck diagnoses |
+| `gme_health_audit` | Yes | No | Audit Windows Event Log & saved sessions for `nvlddmkm` (Event 13/14/153), Display TDR (4101), and WHEA hardware errors |
+| `gme_services_policy` | No | No | Inspect or update which background apps, tray tools, overlays, displays, audio routes & services pause in Full vs Light Multitask mode |
+| `gme_oc_profile` | No | Yes | Inspect or update NVAPI GPU Core/VRAM offsets, VF voltage cap (mV), and Lenovo EC limits — **gated by `agent_allow_oc: false` default + `confirm: true` + hard ceilings** |
+| `gme_config` | No | No | Read (`agent_remote_token` redacted) or update safe watcher, telemetry, detection & auto-classifier settings |
+
+- **4 Live Resources (`resources/read`):** `gme://status`, `gme://telemetry`, `gme://profiles`, `gme://config` *(secret tokens automatically redacted)*.
+- **3 Built-In Prompts (`prompts/get`):** `tune-game-profile`, `diagnose-frame-pacing`, `audit-session-stability`.
+
+### Local REST API v1, OpenAPI 3.1 & Live SSE
+
+All capabilities are also exposed over standard JSON HTTP on `http://127.0.0.1:18440`:
+- **Discovery & Live Stream:** `GET /.well-known/agent.json`, `GET /openapi.json` (OpenAPI 3.1.0), `GET /api/v1/status`, `GET /api/v1/telemetry`, `GET /api/v1/session`, `GET /api/v1/health`, `GET /api/v1/profiles`, `GET /api/v1/services`, `GET /api/v1/oc`, `GET /api/v1/config`, `GET /api/v1/events` (`text/event-stream` SSE).
+- **Control (`POST`):** `/api/v1/mode`, `/api/v1/profiles`, `/api/v1/classify`, `/api/v1/services`, `/api/v1/oc`, `/api/v1/config`, `/api/v1/tool/<tool_name>`.
+
+```bash
+# Inspect live status & safety guardrails
+curl -s http://127.0.0.1:18440/api/v1/status
+
+# Read live/latest PresentMon ETW FPS + NVML + CPU/EC telemetry
+curl -s http://127.0.0.1:18440/api/v1/telemetry
+
+# Classify an executable via the 3-Layer Auto-Classifier
+curl -s -X POST http://127.0.0.1:18440/api/v1/classify \
+  -H "Content-Type: application/json" \
+  -d '{"steam_appid": 2379780, "game_name": "Balatro"}'
+
+# Subscribe to real-time mode & status transitions (SSE)
+curl -N http://127.0.0.1:18440/api/v1/events
+```
+
+See [mcp/README.md](mcp/README.md) for full schemas, remote Bearer auth, and self-test instructions (`python mcp/game_mode_extreme_mcp.py --self-test`).
 
 ---
 
@@ -12,78 +149,89 @@ Unlike Windows' built-in Game Mode (which defers updates and gives OS scheduling
 
 ### 1. Three Per-Game Execution Tiers & Multi-Game Precedence
 - **Full Extreme Lockdown (AAA / Competitive / Heavy 3D):**
-  - **Display Isolation:** Snapshots your exact active Win32 CCD display topology (`QueryDisplayConfig`), isolates your primary external physical monitor (disabling built-in laptop panels and idle virtual displays), guards against mid-session display wakeups, and restores the exact multi-monitor layout on exit. Automatically skipped when undocked or when Apollo/Sunshine is actively streaming (checked via live UDP/RTSP socket ownership).
-  - **App & Service Pause + Medium-Integrity Restore:** Gracefully shuts down selected desktop apps and services—Chrome (via Windows Restart Manager `WM_QUERYENDSESSION`/`WM_ENDSESSION` so tabs restore with `--restore-last-session`), PowerToys, Raycast, 1Password, Beeper Desktop, Windows Search (`WSearch`), `adb.exe`, `CrossDeviceResume.exe`, Apollo (`ApolloService`), Tailscale exit node, plus optional companion tray utilities (`Antigravity`, `Hex`, `BeamWin`, `WarpKMWin`, `KeySightWin`, `DeskLuxWin`, `PixelWin`, `SpaceWin`). Any app not running/installed is skipped, and stopped desktop apps are relaunched at **Medium Integrity** on exit by duplicating `explorer.exe`'s primary token (`CreateProcessWithTokenW`).
-  - **CoreAudio Routing:** Switches all three Windows audio roles (`Console`, `Multimedia`, `Communications`) to your configured headset/mic (skipped if unplugged) and restores exact per-role defaults on exit.
-  - **Hardware & OS Tuning:** Optional Lenovo Legion Toolkit power mode (`extreme` / `godmode` / `performance` / `balance` / `quiet`), Lenovo WMI custom CPU power limits & triple-fan boost, NVIDIA NVAPI P0 core/VRAM OC + flat VF-curve voltage cap, Windows key & touchpad locks, one-shot Windows Standby RAM purge (`NtSetSystemInformation`), game `HIGH_PRIORITY_CLASS`, and pinning Steam/Epic launcher processes to hybrid CPU Efficiency Cores (when E-cores are present).
+  - **Display Isolation:** Snapshots your exact active Win32 CCD display topology (`QueryDisplayConfig`), isolates your primary external physical monitor (disabling built-in laptop panels and idle virtual displays), guards against mid-session display wakeups, and restores the exact multi-monitor layout on exit. Automatically skipped when undocked or when Apollo/Sunshine is actively streaming (verified via live UDP/RTSP socket ownership).
+  - **App & Service Pause + Medium-Integrity Restore:** Gracefully shuts down selected desktop apps and services—Chrome (via Windows Restart Manager `WM_QUERYENDSESSION`/`WM_ENDSESSION` so tabs restore with `--restore-last-session`), PowerToys, Raycast, 1Password, Beeper Desktop, Windows Search (`WSearch`), `adb.exe`, `CrossDeviceResume.exe`, Apollo (`ApolloService`), Tailscale exit node, plus optional companion tray utilities (`Antigravity`, `Hex`, `BeamWin`, `WarpKMWin`, `KeySightWin`, `DeskLuxWin`, `PixelWin`, `SpaceWin`). Any app not running/installed is skipped, and stopped desktop apps relaunch at **Medium Integrity** on exit via `explorer.exe`'s primary token (`CreateProcessWithTokenW`).
+  - **CoreAudio Routing:** Switches `Console`, `Multimedia`, and `Communications` roles to your configured headset/mic (skipped if unplugged) and restores exact per-role defaults on exit.
+  - **Hardware & OS Tuning:** Optional Lenovo Legion Toolkit power mode (`extreme` / `godmode` / `performance` / `balance` / `quiet`), Lenovo WMI custom CPU power limits & triple-fan boost, NVIDIA NVAPI P0 core/VRAM OC + flat VF-curve voltage cap, Windows key & touchpad locks, one-shot Standby RAM purge (`NtSetSystemInformation`), game `HIGH_PRIORITY_CLASS`, and pinning Steam/Epic launcher processes to hybrid CPU Efficiency Cores.
 - **Light Multitask Mode (`multitask_mode: true`):**
-  - Starts from a clean non-disruptive base (`LIGHT_MULTITASK_ACTIONS` / `LIGHT_MULTITASK_TUNING`) that keeps **all desktop apps, Chrome, dual displays, desktop audio, Tailscale exit node, Windows key, touchpad, and `GameModeExtreme.exe` itself 100% open and untouched**, with no GPU OC, standby RAM purge, or priority changes.
-  - Switches Lenovo thermal power mode (default `balance`, restoring your prior mode on quit) and records full 1 Hz NVML + PresentMon ETW telemetry.
-- **Bypass Completely (`skip_lockdown: true`):**
-  - Completely ignores a game (no power switch, no lockdown, no telemetry).
-- **Automatic Multi-Game Precedence (`Full Lockdown > Light Multitask > Bypass`):**
-  - Launching a heavy game while a Light Multitask game is open automatically saves the light telemetry session and upgrades to **Full Lockdown**. When the heavy game exits, your full desktop restores and the daemon transitions smoothly back into **Light Multitask** for any remaining light game.
+  - Starts from a clean non-disruptive base (`LIGHT_MULTITASK_ACTIONS` / `LIGHT_MULTITASK_TUNING`) that keeps **all desktop apps, Chrome, dual displays, desktop audio, Tailscale exit node, Windows key, touchpad, and `GameModeExtreme.exe` 100% open and untouched**, with no GPU OC, standby RAM purge, or priority changes.
+  - Applies your configured quiet power mode (default `balance`, restoring prior mode on quit) and records full 1 Hz NVML + PresentMon ETW telemetry.
+- **Bypass Completely (`skip_lockdown: true`):** Ignores a title completely (no power switch, no lockdown, no telemetry).
+- **Automatic Multi-Game Precedence (`Full Lockdown > Light Multitask > Bypass`):** Launching a heavy game alongside a Light Multitask game saves the light session and upgrades cleanly to Full Lockdown, then transitions smoothly back to Light Multitask when the heavy game exits.
 
 ### 2. 3-Layer Auto-Classifier (For Newly Installed / Unprofiled Games)
-When a game has no manual entry in `config.json`:
 1. **Layer 1 — Instant Offline Static Fingerprint (< 5 ms, Day 1):**
    - **Full Extreme:** Install size **≥ 10 GB**, OR exact heavy binary markers (`nvngx_dlss*.dll`, `sl.dlss*.dll`, `amd_fidelityfx*.dll`, `ffx_fsr*.dll`, `libxess*.dll`, `nvrtum64.dll`, `sl.reflex.dll`, `*-Win64-Shipping.exe`, `EasyAntiCheat*`, `BEService.exe`, `battleye.dll`, `vgc.exe`), OR DirectStorage (`dstorage.dll` / `dstoragecore.dll`) at **≥ 1.5 GB**.
-   - **Light Multitask:** Install size **≤ 4 GB** with zero heavy markers (unless cached Steam metadata indicates a high-tier GPU requirement). Detected lightweight engines (LÖVE2D, Godot `.pck`, GameMaker, RPG Maker, Ren'Py, Unity, FNA/MonoGame, Java/LWJGL) are logged in the provenance reason.
-   - **Borderline (4–10 GB, no hard heavy markers) or unknown size:** Uses cached Layer 2 Steam metadata if available; otherwise defaults **safe-first to Light Multitask** so a new game never disrupts your desktop on first launch.
+   - **Light Multitask:** Install size **≤ 4 GB** with zero heavy markers (unless cached Steam metadata indicates a high-tier GPU requirement). Detects LÖVE2D, Godot `.pck`, GameMaker, RPG Maker, Ren'Py, Unity, FNA/MonoGame, and Java/LWJGL.
+   - **Borderline (4–10 GB) or unknown size:** Uses cached Layer 2 Steam metadata if available; otherwise defaults **safe-first to Light Multitask**.
 2. **Layer 2 — Async Background Steam Store Metadata Cache (Zero Launch Blocking):**
-   - Runs in a background thread at daemon startup and every 30 minutes (or via `gaming-mode auto-classify`), querying Steam's public `store.steampowered.com/api/appdetails` endpoint once per uncached AppID (30-day TTL) and caching `min_gpu_tier` (`high`/`mid`/`low`/`integrated`), `min_ram_gb`, genres, and categories in `%USERPROFILE%\.local\state\gaming-mode\steam_meta_cache.json`.
+   - Queries Steam's public `store.steampowered.com/api/appdetails` once per uncached AppID (30-day TTL) in a background thread and caches `min_gpu_tier`, `min_ram_gb`, genres, and categories in `%USERPROFILE%\.local\state\gaming-mode\steam_meta_cache.json`.
 3. **Layer 3 — Closed-Loop Post-Session Telemetry + Windows 11 Toast:**
-   - On game exit, if an auto-classified session recorded **≥ 45 seconds** of telemetry, the daemon checks measured hardware load:
-     - **Full Extreme:** Active GPU **≥ 95 W**, OR active GPU util **≥ 70%**, OR peak VRAM **≥ 6 GB**.
-     - **CPU Sim Boost (Full Lockdown, stock GPU):** Active GPU util **< 60%**, peak single P-core **≥ 85%**, AND avg P-core **≥ 35%**.
-     - **Light Multitask:** Active GPU **< 50 W**, active GPU util **< 40%**, peak VRAM **< 4 GB**, AND peak P-core **< 75%**.
-     - **Gray zone** (values in between): leaves the current classification untouched to prevent thrashing.
-   - When the tier **changes**, the daemon updates `config.json` for the **next launch** and dispatches a non-intrusive Windows 11 Toast (Medium Integrity via `explorer.exe` token, zero focus hijack). Same-tier confirmations silently upgrade provenance to Layer 3 without toast spam.
-   - **Manual Ownership Lock:** Clicking any preset or saving a profile manually in **Per-Game Profiles** writes `auto_classified: false` and permanently locks that game against auto-overwrites.
+   - After **≥ 45 seconds** of active play on an auto-classified profile, promotes/verifies based on real NVML watts/util/VRAM and peak P-core load (`Full Extreme`, `CPU Sim Boost`, or `Light Multitask`) for the **next launch**, dispatching a non-intrusive Medium-Integrity Windows 11 Toast when the tier changes.
+   - **Manual Ownership Lock:** Any manually saved or agent-upserted profile writes `auto_classified: false` and is permanently locked against auto-overwrites.
 
-### 3. Zero-Injection Kernel ETW Telemetry & Black Box Flight Recorder
-- **Frame & Latency Capture:** Launches Intel-signed PresentMon via Windows Kernel ETW (**no DLL injection**, anti-cheat safe), pinned dynamically to hybrid Efficiency Cores (via `GetLogicalProcessorInformationEx`, skipped on non-hybrid CPUs) at `BELOW_NORMAL_PRIORITY_CLASS`, streaming CSV directly over stdout (PresentMon writes no CSV files; desktop/tray apps are excluded so FPS locks onto the game).
-- **1 Hz Hardware Polling + 5s EC Polling:** Samples `nvml.dll` in-process (GPU temp, watts, enforced TGP limit, core/VRAM clocks, GPU & GDDR7 memory-controller util, P-state, PCIe Gen/Width, NVENC/NVDEC, energy Wh / `FPS/W`, throttle flags) and `NtQuerySystemInformation` (per-core P/E-core utilization & kernel DPC+ISR %) at 1 Hz, plus Lenovo EC WMI (`LENOVO_OTHER_METHOD` triple-fan RPM + CPU/IC temps) every 5 seconds.
-- **Crash-Safe Buffering & Driver Health Audit:** Checkpoints a lightweight live buffer (`active_live_session.json`) every 15 seconds while recording, saves a complete session report JSON to `%USERPROFILE%\.local\state\gaming-mode\sessions\` on exit, and runs a one-shot post-session `wevtutil` audit counting `nvlddmkm` (Event 13/14/153), Display TDR (4101), and WHEA hardware errors strictly inside the session window.
+### 3. Zero-Injection Kernel ETW Telemetry & Flight Recorder
+- Launches Intel-signed PresentMon via Windows Kernel ETW (**no DLL injection**, anti-cheat safe), pinned dynamically to hybrid Efficiency Cores at `BELOW_NORMAL_PRIORITY_CLASS`, streaming CSV directly over stdout.
+- Samples `nvml.dll` in-process and `NtQuerySystemInformation` (per-core P/E-core utilization & kernel DPC+ISR %) at 1 Hz, plus Lenovo EC WMI triple-fan RPM & temps every 5 seconds.
+- Checkpoints `active_live_session.json` every 15s, saves full session JSON reports to `%USERPROFILE%\.local\state\gaming-mode\sessions\`, and runs a one-shot post-session `wevtutil` audit counting `nvlddmkm` (Event 13/14/153), Display TDR (4101), and WHEA hardware errors strictly inside the session window.
 
 ---
 
-## Game Detection vs. Profile Catalog Scope
+## Architecture & Repository Layout
 
-- **Runtime Game Detection (`detect_active_games_detailed`):** Watches Steam's `HKCU\Software\Valve\Steam\RunningAppID` plus running executables under `game_path_roots` (`\steamapps\common\`, `\epic games\`, `\xboxgames\`, `\gog galaxy\games\`, `\ubisoft game launcher\games\`, `\ea games\`, plus any custom folders or `extra_game_exes` you add in **Detection & Logs**). Also maps running process paths back to installed Steam game directories so ignored AppIDs never slip through and non-obvious executables (e.g., `Lightning.exe` for Opus Magnum) resolve to the right Steam profile.
-- **Per-Game Profiles Catalog (`discover_installed_games`):** Auto-discovers all installed **Steam** libraries across drives via `HKCU\Software\Valve\Steam\SteamPath` + `libraryfolders.vdf` (plus `D:\Games\Epic` if present). Non-Steam games can also be matched via `exe:<name>.exe` or `dir:<folder>` keys in `config.json`.
+```text
+game-mode-extreme/
+├── App.xaml / App.xaml.cs          # WPF entry point + native --mcp / --mcp-config CLI dispatch
+├── GameModeExtremeWin.csproj       # .NET 8 (net8.0-windows) Win11 Fluent/Mica WPF app (v3.2.0)
+├── Models/
+│   └── GamingModeConfig.cs         # Typed config schema (actions, tuning, telemetry, auto_classify, agent, profiles)
+├── Services/
+│   ├── DaemonClient.cs             # Named Pipe IPC client, CoreAudio COM helper & AI brief builder
+│   ├── GameModeAgentCli.cs         # Zero-Python Windows stdio MCP server & client config generator
+│   └── IconGenerator.cs            # Fluent app icon generator
+├── UI/
+│   └── MainWindow.xaml(.cs)        # 7-page Windows 11 Fluent/Mica Control Center
+├── daemon/
+│   ├── gaming_mode_watcher.py      # Elevated OFF <-> MULTITASK <-> LOCKDOWN state machine & Named Pipe server
+│   ├── gme_agent_server.py         # Embedded Streamable HTTP MCP, REST API v1, OpenAPI 3.1 & SSE server
+│   ├── gaming_auto_classifier.py   # 3-Layer Auto-Classifier & WinRT Toast notifier
+│   ├── gaming_telemetry_hw.py      # NVML, NtQuerySystemInformation P/E/DPC, PresentMon ETW & wevtutil audit
+│   ├── gaming_hw_helper.ps1        # Lenovo EC WMI power/fan helper + NVAPI SetClockBoostTable VF voltage cap
+│   ├── gaming_audio_helper.ps1     # COM IMMDeviceEnumerator / IPolicyConfig multi-role audio helper
+│   └── gaming-mode.ps1 / .cmd      # Zero-UAC Named Pipe CLI wrapper
+├── mcp/
+│   ├── game_mode_extreme_mcp.py    # Universal zero-dep Python 3.9+ stdio & --http MCP server + --self-test
+│   └── README.md                   # MCP client setup, tool/resource/prompt specs, REST/SSE & guardrails
+├── skills/
+│   └── game-mode-extreme/SKILL.md  # Drop-in portable cross-agent skill definition
+├── config/
+│   └── config.example.json         # Complete safe default ~/.config/gaming-mode/config.json template
+├── scripts/
+│   ├── install.ps1                 # Deploy daemon, seed stock config, build WPF & optionally register task
+│   └── sync-daemon.ps1             # Sync daemon scripts between repo and %USERPROFILE%\.local\bin
+├── .github/workflows/ci.yml        # Windows .NET 8 zero-warning build, Python syntax, --self-test & PII audit
+├── llms.txt                        # Machine-readable AI discovery index
+├── AGENTS.md                       # Developer & coding-agent workspace context
+├── SECURITY.md                     # Threat model & vulnerability reporting policy
+├── CONTRIBUTING.md                 # Build/test checklist & contribution standards
+├── CHANGELOG.md                    # Release history
+└── LICENSE                         # MIT License
+```
 
 ---
 
-## Architecture
+## Quick Start
 
-| Layer | Location | Role |
-|---|---|---|
-| **Native WPF Control Center** | `App.xaml`, `UI/`, `Models/`, `Services/` | 7-page Windows 11 Fluent/Mica settings, OC, per-game profiles, live telemetry sparklines & AI brief exporter (`GameModeExtreme.exe`) |
-| **Elevated Lockdown Daemon** | `daemon/gaming_mode_watcher.py` | `OFF <-> MULTITASK <-> LOCKDOWN` state machine via `\LegionGamingModeWatcher` (`InteractiveToken`, Named Pipe `\\.\pipe\LegionGamingMode_v2` with Authenticated Users R/W ACL for zero-UAC CLI/UI control) |
-| **3-Layer Auto-Classifier** | `daemon/gaming_auto_classifier.py` | Offline disk/binary fingerprinting, async Steam Store metadata cache, Layer 3 telemetry self-correction & WinRT Toast helper |
-| **Hardware & ETW Telemetry** | `daemon/gaming_telemetry_hw.py` | Direct `nvml.dll`, `NtQuerySystemInformation` hybrid P/E-core + DPC sampler, PresentMon ETW collector, dynamic Steam library discovery & post-session TDR/WHEA audit |
-| **Lenovo EC & NVAPI Helper** | `daemon/gaming_hw_helper.ps1` | `LENOVO_OTHER_METHOD` WMI triple-fan/power-limit control + NVAPI `SetClockBoostTable` flat VF-curve voltage capping |
-| **CoreAudio Endpoint Helper** | `daemon/gaming_audio_helper.ps1` | COM `IMMDeviceEnumerator` / `IPolicyConfig` multi-role switch & exact restore |
-| **CLI & Installer** | `daemon/gaming-mode.ps1`, `daemon/gaming-mode.cmd`, `scripts/install.ps1` | Named Pipe CLI & setup scripts |
-
----
-
-## Requirements
-
+### Requirements
 - **OS:** Windows 11 (x64)
-- **Runtime:** Python 3.10+ (`pythonw.exe` on `PATH`) and [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/8.0) (.NET 8 SDK to build from source)
-- **Elevation (for the background daemon):** Required for Win32 `SetDisplayConfig`, Windows service/task control, Kernel ETW PresentMon, Standby RAM purge, and Lenovo WMI EC access. Registering `\LegionGamingModeWatcher` with `RunLevel Highest` lets both the WPF UI and `gaming-mode` CLI control the daemon over Named Pipe with **zero UAC prompts**.
-- **Optional Integrations (auto-detected, skipped cleanly if not installed):**
+- **Runtime:** Python 3.10+ (`pythonw.exe` on `PATH`, zero pip packages) and [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/8.0) (.NET 8 SDK to build from source)
+- **Elevation (background daemon):** Registering `\LegionGamingModeWatcher` with `RunLevel Highest` lets the WPF UI, `gaming-mode` CLI, and MCP server control display isolation, services, ETW telemetry, and hardware tuning with **zero UAC prompts**.
+- **Optional Integrations (auto-detected, gracefully skipped if absent):**
   - **NVIDIA Driver (`nvml.dll`)** — GPU telemetry.
-  - **[Lenovo Legion Toolkit](https://github.com/BartoszCichecki/LenovoLegionToolkit)** (`C:\Program Files\LenovoLegionToolkit\llt.exe` & `NvAPIWrapper.dll`) — power-mode switching, Win-key/touchpad locks, and NVAPI GPU OC.
-  - **PresentMon** — auto-detected at:
-    - `C:\Program Files (x86)\RivaTuner Statistics Server\Plugins\Client\PresentMonDataProvider\PresentMon-2.3.1-x64.exe` (or `PresentMon-1.10.0-x64.exe`)
-    - `C:\Program Files\NVIDIA Corporation\FrameViewSDK\bin\PresentMon_x64.exe`
+  - **[Lenovo Legion Toolkit](https://github.com/BartoszCichecki/LenovoLegionToolkit)** (`C:\Program Files\LenovoLegionToolkit\llt.exe` & `NvAPIWrapper.dll`) — power modes, Win-key/touchpad locks & NVAPI GPU OC.
+  - **PresentMon** — auto-detected in RTSS (`PresentMon-2.3.1-x64.exe` / `1.10.0`) or NVIDIA FrameViewSDK (`PresentMon_x64.exe`).
 
----
-
-## Quickstart
+### Install & Run
 
 ```powershell
 # 1. Clone the repository
@@ -99,7 +247,7 @@ cd game-mode-extreme
 
 > Or grab the prebuilt bundle from [Releases](https://github.com/mischa-thisness/game-mode-extreme/releases), extract it, and run `.\scripts\install.ps1 -SkipBuild -RegisterTask` from an elevated PowerShell window.
 
-Add `%USERPROFILE%\.local\bin` to your User `PATH`, then use the UI or CLI:
+Add `%USERPROFILE%\.local\bin` to your User `PATH`, then use the UI, CLI, or MCP:
 
 ```powershell
 gaming-mode ui                 # Open native Windows 11 Control Center
@@ -111,30 +259,78 @@ gaming-mode telemetry          # Live NVML GPU, CPU/EC fans, RAM & GPU OC readou
 gaming-mode sessions           # List recorded sessions & bottleneck diagnoses
 gaming-mode purge-ram          # Run one-shot Windows Standby RAM purge right now
 gaming-mode toggle | on | off  # Manual lockdown override / desktop restore
+gaming-mode light-multitask    # Engage Light Multitask Mode manually
+gaming-mode bypass             # Suppress auto-lockdown for current session
 gaming-mode reload             # Live-reload %USERPROFILE%\.config\gaming-mode\config.json
 gaming-mode log                # Tail recent watcher daemon log entries
 gaming-mode json <cmd>         # Raw JSON output for any IPC command
 ```
 
-### Developer Sync & Build Commands
+### Developer Build, Sync & Test Commands
 
 ```powershell
-# Build single-file WPF Control Center -> publish\GameModeExtreme.exe
+# Build & verify .NET 8 WPF Control Center + native --mcp CLI (0 warnings, 0 errors)
+dotnet build GameModeExtremeWin.csproj -c Release
+
+# Build single-file executable -> publish\GameModeExtreme.exe
 dotnet publish -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -o publish
 
+# Run isolated 34-check MCP / REST / SSE / security self-test (zero mutation to real config or hardware)
+python mcp\game_mode_extreme_mcp.py --self-test
+
 # Sync daemon scripts between repo (daemon\) and live runtime (%USERPROFILE%\.local\bin)
-.\scripts\sync-daemon.ps1 -Direction pull                  # live -> repo (daemon scripts only; add -IncludeConfig to pull config)
+.\scripts\sync-daemon.ps1 -Direction pull                  # live -> repo (daemon scripts only)
 .\scripts\sync-daemon.ps1 -Direction deploy -RestartDaemon # repo -> live & restart \LegionGamingModeWatcher
 ```
 
 ---
 
-## Hardware Guardrails & Disclaimers
+## Configuration
 
-- **Overclocking & EC Power Limits Are Optional and Off by Default in `config.example.json`:** GPU NVAPI OC offsets (`gaming_hw_helper.ps1`, clamped to `-250..+550 MHz` core / `-500..+2200 MHz` mem / `750..1050 mV` cap) and Lenovo WMI custom limits were tuned on a **Lenovo Legion Pro 7 16IAX10H (83F5 BIOS, Core Ultra 9 275HX, RTX 5090 Laptop 175 W)**. Silicon and BIOS IDs vary—keep `gpu_oc_enabled: false` and `custom_power_limits_enabled: false` until you test incrementally and watch the post-session `nvlddmkm`/TDR/WHEA error counters.
-- **RTX 5090 Laptop (`GB203`) Note:** Keep `lock_vram_p0: false` — calling `nvmlDeviceSetMemoryLockedClocks` triggers a mobile driver 125 W TGP fallback (`-50 W`). Disable Lenovo Legion Toolkit's `gpu_oc.json` if using Game Mode Extreme's per-game NVAPI VF curve.
-- **Lenovo `83F5` BIOS Note:** `godmode` (`0xFF`) defaults GPU cTGP/DB to `95 W + 15 W`; `gaming_hw_helper.ps1` unlocks `150 W cTGP + 25 W DB` (`175 W`) + `135 W` cross-power (`0x02040000`) automatically when Custom EC Power Limits are enabled. Full-Speed Fan Boost (`0x04020000=1`) requires `godmode` (`0xFF`); normal gaming uses native `extreme` (`0xE0`).
-- **Audio Defaults:** `config.example.json` defaults headphone routing to `"Headphones (Realtek(R) Audio)"` and `"Microphone (Realtek(R) Audio)"` (pick your own devices in **Display, Audio & Power**; switching is skipped automatically if the configured device isn't active/plugged in).
+All user settings live outside the repo at `%USERPROFILE%\.config\gaming-mode\config.json` (complete template in [config/config.example.json](config/config.example.json)).
+
+### AI Agent & MCP Settings (`"agent"` block)
+```json
+{
+  "agent": {
+    "agent_mcp_enabled": true,
+    "agent_mcp_host": "127.0.0.1",
+    "agent_mcp_port": 18440,
+    "agent_remote_token": "",
+    "agent_allow_oc": false
+  }
+}
+```
+- `agent_mcp_enabled` (default `true`): Master kill switch; setting `false` returns `503` on `/mcp` and `/api/v1/*`.
+- `agent_mcp_host` / `agent_mcp_port` (default `127.0.0.1:18440`, env `GME_MCP_HOST` / `GME_MCP_PORT`): Loopback bind address and TCP port.
+- `agent_remote_token` (default `""`, env `GME_MCP_TOKEN`): Leave empty for strict loopback-only mode, or set a strong secret for constant-time `Authorization: Bearer <token>` authentication.
+- `agent_allow_oc` (default `false`): Hard hardware safety gate; must be edited manually by the user to allow AI-assisted GPU OC / EC power limit writes (and still requires `confirm: true`).
+
+---
+
+## Safety & Security Model
+
+- **Zero Cloud & Strict Local Boundary:** All lockdown control, telemetry, Named Pipe IPC, and MCP/REST/SSE traffic stays strictly local (optional Layer 2 metadata fetches only public Steam `appdetails` and can be turned off via `"fetch_steam_metadata": false`).
+- **Browser CSRF / DNS-Rebinding Defense:** Every HTTP endpoint on `:18440` rejects requests containing an `Origin:` header (`403 browser_origin_forbidden`) and emits `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
+- **Anti-Escalation & Secret Redaction:** `gme://config`, `gme_config`, and `GET /api/v1/config` automatically redact `agent_remote_token`, and agents cannot self-enable `agent_allow_oc` via `gme_config`.
+- **Hardware Overclocking & EC Disclaimers:**
+  - `gpu_oc_enabled`, `custom_power_limits_enabled`, and `agent_allow_oc` are **all `false` by default** in `config.example.json`. Silicon and BIOS IDs vary—test incrementally and monitor `gme_health_audit` (`nvlddmkm` / Display-4101 TDR / WHEA).
+  - **RTX 5090 Laptop (`GB203`) Note:** Keep `lock_vram_p0: false` — `nvmlDeviceSetMemoryLockedClocks` triggers a mobile driver 125 W TGP fallback (`-50 W`). Disable Lenovo Legion Toolkit's `gpu_oc.json` when using per-game NVAPI VF curves.
+  - **Lenovo `83F5` BIOS Note:** `godmode` (`0xFF`) defaults GPU cTGP/DB to `95 W + 15 W`; `gaming_hw_helper.ps1` unlocks `150 W cTGP + 25 W DB` (`175 W`) + `135 W` cross-power (`0x02040000`) automatically when Custom EC Power Limits are enabled.
+  - **Audio Defaults:** `config.example.json` defaults headphone routing to `"Headphones (Realtek(R) Audio)"` and `"Microphone (Realtek(R) Audio)"` (skipped automatically if unplugged).
+
+---
+
+## Documentation
+
+- [mcp/README.md](mcp/README.md) — MCP Streamable HTTP & stdio setup, 10 tools, 4 resources, 3 prompts, REST/SSE API, and guardrails.
+- [skills/game-mode-extreme/SKILL.md](skills/game-mode-extreme/SKILL.md) — Drop-in portable cross-agent skill definition.
+- [llms.txt](llms.txt) — Concise machine-readable index for LLMs and autonomous coding agents.
+- [AGENTS.md](AGENTS.md) — Developer & coding-agent quick workspace context.
+- [config/config.example.json](config/config.example.json) — Complete safe default configuration schema.
+- [SECURITY.md](SECURITY.md) — Security model, privilege boundaries, and vulnerability reporting.
+- [CONTRIBUTING.md](CONTRIBUTING.md) — Build/test checklist and coding standards.
+- [CHANGELOG.md](CHANGELOG.md) — Release history.
 
 ---
 

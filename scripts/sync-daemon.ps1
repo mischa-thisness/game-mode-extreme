@@ -14,6 +14,7 @@ $files = @(
     "gaming_mode_watcher.py",
     "gaming_telemetry_hw.py",
     "gaming_auto_classifier.py",
+    "gme_agent_server.py",
     "gaming_hw_helper.ps1",
     "gaming_audio_helper.ps1",
     "gaming-mode.ps1",
