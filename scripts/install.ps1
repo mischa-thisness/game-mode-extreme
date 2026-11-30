@@ -39,14 +39,21 @@ if (-not $SkipBuild) {
         } finally {
             Pop-Location
         }
-        $pubExe = Join-Path $repoRoot "publish\GameModeExtreme.exe"
-        if (Test-Path $pubExe) {
-            Copy-Item $pubExe (Join-Path $liveBin "GameModeExtreme.exe") -Force
-            Write-Host "==> Copied GameModeExtreme.exe to $liveBin" -ForegroundColor Green
-        }
     } else {
-        Write-Warning "dotnet SDK not found; skipped building GameModeExtreme.exe. Download a prebuilt release binary or install the .NET 8 SDK."
+        Write-Warning "dotnet SDK not found; skipping source build and looking for a prebuilt GameModeExtreme.exe."
     }
+}
+
+$exeCandidates = @(
+    (Join-Path $repoRoot "publish\GameModeExtreme.exe"),
+    (Join-Path $repoRoot "GameModeExtreme.exe")
+)
+$prebuiltExe = $exeCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+if ($prebuiltExe) {
+    Copy-Item $prebuiltExe (Join-Path $liveBin "GameModeExtreme.exe") -Force
+    Write-Host "==> Installed GameModeExtreme.exe to $liveBin" -ForegroundColor Green
+} else {
+    Write-Warning "GameModeExtreme.exe not found. Download a prebuilt release zip or install the .NET 8 SDK to build from source."
 }
 
 if ($RegisterTask) {

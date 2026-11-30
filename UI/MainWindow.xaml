@@ -315,7 +315,7 @@
                         </Border>
                         <StackPanel VerticalAlignment="Center">
                             <TextBlock Text="Game Mode Extreme" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
-                            <TextBlock Text="v3.0 · RTX 5090 · 275HX" FontSize="11.5" Foreground="{StaticResource TextMuted}"/>
+                            <TextBlock Text="v3.1 · RTX 5090 · 275HX" FontSize="11.5" Foreground="{StaticResource TextMuted}"/>
                         </StackPanel>
                     </StackPanel>
                 </StackPanel>
