@@ -1,3 +1,9 @@
+<!-- sovereign-studio:hero:start -->
+<p align="center">
+  <img src="docs/assets/hero-banner.png" alt="Game Mode Extreme — WINDOWS 11 PERFORMANCE DAEMON" width="100%" />
+</p>
+<!-- sovereign-studio:hero:end -->
+
 # Game Mode Extreme (v3.2.0)
 
 [![Release](https://img.shields.io/github/v/release/mischa-thisness/game-mode-extreme?style=flat-square)](https://github.com/mischa-thisness/game-mode-extreme/releases)
@@ -14,6 +20,24 @@
 Unlike Windows' built-in Game Mode (which defers updates and gives OS scheduling hints), **Game Mode Extreme** leaves your desktop completely untouched while game launchers stay open all day—then automatically engages either **Full Extreme Lockdown** for demanding 3D/AAA/competitive games or **Light Multitask Mode** for lightweight indie, roguelike, deckbuilder, puzzle, and tactics games where you want Chrome, dual monitors, voice dictation, and desktop apps to stay open.
 
 > **Built for Lenovo Legion Pro 7 (16IAX10H / 83F5 BIOS, Core Ultra 9 275HX, RTX 5090 Laptop), portable to Windows 11:** The core game watcher, embedded MCP/REST/SSE server, Win32 CCD display isolation, CoreAudio endpoint switching, NVML telemetry, PresentMon ETW capture, Light Multitask Mode, and 3-Layer Auto-Classifier work on standard Windows 11 x64 PCs. Lenovo EC WMI power/fan tuning, `llt.exe` power-mode switches, and `NvAPIWrapper.dll` OC are auto-detected and gracefully skipped on non-Legion systems.
+
+---
+
+<!-- sovereign-studio:showcase:start -->
+## Visual Showcase
+
+<p align="center">
+  <img src="docs/assets/showcase-desktop.png" alt="Game Mode Extreme Visual Showcase" width="100%" />
+</p>
+
+<details>
+<summary><strong>More Views: Overclocking, EC Fan Curves &amp; PresentMon ETW Flight Recorder</strong></summary>
+
+<p align="center">
+  <img src="docs/assets/showcase-telemetry.png" alt="Overclocking and Telemetry Control Center Tabs" width="100%" />
+</p>
+</details>
+<!-- sovereign-studio:showcase:end -->
 
 ---
 
@@ -174,6 +198,16 @@ See [mcp/README.md](mcp/README.md) for full schemas, remote Bearer auth, and sel
 - Launches Intel-signed PresentMon via Windows Kernel ETW (**no DLL injection**, anti-cheat safe), pinned dynamically to hybrid Efficiency Cores at `BELOW_NORMAL_PRIORITY_CLASS`, streaming CSV directly over stdout.
 - Samples `nvml.dll` in-process and `NtQuerySystemInformation` (per-core P/E-core utilization & kernel DPC+ISR %) at 1 Hz, plus Lenovo EC WMI triple-fan RPM & temps every 5 seconds.
 - Checkpoints `active_live_session.json` every 15s, saves full session JSON reports to `%USERPROFILE%\.local\state\gaming-mode\sessions\`, and runs a one-shot post-session `wevtutil` audit counting `nvlddmkm` (Event 13/14/153), Display TDR (4101), and WHEA hardware errors strictly inside the session window.
+
+---
+
+<!-- sovereign-studio:arch:start -->
+## Architecture & Signal Flow
+
+<p align="center">
+  <img src="docs/assets/architecture.png" alt="Game Mode Extreme Architecture & Signal Flow" width="100%" />
+</p>
+<!-- sovereign-studio:arch:end -->
 
 ---
 
