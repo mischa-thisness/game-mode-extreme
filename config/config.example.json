@@ -6,7 +6,6 @@
   "game_start_confirm_sec": 2,
   "game_exit_debounce_sec": 15,
   "game_path_roots": [
-    "d:\\games\\",
     "\\steamapps\\common\\",
     "\\epic games\\",
     "\\xboxgames\\",
@@ -90,10 +89,10 @@
     "restore_all_on_exit": true
   },
   "tuning": {
-    "gpu_oc_enabled": true,
-    "gpu_core_offset_mhz": 270,
-    "gpu_mem_offset_mhz": 1000,
-    "gpu_volt_cap_mv": 950,
+    "gpu_oc_enabled": false,
+    "gpu_core_offset_mhz": 0,
+    "gpu_mem_offset_mhz": 0,
+    "gpu_volt_cap_mv": 0,
     "lock_vram_p0": false,
     "custom_power_limits_enabled": false,
     "cpu_pl2_watts": 155,
@@ -114,11 +113,29 @@
     "sample_interval_sec": 1,
     "max_saved_sessions": 40
   },
+  "auto_classify": {
+    "enabled": true,
+    "fetch_steam_metadata": true,
+    "telemetry_auto_promote": true,
+    "notify_on_change": true,
+    "light_max_gb": 4.0,
+    "heavy_min_gb": 10.0,
+    "telemetry_min_active_sec": 45.0,
+    "telemetry_heavy_gpu_w": 95.0,
+    "telemetry_heavy_gpu_util": 70.0,
+    "telemetry_heavy_vram_gb": 6.0,
+    "telemetry_cpu_sim_pcore_peak": 85.0,
+    "telemetry_light_max_gpu_w": 50.0,
+    "telemetry_light_max_gpu_util": 40.0,
+    "telemetry_light_max_vram_gb": 4.0
+  },
   "profiles": {
     "steam:231350": {
       "enabled": true,
       "name": "3DMark Demo",
-      "label": "Benchmark Max (175W \u002B Full Fans)",
+      "label": "Benchmark Max (Full Fans)",
+      "multitask_mode": false,
+      "skip_lockdown": false,
       "actions": {
         "power_mode": "godmode",
         "disable_internal_display": true,
@@ -128,237 +145,42 @@
         "stop_beeper": true
       },
       "tuning": {
-        "custom_power_limits_enabled": true,
-        "cpu_pl2_watts": 210,
-        "cpu_pl1_watts": 165,
-        "cpu_cross_load_watts": 105,
-        "cpu_temp_limit_c": 100,
-        "gpu_temp_limit_c": 87,
+        "custom_power_limits_enabled": false,
         "fan_full_speed": true,
-        "gpu_oc_enabled": true,
-        "gpu_core_offset_mhz": 435,
-        "gpu_mem_offset_mhz": 1250,
-        "gpu_volt_cap_mv": 850,
+        "gpu_oc_enabled": false,
+        "gpu_core_offset_mhz": 0,
+        "gpu_mem_offset_mhz": 0,
         "lock_vram_p0": false
       }
     },
-    "steam:1808500": {
+    "steam:1091500": {
       "enabled": true,
-      "name": "ARC Raiders",
-      "label": "Competitive UE5 (175W · +435/+1250 @ 850mV)",
+      "name": "Cyberpunk 2077",
+      "label": "4K AAA Full Lockdown",
+      "multitask_mode": false,
+      "skip_lockdown": false,
       "actions": {
         "power_mode": "extreme",
         "disable_internal_display": true,
         "switch_audio_to_headphones": true,
         "stop_beam": true,
-        "stop_chrome": true,
-        "stop_beeper": true
+        "stop_chrome": true
       },
       "tuning": {
         "custom_power_limits_enabled": false,
-        "cpu_pl2_watts": 210,
-        "cpu_pl1_watts": 165,
-        "cpu_cross_load_watts": 105,
-        "cpu_temp_limit_c": 100,
-        "gpu_temp_limit_c": 87,
         "fan_full_speed": false,
-        "gpu_oc_enabled": true,
-        "gpu_core_offset_mhz": 435,
-        "gpu_mem_offset_mhz": 1250,
-        "gpu_volt_cap_mv": 850,
+        "gpu_oc_enabled": false,
         "lock_vram_p0": false
-      }
-    },
-    "steam:3321460": {
-      "enabled": true,
-      "name": "Crimson Desert Enhanced",
-      "label": "4K AAA Max (175W · +435/+1250 @ 850mV)",
-      "actions": {
-        "power_mode": "extreme",
-        "disable_internal_display": true,
-        "switch_audio_to_headphones": true,
-        "stop_beam": true,
-        "stop_chrome": true,
-        "stop_beeper": true
-      },
-      "tuning": {
-        "custom_power_limits_enabled": false,
-        "cpu_pl2_watts": 210,
-        "cpu_pl1_watts": 165,
-        "cpu_cross_load_watts": 105,
-        "cpu_temp_limit_c": 100,
-        "gpu_temp_limit_c": 87,
-        "fan_full_speed": false,
-        "gpu_oc_enabled": true,
-        "gpu_core_offset_mhz": 435,
-        "gpu_mem_offset_mhz": 1250,
-        "gpu_volt_cap_mv": 850,
-        "lock_vram_p0": false
-      }
-    },
-    "steam:1295660": {
-      "enabled": true,
-      "name": "Sid Meier\u0027s Civilization VII",
-      "label": "CPU Cross-Load Boost (Sim/Strategy)",
-      "actions": {
-        "power_mode": "extreme",
-        "disable_internal_display": true,
-        "switch_audio_to_headphones": true,
-        "stop_beam": true
-      },
-      "tuning": {
-        "custom_power_limits_enabled": false,
-        "cpu_pl2_watts": 195,
-        "cpu_pl1_watts": 145,
-        "cpu_cross_load_watts": 95,
-        "cpu_temp_limit_c": 100,
-        "fan_full_speed": false,
-        "gpu_oc_enabled": true,
-        "gpu_core_offset_mhz": 225,
-        "gpu_mem_offset_mhz": 800
-      }
-    },
-    "steam:1363080": {
-      "enabled": true,
-      "name": "Manor Lords",
-      "label": "CPU Cross-Load Boost (Sim/Strategy)",
-      "actions": {
-        "power_mode": "extreme",
-        "disable_internal_display": true,
-        "switch_audio_to_headphones": true,
-        "stop_beam": true
-      },
-      "tuning": {
-        "custom_power_limits_enabled": false,
-        "cpu_pl2_watts": 195,
-        "cpu_pl1_watts": 145,
-        "cpu_cross_load_watts": 95,
-        "cpu_temp_limit_c": 100,
-        "fan_full_speed": false,
-        "gpu_oc_enabled": true,
-        "gpu_core_offset_mhz": 225,
-        "gpu_mem_offset_mhz": 800
-      }
-    },
-    "steam:1366540": {
-      "enabled": true,
-      "name": "Dyson Sphere Program",
-      "label": "CPU Cross-Load Boost (Sim/Strategy)",
-      "actions": {
-        "power_mode": "extreme",
-        "disable_internal_display": true,
-        "switch_audio_to_headphones": true,
-        "stop_beam": true
-      },
-      "tuning": {
-        "custom_power_limits_enabled": false,
-        "cpu_pl2_watts": 195,
-        "cpu_pl1_watts": 145,
-        "cpu_cross_load_watts": 95,
-        "cpu_temp_limit_c": 100,
-        "fan_full_speed": false,
-        "gpu_oc_enabled": true,
-        "gpu_core_offset_mhz": 225,
-        "gpu_mem_offset_mhz": 800
-      }
-    },
-    "steam:1062090": {
-      "enabled": true,
-      "name": "Timberborn",
-      "label": "CPU Cross-Load Boost (Sim/Strategy)",
-      "actions": {
-        "power_mode": "extreme",
-        "disable_internal_display": true,
-        "switch_audio_to_headphones": true,
-        "stop_beam": true
-      },
-      "tuning": {
-        "custom_power_limits_enabled": false,
-        "cpu_pl2_watts": 195,
-        "cpu_pl1_watts": 145,
-        "cpu_cross_load_watts": 95,
-        "cpu_temp_limit_c": 100,
-        "fan_full_speed": false,
-        "gpu_oc_enabled": true,
-        "gpu_core_offset_mhz": 225,
-        "gpu_mem_offset_mhz": 800
       }
     },
     "steam:427520": {
       "enabled": true,
       "name": "Factorio",
       "label": "CPU Sim Boost (Stock GPU)",
+      "multitask_mode": false,
+      "skip_lockdown": false,
       "actions": {
         "power_mode": "extreme",
-        "disable_internal_display": true,
-        "switch_audio_to_headphones": true,
-        "stop_beam": true
-      },
-      "tuning": {
-        "custom_power_limits_enabled": false,
-        "cpu_pl2_watts": 195,
-        "cpu_pl1_watts": 145,
-        "cpu_cross_load_watts": 95,
-        "cpu_temp_limit_c": 100,
-        "fan_full_speed": false,
-        "gpu_oc_enabled": false,
-        "gpu_core_offset_mhz": 0,
-        "gpu_mem_offset_mhz": 0,
-        "lock_vram_p0": false
-      }
-    },
-    "steam:1162750": {
-      "enabled": true,
-      "name": "Songs of Syx",
-      "label": "CPU Sim Boost (Stock GPU)",
-      "actions": {
-        "power_mode": "extreme",
-        "disable_internal_display": true,
-        "switch_audio_to_headphones": true,
-        "stop_beam": true
-      },
-      "tuning": {
-        "custom_power_limits_enabled": false,
-        "cpu_pl2_watts": 195,
-        "cpu_pl1_watts": 145,
-        "cpu_cross_load_watts": 95,
-        "cpu_temp_limit_c": 100,
-        "fan_full_speed": false,
-        "gpu_oc_enabled": false,
-        "gpu_core_offset_mhz": 0,
-        "gpu_mem_offset_mhz": 0,
-        "lock_vram_p0": false
-      }
-    },
-    "steam:108600": {
-      "enabled": true,
-      "name": "Project Zomboid",
-      "label": "CPU Sim Boost (Stock GPU)",
-      "actions": {
-        "power_mode": "extreme",
-        "disable_internal_display": true,
-        "switch_audio_to_headphones": true,
-        "stop_beam": true
-      },
-      "tuning": {
-        "custom_power_limits_enabled": false,
-        "cpu_pl2_watts": 195,
-        "cpu_pl1_watts": 145,
-        "cpu_cross_load_watts": 95,
-        "cpu_temp_limit_c": 100,
-        "fan_full_speed": false,
-        "gpu_oc_enabled": false,
-        "gpu_core_offset_mhz": 0,
-        "gpu_mem_offset_mhz": 0,
-        "lock_vram_p0": false
-      }
-    },
-    "steam:1145350": {
-      "enabled": true,
-      "name": "Hades II",
-      "label": "Quiet 240Hz Indie",
-      "actions": {
-        "power_mode": "performance",
         "disable_internal_display": true,
         "switch_audio_to_headphones": true,
         "stop_beam": true
@@ -375,12 +197,16 @@
     "steam:2379780": {
       "enabled": true,
       "name": "Balatro",
-      "label": "Quiet 240Hz Indie",
+      "label": "Light Multitask (Keep Desktop + Telemetry)",
+      "multitask_mode": true,
+      "skip_lockdown": false,
       "actions": {
-        "power_mode": "performance",
-        "disable_internal_display": true,
-        "switch_audio_to_headphones": true,
-        "stop_beam": true
+        "power_mode": "balance",
+        "disable_internal_display": false,
+        "switch_audio_to_headphones": false,
+        "stop_beam": false,
+        "stop_chrome": false,
+        "stop_antigravity": false
       },
       "tuning": {
         "custom_power_limits_enabled": false,
@@ -388,18 +214,24 @@
         "gpu_oc_enabled": false,
         "gpu_core_offset_mhz": 0,
         "gpu_mem_offset_mhz": 0,
-        "lock_vram_p0": false
+        "lock_vram_p0": false,
+        "lock_win_key": false,
+        "lock_touchpad": false
       }
     },
     "steam:2868840": {
       "enabled": true,
       "name": "Slay the Spire 2",
-      "label": "Quiet 240Hz Indie",
+      "label": "Light Multitask (Keep Desktop + Telemetry)",
+      "multitask_mode": true,
+      "skip_lockdown": false,
       "actions": {
-        "power_mode": "performance",
-        "disable_internal_display": true,
-        "switch_audio_to_headphones": true,
-        "stop_beam": true
+        "power_mode": "balance",
+        "disable_internal_display": false,
+        "switch_audio_to_headphones": false,
+        "stop_beam": false,
+        "stop_chrome": false,
+        "stop_antigravity": false
       },
       "tuning": {
         "custom_power_limits_enabled": false,
@@ -407,83 +239,9 @@
         "gpu_oc_enabled": false,
         "gpu_core_offset_mhz": 0,
         "gpu_mem_offset_mhz": 0,
-        "lock_vram_p0": false
-      }
-    },
-    "steam:1599600": {
-      "enabled": true,
-      "name": "PlateUp!",
-      "label": "Quiet 240Hz Indie",
-      "actions": {
-        "power_mode": "performance",
-        "disable_internal_display": true,
-        "switch_audio_to_headphones": true,
-        "stop_beam": true
-      },
-      "tuning": {
-        "custom_power_limits_enabled": false,
-        "fan_full_speed": false,
-        "gpu_oc_enabled": false,
-        "gpu_core_offset_mhz": 0,
-        "gpu_mem_offset_mhz": 0,
-        "lock_vram_p0": false
-      }
-    },
-    "steam:1239080": {
-      "enabled": true,
-      "name": "Door Kickers 2",
-      "label": "Quiet 240Hz Indie",
-      "actions": {
-        "power_mode": "performance",
-        "disable_internal_display": true,
-        "switch_audio_to_headphones": true,
-        "stop_beam": true
-      },
-      "tuning": {
-        "custom_power_limits_enabled": false,
-        "fan_full_speed": false,
-        "gpu_oc_enabled": false,
-        "gpu_core_offset_mhz": 0,
-        "gpu_mem_offset_mhz": 0,
-        "lock_vram_p0": false
-      }
-    },
-    "steam:558990": {
-      "enabled": true,
-      "name": "Opus Magnum",
-      "label": "Quiet 240Hz Indie",
-      "actions": {
-        "power_mode": "performance",
-        "disable_internal_display": true,
-        "switch_audio_to_headphones": true,
-        "stop_beam": true
-      },
-      "tuning": {
-        "custom_power_limits_enabled": false,
-        "fan_full_speed": false,
-        "gpu_oc_enabled": false,
-        "gpu_core_offset_mhz": 0,
-        "gpu_mem_offset_mhz": 0,
-        "lock_vram_p0": false
-      }
-    },
-    "steam:874390": {
-      "enabled": true,
-      "name": "The Battle of Polytopia",
-      "label": "Quiet 240Hz Indie",
-      "actions": {
-        "power_mode": "performance",
-        "disable_internal_display": true,
-        "switch_audio_to_headphones": true,
-        "stop_beam": true
-      },
-      "tuning": {
-        "custom_power_limits_enabled": false,
-        "fan_full_speed": false,
-        "gpu_oc_enabled": false,
-        "gpu_core_offset_mhz": 0,
-        "gpu_mem_offset_mhz": 0,
-        "lock_vram_p0": false
+        "lock_vram_p0": false,
+        "lock_win_key": false,
+        "lock_touchpad": false
       }
     }
   }

@@ -42,12 +42,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gaming_telemetry_hw as hw
+import gaming_auto_classifier as auto_clf
 
 # ---------------------------------------------------------------------------
 # Paths & Constants
 # ---------------------------------------------------------------------------
 
-USERPROFILE = Path(os.environ.get("USERPROFILE", r"C:\Users\Mischa"))
+USERPROFILE = Path(os.environ.get("USERPROFILE") or str(Path.home()))
+USERNAME = os.environ.get("USERNAME", "User")
 LOCALAPPDATA = Path(os.environ.get("LOCALAPPDATA", str(USERPROFILE / "AppData" / "Local")))
 CONFIG_DIR = USERPROFILE / ".config" / "gaming-mode"
 CONFIG_FILE = CONFIG_DIR / "config.json"
@@ -56,15 +58,15 @@ LOG_DIR = USERPROFILE / ".local" / "state" / "gaming-mode"
 LOG_FILE = LOG_DIR / "watcher.log"
 
 PIPE_NAME = r"\\.\pipe\LegionGamingMode_v2"
-MUTEX_NAME = r"Global\LegionGamingModeWatcherMutex_Mischa"
+MUTEX_NAME = rf"Global\LegionGamingModeWatcherMutex_{USERNAME}"
 
 TS_EXE = r"C:\Program Files\Tailscale\tailscale.exe"
 LLT_EXE = r"C:\Program Files\LenovoLegionToolkit\llt.exe"
 CHROME_EXE = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
 ONEPASSWORD_EXE = str(LOCALAPPDATA / "Microsoft" / "WindowsApps" / "1Password.exe")
 BEEPER_EXE = str(LOCALAPPDATA / "Programs" / "BeeperTexts" / "Beeper.exe")
-SPACEWIN_EXE = str(USERPROFILE / "Projects" / "SpaceWin" / "publish" / "spacewin.exe")
-SPACEWIN_DAEMON_EXE = str(USERPROFILE / "Projects" / "SpaceWin" / "publish" / "spacewin-daemon.exe")
+SPACEWIN_EXE = str(USERPROFILE / "Projects" / "spacewin" / "publish" / "spacewin.exe")
+SPACEWIN_DAEMON_EXE = str(USERPROFILE / "Projects" / "spacewin" / "publish" / "spacewin-daemon.exe")
 ANTIGRAVITY_EXE = str(LOCALAPPDATA / "Programs" / "Antigravity" / "Antigravity.exe")
 ANTIGRAVITY_TRAY_PYW = str(USERPROFILE / ".gemini" / "antigravity" / "Start-AntigravityTray.pyw")
 AUDIO_HELPER_PS1 = str(USERPROFILE / ".local" / "bin" / "gaming_audio_helper.ps1")
@@ -181,6 +183,7 @@ DEFAULT_CONFIG = {
         "sample_interval_sec": 1.0,
         "max_saved_sessions": 40,
     },
+    "auto_classify": dict(auto_clf.DEFAULT_AUTO_CLASSIFY_CONFIG),
     "profiles": {},
 }
 
@@ -312,6 +315,18 @@ def load_config() -> dict:
         except Exception:
             pass
     return cfg
+
+
+def save_config_atomic(cfg: dict) -> bool:
+    try:
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = CONFIG_FILE.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        tmp.replace(CONFIG_FILE)
+        return True
+    except Exception as e:
+        log(f"WARN failed to save config.json: {e}")
+        return False
 
 
 def get_boot_epoch() -> int:
@@ -1117,12 +1132,25 @@ def get_steam_running_appid() -> int:
         return 0
 
 
-def detect_active_games(procs: dict, cfg: dict) -> list:
+def detect_active_games_detailed(procs: dict, cfg: dict) -> tuple:
+    """
+    Returns (sorted_game_ids, exe_to_full_path_map).
+    Also respects ignore_steam_appids for process-path matches inside ignored Steam game folders
+    so an ignored AppID never slips through via game_path_roots.
+    """
     games = []
+    game_paths = {}
     ignore_appids = set(cfg.get("ignore_steam_appids", []))
     appid = get_steam_running_appid()
     if appid > 0 and appid not in ignore_appids:
         games.append(f"steam:appid:{appid}")
+
+    catalog = hw.discover_installed_games(use_cache=True)
+    ignored_install_paths = [
+        g["install_path"]
+        for g in catalog
+        if g.get("appid") in ignore_appids and g.get("install_path")
+    ]
 
     roots = [r.lower() for r in cfg.get("game_path_roots", [])]
     ignore_subs = [s.lower() for s in cfg.get("ignore_game_path_substrings", [])]
@@ -1149,6 +1177,9 @@ def detect_active_games(procs: dict, cfg: dict) -> list:
         name = info["name"]
         if name in extra_exes and name not in seen_game_exes:
             seen_game_exes.add(name)
+            path = get_process_path(pid)
+            if path:
+                game_paths[name] = path
             games.append(f"exe:{name}")
             continue
         if name in fast_skip or name in ignore_exes or name in seen_game_exes:
@@ -1159,11 +1190,19 @@ def detect_active_games(procs: dict, cfg: dict) -> list:
         pl = path.lower()
         if any(sub in pl for sub in ignore_subs):
             continue
+        if any(pl.startswith(ip) for ip in ignored_install_paths):
+            continue
         if any(root in pl for root in roots):
             seen_game_exes.add(name)
+            game_paths[name] = path
             games.append(f"path:{name}")
 
-    return sorted(games)
+    return sorted(games), game_paths
+
+
+def detect_active_games(procs: dict, cfg: dict) -> list:
+    games, _ = detect_active_games_detailed(procs, cfg)
+    return games
 
 
 # ---------------------------------------------------------------------------
@@ -1366,6 +1405,8 @@ class GamingModeEngine:
         self.manual_suppressed = False
         self.last_seen_game_ts = 0.0
         self.game_first_seen_ts = 0.0
+        self.last_seen_lockdown_game_ts = 0.0
+        self.lockdown_upgrade_first_seen_ts = 0.0
         self.last_display_guard_ts = 0.0
         self.nvml = hw.NvmlMonitor()
         self.cpu_sampler = hw.CpuUtilSampler()
@@ -1389,6 +1430,153 @@ class GamingModeEngine:
                 "vram_freed_mb": float(snap.get("vram_freed_mb", 0.0) or 0.0),
                 "tuning_applied": {},
             }, resume_if_recent=True, record_fps_etw=bool((self.cfg.get("telemetry") or {}).get("record_fps_etw", True)), target_exes=target_exes)
+        # Background Layer 1 + Layer 2 auto-classifier for newly installed games (zero launch blocking)
+        threading.Thread(target=self._background_auto_classify_loop, daemon=True).start()
+
+    def _background_auto_classify_loop(self):
+        time.sleep(3.0)
+        while True:
+            try:
+                ac = auto_clf.get_auto_cfg(self.cfg)
+                if ac.get("enabled", True):
+                    self.scan_and_auto_classify_catalog(fetch_steam=bool(ac.get("fetch_steam_metadata", True)))
+            except Exception as e:
+                log(f"WARN background auto-classify failed: {e}")
+            time.sleep(1800.0)
+
+    def _fetch_steam_meta_async_for_appid(self, appid: int):
+        if not appid or int(appid) <= 0:
+            return
+        try:
+            ac = auto_clf.get_auto_cfg(self.cfg)
+            if not ac.get("enabled", True) or not ac.get("fetch_steam_metadata", True):
+                return
+            meta = auto_clf.fetch_steam_app_metadata(appid)
+            if meta:
+                self.scan_and_auto_classify_catalog(fetch_steam=False, only_appid=appid)
+        except Exception as e:
+            log(f"WARN async Steam meta fetch for {appid} failed: {e}")
+
+    def scan_and_auto_classify_catalog(self, fetch_steam: bool = True, only_appid: int = 0) -> dict:
+        """
+        Scans installed Steam/Epic games and auto-classifies any unprofiled game
+        (or updates auto_classified profiles that have not yet been telemetry-verified).
+        NEVER overwrites manual user profiles (`auto_classified != True`).
+        """
+        with self.lock:
+            ac = auto_clf.get_auto_cfg(self.cfg)
+            if not ac.get("enabled", True):
+                return {"ok": True, "enabled": False, "updated_count": 0, "updated": []}
+            profiles_snap = dict(self.cfg.get("profiles") or {})
+
+        catalog = hw.discover_installed_games(use_cache=False)
+        candidates = []
+        for g in catalog:
+            key = g["key"]
+            if only_appid and int(g.get("appid") or 0) != int(only_appid):
+                continue
+            existing = profiles_snap.get(key)
+            if existing is None:
+                candidates.append(g)
+            elif isinstance(existing, dict) and existing.get("auto_classified", False) and int(existing.get("auto_layer", 0) or 0) < 3:
+                candidates.append(g)
+
+        fetched_meta = {}
+        if fetch_steam and ac.get("fetch_steam_metadata", True):
+            for g in candidates:
+                appid = int(g.get("appid") or 0)
+                if appid > 0:
+                    cached = auto_clf.get_cached_steam_meta(appid)
+                    if cached:
+                        fetched_meta[appid] = cached
+                    else:
+                        m = auto_clf.fetch_steam_app_metadata(appid)
+                        if m:
+                            fetched_meta[appid] = m
+                        time.sleep(0.35)
+
+        updated = []
+        with self.lock:
+            profs = self.cfg.setdefault("profiles", {})
+            dirty = False
+            for g in candidates:
+                key = g["key"]
+                existing = profs.get(key)
+                # Re-check ownership guard under lock
+                if isinstance(existing, dict) and not existing.get("auto_classified", False):
+                    continue
+                if isinstance(existing, dict) and int(existing.get("auto_layer", 0) or 0) >= 3:
+                    continue
+                appid = int(g.get("appid") or 0)
+                meta = fetched_meta.get(appid) if appid > 0 else None
+                res = auto_clf.classify_game(g, self.cfg, steam_meta=meta)
+                new_prof = res["profile"]
+
+                changed = (
+                    existing is None
+                    or existing.get("multitask_mode") != new_prof.get("multitask_mode")
+                    or existing.get("label") != new_prof.get("label")
+                    or existing.get("auto_layer") != new_prof.get("auto_layer")
+                    or existing.get("auto_reason") != new_prof.get("auto_reason")
+                )
+                if changed:
+                    profs[key] = new_prof
+                    dirty = True
+                    updated.append({
+                        "key": key,
+                        "name": g["name"],
+                        "archetype": res["archetype"],
+                        "layer": res["layer"],
+                        "reason": res["reason"],
+                    })
+
+            if dirty:
+                save_config_atomic(self.cfg)
+                summary = ", ".join(f"{u['name']} -> {u['archetype']} (L{u['layer']})" for u in updated)
+                log(f"AUTO-CLASSIFY SCAN: updated {len(updated)} profile(s): {summary}")
+
+        return {"ok": True, "enabled": True, "updated_count": len(updated), "updated": updated}
+
+    def _run_layer3_telemetry_refine(self, report_path: str):
+        if not report_path or not os.path.exists(report_path):
+            return
+        try:
+            report = json.loads(Path(report_path).read_text(encoding="utf-8-sig"))
+        except Exception as e:
+            log(f"WARN Layer 3 telemetry read failed: {e}")
+            return
+
+        pkey = report.get("profile_key") or ""
+        if not pkey:
+            return
+        cur_prof = (self.cfg.get("profiles") or {}).get(pkey)
+        ev = auto_clf.evaluate_session_telemetry(report, cur_prof, self.cfg)
+        if not ev:
+            return
+
+        profs = self.cfg.setdefault("profiles", {})
+        profs[pkey] = ev["profile"]
+        save_config_atomic(self.cfg)
+
+        if ev.get("changed"):
+            log(
+                f"AUTO-CLASSIFY LAYER 3 UPDATE: game={ev['game_name']!r} "
+                f"{ev['old_archetype']} -> {ev['new_archetype']} ({ev['reason']})"
+            )
+            ac = auto_clf.get_auto_cfg(self.cfg)
+            if ac.get("notify_on_change", True):
+                t_title = ev.get("toast_title", f"Game Mode Extreme: {ev['game_name']}")
+                t_body = ev.get("toast_body", ev["reason"])
+                threading.Thread(
+                    target=auto_clf.send_windows_toast,
+                    args=(t_title, t_body, launch_unelevated),
+                    daemon=True,
+                ).start()
+        else:
+            log(
+                f"AUTO-CLASSIFY LAYER 3 VERIFIED: game={ev['game_name']!r} "
+                f"confirmed {ev['new_archetype']} ({ev['reason']})"
+            )
 
     def _default_state(self) -> dict:
         return {
@@ -1464,7 +1652,7 @@ class GamingModeEngine:
             log("Reloaded config.json")
             return {"ok": True, "config_path": str(CONFIG_FILE)}
 
-    def _enter_lockdown(self, games: list, source: str):
+    def _enter_lockdown(self, games: list, source: str, game_paths: dict = None, resolved: dict = None, force_full_lockdown: bool = False):
         if self.state.get("active"):
             self.state["trigger_games"] = sorted(games)
             if source == "manual":
@@ -1472,8 +1660,33 @@ class GamingModeEngine:
             self._save_state()
             return
 
-        # Resolve game name & merge any matching per-game profile overrides onto global config
-        resolved = hw.resolve_game_identity_and_profile(games, self.cfg)
+        # Resolve game name & merge any matching per-game profile overrides onto global or Light Multitask base
+        if resolved is None:
+            resolved = hw.resolve_game_identity_and_profile(games, self.cfg, game_paths=game_paths)
+        if force_full_lockdown and (resolved.get("multitask_mode") or resolved.get("skip_lockdown")):
+            resolved = hw._build_profile_resolution(
+                resolved.get("game_name", "Manual Lockdown"), "", 0, self.cfg
+            )
+            resolved["matched_profile_name"] = "Manual Full Lockdown"
+        is_multitask = bool(resolved.get("multitask_mode", False)) and not force_full_lockdown
+        # Persist Day-1 auto-classified profile immediately & queue async Steam Store metadata fetch
+        auto_gen = resolved.get("auto_generated_profile")
+        if auto_gen and not force_full_lockdown:
+            ag_key = auto_gen["profile_key"]
+            profs = self.cfg.setdefault("profiles", {})
+            if ag_key not in profs:
+                profs[ag_key] = auto_gen["profile"]
+                save_config_atomic(self.cfg)
+                log(
+                    f"AUTO-CLASSIFY DAY-1 (L{auto_gen['layer']}): game={resolved['game_name']!r} "
+                    f"-> {auto_gen['archetype']} ({auto_gen['reason']})"
+                )
+            if auto_gen.get("appid"):
+                threading.Thread(
+                    target=self._fetch_steam_meta_async_for_appid,
+                    args=(int(auto_gen["appid"]),),
+                    daemon=True,
+                ).start()
         act = resolved["actions"]
         tun = resolved["tuning"]
         procs = snapshot_processes()
@@ -1496,7 +1709,9 @@ class GamingModeEngine:
             "game_name": resolved["game_name"],
             "profile_key": resolved["profile_key"],
             "profile_used": resolved["matched_profile_name"],
+            "multitask_mode": is_multitask,
             "prior_power_mode": prior_power,
+            "power_mode_applied": "",
             "exit_node": exit_node,
             "apollo_streaming_guard": apollo_streaming,
             "apollo_guard_reason": apollo_reason,
@@ -1547,10 +1762,11 @@ class GamingModeEngine:
         self.last_display_guard_ts = self.last_seen_game_ts
 
         # 1. Power Mode, Custom EC Limits, Fan Full-Speed, GPU OC, Gaming Locks & VPN Pause
-        target_power = act.get("power_mode", "extreme")
+        target_power = act.get("power_mode", "balance" if is_multitask else "extreme")
         need_godmode = bool(tun.get("custom_power_limits_enabled", False) or tun.get("fan_full_speed", False))
         if need_godmode:
             target_power = "godmode"
+        rec["power_mode_applied"] = target_power or prior_power
         if target_power and prior_power != target_power:
             set_power_mode(target_power)
         if need_godmode:
@@ -1640,7 +1856,7 @@ class GamingModeEngine:
         if act.get("stop_pixelwin", True):
             rec["pixelwin_stopped"] = stop_scheduled_task_and_exes(r"\PixelWin-Tray", {"pixelwin.exe"}, procs)
 
-        if pids_by_name(procs, {"gamemodeextreme.exe"}):
+        if not is_multitask and pids_by_name(procs, {"gamemodeextreme.exe"}):
             run_hidden(["taskkill.exe", "/F", "/IM", "GameModeExtreme.exe"], timeout=5)
 
         if act.get("stop_beam", True):
@@ -1673,7 +1889,7 @@ class GamingModeEngine:
         if act.get("stop_powertoys", True):
             pt_exes = {info["name"] for info in procs.values() if info["name"].startswith("powertoys")}
             if pt_exes:
-                run_hidden(["schtasks.exe", "/End", "/TN", r"\PowerToys\Autorun for Mischa"], timeout=6)
+                run_hidden(["schtasks.exe", "/End", "/TN", rf"\PowerToys\Autorun for {USERNAME}"], timeout=6)
                 rec["powertoys_stopped"] = kill_process_tree_by_names(pt_exes, procs)
 
         if act.get("stop_spacewin", True):
@@ -1799,10 +2015,17 @@ class GamingModeEngine:
         if exit_node:
             paused.append(f"vpn({exit_node})")
         paused.extend(k.replace("_stopped", "") for k, v in rec.items() if k.endswith("_stopped") and v)
-        log(
-            f"GAMING LOCKDOWN ON ({source}) game={resolved['game_name']!r} profile={resolved['matched_profile_name']!r} | "
-            f"power={prior_power}->{target_power} | freed={ram_freed:.0f}MB RAM / {vram_freed:.0f}MB VRAM | paused=[{', '.join(paused)}]"
-        )
+        if is_multitask:
+            extra_txt = f" | overrides=[{', '.join(paused)}]" if paused else " | desktop/displays/apps untouched"
+            log(
+                f"LIGHT MULTITASK ON ({source}) game={resolved['game_name']!r} profile={resolved['matched_profile_name']!r} | "
+                f"power={prior_power}->{target_power or prior_power}{extra_txt} | telemetry={'on' if tel_cfg.get('record_sessions', True) else 'off'}"
+            )
+        else:
+            log(
+                f"GAMING LOCKDOWN ON ({source}) game={resolved['game_name']!r} profile={resolved['matched_profile_name']!r} | "
+                f"power={prior_power}->{target_power} | freed={ram_freed:.0f}MB RAM / {vram_freed:.0f}MB VRAM | paused=[{', '.join(paused)}]"
+            )
 
     def _exit_lockdown(self, reason: str):
         if not self.state.get("active"):
@@ -1812,11 +2035,12 @@ class GamingModeEngine:
         act = self.cfg.get("actions", {})
         restore = bool(act.get("restore_all_on_exit", True))
 
-        # 0. Stop Telemetry Flight Recorder & persist session JSON report
+        # 0. Stop Telemetry Flight Recorder & persist session JSON report (+ Layer 3 telemetry auto-refinement)
         max_sess = int((self.cfg.get("telemetry") or {}).get("max_saved_sessions", 40))
         saved_report = self.recorder.stop_and_save(max_saved=max_sess, discard=False)
         if saved_report:
             log(f"Saved game session telemetry report: {saved_report}")
+            self._run_layer3_telemetry_refine(saved_report)
 
         self.state["active"] = False
         self.state["source"] = ""
@@ -1901,7 +2125,7 @@ class GamingModeEngine:
 
             # 5. Desktop Productivity Apps (Medium Integrity)
             if saved.get("powertoys_stopped"):
-                start_scheduled_task(r"\PowerToys\Autorun for Mischa")
+                start_scheduled_task(rf"\PowerToys\Autorun for {USERNAME}")
                 restored.append("powertoys")
             if saved.get("spacewin_stopped"):
                 rc_task = run_hidden(["schtasks.exe", "/Query", "/TN", r"\SpaceWin-Tray"], timeout=5)
@@ -1947,20 +2171,27 @@ class GamingModeEngine:
                     launch_unelevated(ANTIGRAVITY_EXE, f'"{ANTIGRAVITY_EXE}"', cwd=os.path.dirname(ANTIGRAVITY_EXE))
                     restored.append("antigravity")
 
-        log(f"GAMING LOCKDOWN OFF ({reason}) | restored=[{', '.join(restored)}]")
+        was_multitask = bool(saved.get("multitask_mode", False))
+        mode_tag = "LIGHT MULTITASK OFF" if was_multitask else "GAMING LOCKDOWN OFF"
+        log(f"{mode_tag} ({reason}) | restored=[{', '.join(restored)}]")
 
-    def _delayed_lockdown(self, games: list, source: str, delay_sec: float):
+    def _delayed_lockdown(self, games: list, source: str, delay_sec: float, game_paths: dict = None, force_full_lockdown: bool = False):
         time.sleep(delay_sec)
         with self.lock:
-            self._enter_lockdown(games, source=source)
+            self._enter_lockdown(games, source=source, game_paths=game_paths, force_full_lockdown=force_full_lockdown)
 
     # --- Public Commands (from IPC / CLI / Raycast / Start Menu) ---
     def handle_command(self, raw_cmd: str) -> dict:
         cmd = (raw_cmd or "").strip().lower()
         with self.lock:
             procs = snapshot_processes()
-            games = detect_active_games(procs, self.cfg)
+            games, game_paths = detect_active_games_detailed(procs, self.cfg)
+            resolved_now = hw.resolve_game_identity_and_profile(games, self.cfg, game_paths=game_paths) if games else None
+            bypassed_games = (resolved_now.get("bypassed_games") or []) if resolved_now else []
             is_active = bool(self.state.get("active"))
+            snap = self.state.get("snapshot") or {}
+            is_multitask_active = bool(is_active and snap.get("multitask_mode", False))
+            cur_state = ("multitask" if is_multitask_active else "lockdown") if is_active else "off"
 
             if cmd in ("status", ""):
                 displays = query_active_displays()
@@ -1971,10 +2202,12 @@ class GamingModeEngine:
                     "mode": "game_only_lockdown",
                     "enabled": bool(self.cfg.get("enabled", True)),
                     "active": is_active,
-                    "state": "lockdown" if is_active else "off",
+                    "multitask_active": is_multitask_active,
+                    "state": cur_state,
                     "source": self.state.get("source", ""),
                     "manual_suppressed": self.manual_suppressed,
                     "active_games": games,
+                    "bypassed_games": bypassed_games,
                     "daemon_pid": os.getpid(),
                     "displays": [
                         {"name": d["name"], "gdi": d["gdi"], "hz": d["hz"], "internal": d["is_internal"], "virtual": d["is_virtual"]}
@@ -1982,7 +2215,7 @@ class GamingModeEngine:
                     ],
                     "apollo_streaming": apollo_s,
                     "apollo_status": apollo_r,
-                    "snapshot": self.state.get("snapshot", {}),
+                    "snapshot": snap,
                     "uptime_sec": round(time.monotonic() - self.started_at, 1),
                 }
 
@@ -1996,7 +2229,23 @@ class GamingModeEngine:
                 cur_power = get_power_mode()
                 cur_en = get_current_exit_node()
 
+                profs = self.cfg.get("profiles") or {}
+                mt_names = sorted(
+                    p.get("name") or k for k, p in profs.items()
+                    if isinstance(p, dict) and p.get("enabled", True) and p.get("multitask_mode") and not p.get("skip_lockdown")
+                )
+                bp_names = sorted(
+                    p.get("name") or k for k, p in profs.items()
+                    if isinstance(p, dict) and p.get("enabled", True) and p.get("skip_lockdown")
+                )
+
                 would_stop = []
+                if mt_names:
+                    would_stop.append(
+                        f"Light Multitask ({len(mt_names)} games: {', '.join(mt_names)}): keeps Chrome, Antigravity, Hex, dual displays & Beam open; sets power mode + records telemetry"
+                    )
+                if bp_names:
+                    would_stop.append(f"Bypassed Completely ({len(bp_names)} games: {', '.join(bp_names)}): Game Mode stays OFF")
                 target_pwr = act.get("power_mode", "extreme")
                 if target_pwr:
                     if cur_power and cur_power != target_pwr:
@@ -2067,8 +2316,11 @@ class GamingModeEngine:
                     would_stop.append("CrossDeviceResume.exe")
                 return {
                     "ok": True,
-                    "state": "lockdown" if is_active else "off",
+                    "state": cur_state,
                     "active_games": games,
+                    "bypassed_games": bypassed_games,
+                    "multitask_profiles": mt_names,
+                    "bypass_profiles": bp_names,
                     "displays": displays,
                     "apollo_streaming": apollo_s,
                     "apollo_reason": apollo_r,
@@ -2119,6 +2371,43 @@ class GamingModeEngine:
             if cmd == "games-catalog":
                 return {"ok": True, "games": hw.discover_installed_games()}
 
+            if cmd in ("auto-classify", "rescan-auto"):
+                # Run fast offline Layer 1 (+ cached Layer 2) synchronously, then refresh uncached Steam metadata in background
+                res = self.scan_and_auto_classify_catalog(fetch_steam=False)
+                ac = auto_clf.get_auto_cfg(self.cfg)
+                if ac.get("enabled", True) and ac.get("fetch_steam_metadata", True):
+                    threading.Thread(
+                        target=self.scan_and_auto_classify_catalog,
+                        kwargs={"fetch_steam": True},
+                        daemon=True,
+                    ).start()
+                return res
+
+            if cmd == "classify-preview":
+                catalog = hw.discover_installed_games(use_cache=False)
+                profs = self.cfg.get("profiles") or {}
+                items = []
+                for g in catalog:
+                    res = auto_clf.classify_game(g, self.cfg)
+                    existing = profs.get(g["key"])
+                    ownership = (
+                        "manual"
+                        if (isinstance(existing, dict) and not existing.get("auto_classified", False))
+                        else ("auto" if isinstance(existing, dict) else "unprofiled")
+                    )
+                    items.append({
+                        "key": g["key"],
+                        "name": g["name"],
+                        "size_gb": res["signals"]["fingerprint"]["size_gb"],
+                        "markers": res["signals"]["fingerprint"]["heavy_markers"],
+                        "engines": res["signals"]["fingerprint"]["light_engines"],
+                        "suggested": res["archetype"],
+                        "layer": res["layer"],
+                        "reason": res["reason"],
+                        "ownership": ownership,
+                    })
+                return {"ok": True, "games": items}
+
             if cmd == "purge-ram":
                 res = hw.purge_standby_ram()
                 log(f"Manual Standby RAM purge: freed={res.get('freed_mb')} MB (status={res.get('ntstatus')})")
@@ -2163,12 +2452,14 @@ class GamingModeEngine:
 
             if cmd in ("on", "lockdown", "lockdown --sync"):
                 self.manual_suppressed = False
+                if is_active and is_multitask_active:
+                    self._exit_lockdown("manual upgrade to full lockdown")
                 if cmd == "lockdown --sync":
-                    self._enter_lockdown(games, source="manual")
+                    self._enter_lockdown(games, source="manual", game_paths=game_paths, force_full_lockdown=True)
                     return {"ok": True, "state": "lockdown", "message": "Gaming Mode LOCKDOWN ON (PG32UCDP Only + All Desktop Apps Paused)"}
                 threading.Thread(
                     target=self._delayed_lockdown,
-                    args=(games, "manual", 0.45),
+                    args=(games, "manual", 0.45, game_paths, True),
                     daemon=True,
                 ).start()
                 return {"ok": True, "state": "lockdown", "scheduled": True, "message": "Gaming Mode LOCKDOWN engaging (PG32UCDP Only + Pausing Desktop Apps)..."}
@@ -2178,44 +2469,61 @@ class GamingModeEngine:
                 if is_active:
                     self._exit_lockdown("manual restore")
                 self._save_state()
-                return {"ok": True, "state": "off", "message": "Gaming Mode OFF — Full Desktop Restored"}
+                return {"ok": True, "state": "off", "message": "Gaming Mode OFF -- Full Desktop Restored"}
 
             if cmd == "toggle":
                 if is_active:
                     self.manual_suppressed = bool(games)
                     self._exit_lockdown("manual toggle off")
                     self._save_state()
-                    return {"ok": True, "state": "off", "message": "Gaming Mode OFF — Full Desktop Restored"}
+                    return {"ok": True, "state": "off", "message": "Gaming Mode OFF -- Full Desktop Restored"}
                 else:
                     self.manual_suppressed = False
                     threading.Thread(
                         target=self._delayed_lockdown,
-                        args=(games, "manual", 0.45),
+                        args=(games, "manual", 0.45, game_paths, True),
                         daemon=True,
                     ).start()
                     return {"ok": True, "state": "lockdown", "scheduled": True, "message": "Gaming Mode LOCKDOWN engaging (PG32UCDP Only + Pausing Desktop Apps)..."}
 
             return {"ok": False, "error": f"Unknown command: {cmd!r}"}
 
-    # --- Automatic Watcher Tick (Game-Only) ---
+    # --- Automatic Watcher Tick (Game-Only, Profile-Tiered: Bypass / Light Multitask / Full Lockdown) ---
     def tick(self):
         with self.lock:
             now = time.monotonic()
             procs = snapshot_processes()
-            games = detect_active_games(procs, self.cfg)
+            raw_games, game_paths = detect_active_games_detailed(procs, self.cfg)
+            resolved = hw.resolve_game_identity_and_profile(raw_games, self.cfg, game_paths=game_paths) if raw_games else None
+
+            # If all detected games are explicitly bypassed (skip_lockdown: true), treat as no triggerable games
+            trigger_games = raw_games if (resolved and not resolved.get("skip_lockdown", False)) else []
+            has_lockdown_game = bool(resolved and resolved.get("has_lockdown_game", False))
 
             is_active = bool(self.state.get("active"))
             source = self.state.get("source", "")
+            snap = self.state.get("snapshot") or {}
+            is_multitask_active = bool(is_active and snap.get("multitask_mode", False))
 
-            if games:
+            if trigger_games:
                 if self.game_first_seen_ts == 0.0:
                     self.game_first_seen_ts = now
                 self.last_seen_game_ts = now
             else:
                 self.game_first_seen_ts = 0.0
 
-            # Clear manual suppression once all games have exited
-            if not games and self.manual_suppressed:
+            if has_lockdown_game:
+                self.last_seen_lockdown_game_ts = now
+                if is_multitask_active:
+                    if self.lockdown_upgrade_first_seen_ts == 0.0:
+                        self.lockdown_upgrade_first_seen_ts = now
+                else:
+                    self.lockdown_upgrade_first_seen_ts = 0.0
+            else:
+                self.lockdown_upgrade_first_seen_ts = 0.0
+
+            # Clear manual suppression once all triggerable games have exited
+            if not trigger_games and self.manual_suppressed:
                 self.manual_suppressed = False
                 self._save_state()
                 log("Cleared manual_suppressed (all games closed)")
@@ -2236,31 +2544,55 @@ class GamingModeEngine:
             game_confirm = float(self.cfg.get("game_start_confirm_sec", 2.0))
             game_debounce = float(self.cfg.get("game_exit_debounce_sec", 15.0))
 
-            if games:
-                if not is_active and (now - self.game_first_seen_ts) >= game_confirm:
-                    self._enter_lockdown(games, source="auto")
-                elif is_active:
-                    if sorted(games) != self.state.get("trigger_games"):
-                        self.state["trigger_games"] = sorted(games)
-                        self._save_state()
-                        self.recorder.update_target_exes(
-                            {g.split(":", 1)[-1].lower() for g in games if g.startswith(("path:", "exe:"))}
-                        )
-                    # Active-Lockdown Display Isolation Guard:
-                    # If exclusive-fullscreen exit (e.g. 3DMark/DX12) or a GPU driver reset wakes the
-                    # built-in OLED mid-session, automatically re-isolate PG32UCDP within 4s.
-                    snap = self.state.get("snapshot") or {}
-                    if snap.get("display_switched_external") and (now - self.last_display_guard_ts) >= 4.0:
-                        self.last_display_guard_ts = now
-                        cur_disp = query_active_displays()
-                        if any(d["is_external"] for d in cur_disp) and any(d["is_internal"] or d["is_virtual"] for d in cur_disp):
-                            apollo_s, _ = is_apollo_actively_streaming(procs, cur_disp)
-                            if not apollo_s:
-                                log("Display isolation guard: secondary/internal display woke mid-lockdown — re-isolating PG32UCDP")
-                                set_display_external_only()
+            if trigger_games:
+                if not is_active:
+                    if (now - self.game_first_seen_ts) >= game_confirm:
+                        self._enter_lockdown(trigger_games, source="auto", game_paths=game_paths, resolved=resolved)
+                        if not resolved.get("multitask_mode", False):
+                            self.last_seen_lockdown_game_ts = time.monotonic()
+                    return
+
+                # Currently active in auto mode: handle Light Multitask <-> Full Lockdown transitions seamlessly!
+                if is_multitask_active and has_lockdown_game:
+                    if (now - self.lockdown_upgrade_first_seen_ts) >= game_confirm:
+                        log(f"Heavy game detected ({resolved['game_name']}) during Light Multitask -- upgrading to Full Lockdown")
+                        self._exit_lockdown("upgrading to full lockdown")
+                        self._enter_lockdown(trigger_games, source="auto", game_paths=game_paths, resolved=resolved)
+                        self.last_seen_lockdown_game_ts = time.monotonic()
+                        self.lockdown_upgrade_first_seen_ts = 0.0
+                    return
+
+                if (not is_multitask_active) and (not has_lockdown_game):
+                    # Heavy game exited while a Light Multitask game is still open:
+                    # wait exit debounce, restore full desktop, then re-enter Light Multitask cleanly.
+                    if self.last_seen_lockdown_game_ts == 0.0:
+                        self.last_seen_lockdown_game_ts = now
+                    elif (now - self.last_seen_lockdown_game_ts) >= game_debounce:
+                        self._exit_lockdown("heavy game exited -- switching to light multitask")
+                        self._enter_lockdown(trigger_games, source="auto", game_paths=game_paths, resolved=resolved)
+                    return
+
+                if sorted(trigger_games) != self.state.get("trigger_games"):
+                    self.state["trigger_games"] = sorted(trigger_games)
+                    self._save_state()
+                    self.recorder.update_target_exes(
+                        {g.split(":", 1)[-1].lower() for g in trigger_games if g.startswith(("path:", "exe:"))}
+                    )
+
+                # Active-Lockdown Display Isolation Guard:
+                # If exclusive-fullscreen exit (e.g. 3DMark/DX12) or a GPU driver reset wakes the
+                # built-in OLED mid-session, automatically re-isolate PG32UCDP within 4s.
+                if snap.get("display_switched_external") and (now - self.last_display_guard_ts) >= 4.0:
+                    self.last_display_guard_ts = now
+                    cur_disp = query_active_displays()
+                    if any(d["is_external"] for d in cur_disp) and any(d["is_internal"] or d["is_virtual"] for d in cur_disp):
+                        apollo_s, _ = is_apollo_actively_streaming(procs, cur_disp)
+                        if not apollo_s:
+                            log("Display isolation guard: secondary/internal display woke mid-lockdown -- re-isolating PG32UCDP")
+                            set_display_external_only()
                 return
 
-            # No active game running — auto-restore after exit debounce
+            # No triggerable game running -- auto-restore after exit debounce
             if is_active and source == "auto":
                 if self.last_seen_game_ts == 0.0:
                     self.last_seen_game_ts = now

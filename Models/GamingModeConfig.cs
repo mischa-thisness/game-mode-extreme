@@ -63,11 +63,34 @@ public sealed class TelemetryConfig
     [JsonPropertyName("max_saved_sessions")] public int MaxSavedSessions { get; set; } = 40;
 }
 
+public sealed class AutoClassifyConfig
+{
+    [JsonPropertyName("enabled")] public bool Enabled { get; set; } = true;
+    [JsonPropertyName("fetch_steam_metadata")] public bool FetchSteamMetadata { get; set; } = true;
+    [JsonPropertyName("telemetry_auto_promote")] public bool TelemetryAutoPromote { get; set; } = true;
+    [JsonPropertyName("notify_on_change")] public bool NotifyOnChange { get; set; } = true;
+    [JsonPropertyName("light_max_gb")] public double LightMaxGb { get; set; } = 4.0;
+    [JsonPropertyName("heavy_min_gb")] public double HeavyMinGb { get; set; } = 10.0;
+    [JsonPropertyName("telemetry_min_active_sec")] public double TelemetryMinActiveSec { get; set; } = 45.0;
+    [JsonPropertyName("telemetry_heavy_gpu_w")] public double TelemetryHeavyGpuW { get; set; } = 95.0;
+    [JsonPropertyName("telemetry_heavy_gpu_util")] public double TelemetryHeavyGpuUtil { get; set; } = 70.0;
+    [JsonPropertyName("telemetry_heavy_vram_gb")] public double TelemetryHeavyVramGb { get; set; } = 6.0;
+    [JsonPropertyName("telemetry_cpu_sim_pcore_peak")] public double TelemetryCpuSimPCorePeak { get; set; } = 85.0;
+    [JsonPropertyName("telemetry_light_max_gpu_w")] public double TelemetryLightMaxGpuW { get; set; } = 50.0;
+    [JsonPropertyName("telemetry_light_max_gpu_util")] public double TelemetryLightMaxGpuUtil { get; set; } = 40.0;
+    [JsonPropertyName("telemetry_light_max_vram_gb")] public double TelemetryLightMaxVramGb { get; set; } = 4.0;
+}
+
 public sealed class PerGameProfile
 {
     [JsonPropertyName("enabled")] public bool Enabled { get; set; } = true;
     [JsonPropertyName("name")] public string Name { get; set; } = "";
     [JsonPropertyName("label")] public string Label { get; set; } = "Custom";
+    [JsonPropertyName("multitask_mode")] public bool MultitaskMode { get; set; } = false;
+    [JsonPropertyName("skip_lockdown")] public bool SkipLockdown { get; set; } = false;
+    [JsonPropertyName("auto_classified")] public bool AutoClassified { get; set; } = false;
+    [JsonPropertyName("auto_layer")] public int AutoLayer { get; set; } = 0;
+    [JsonPropertyName("auto_reason")] public string AutoReason { get; set; } = "";
     [JsonPropertyName("actions")] public Dictionary<string, object?> Actions { get; set; } = new();
     [JsonPropertyName("tuning")] public Dictionary<string, object?> Tuning { get; set; } = new();
 }
@@ -108,6 +131,7 @@ public sealed class GamingModeConfig
     [JsonPropertyName("actions")] public GamingActionsConfig Actions { get; set; } = new();
     [JsonPropertyName("tuning")] public HardwareTuningConfig Tuning { get; set; } = new();
     [JsonPropertyName("telemetry")] public TelemetryConfig Telemetry { get; set; } = new();
+    [JsonPropertyName("auto_classify")] public AutoClassifyConfig AutoClassify { get; set; } = new();
     [JsonPropertyName("profiles")] public Dictionary<string, PerGameProfile> Profiles { get; set; } = new();
 
     public static string ConfigDir => Path.Combine(
@@ -139,6 +163,7 @@ public sealed class GamingModeConfig
                     cfg.Actions ??= new GamingActionsConfig();
                     cfg.Tuning ??= new HardwareTuningConfig();
                     cfg.Telemetry ??= new TelemetryConfig();
+                    cfg.AutoClassify ??= new AutoClassifyConfig();
                     cfg.Profiles ??= new Dictionary<string, PerGameProfile>();
                     cfg.GamePathRoots ??= new List<string>();
                     cfg.IgnoreGamePathSubstrings ??= new List<string>();

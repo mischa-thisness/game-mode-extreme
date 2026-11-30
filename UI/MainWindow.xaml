@@ -849,22 +849,50 @@
                     <!-- ==================== PAGE 3: PER-GAME PROFILES ==================== -->
                     <StackPanel x:Name="Page3" Visibility="Collapsed">
                         <TextBlock Text="Per-Game Profiles" FontSize="26" FontWeight="SemiBold" Margin="0,0,0,4"/>
-                        <TextBlock Text="Override power, GPU OC, cooling, display isolation, or browser behavior for any installed Steam or Epic title."
-                                   FontSize="13" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,0,0,16"/>
+                        <TextBlock Text="Choose Full Extreme, CPU Boost, Light Multitask (keeps Chrome, Antigravity, Hex &amp; dual displays open + records telemetry), or Bypass Completely for any installed game."
+                                   FontSize="13" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,0,0,12"/>
+
+                        <!-- 3-Layer Auto-Classifier Bar -->
+                        <Border CornerRadius="8" Background="#0D60CDFF" BorderBrush="#2660CDFF" BorderThickness="1" Padding="14,11" Margin="0,0,0,12">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Margin="0,0,14,0" VerticalAlignment="Center">
+                                    <TextBlock Text="3-Layer Auto-Classifier (Static → Steam → Telemetry)" FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                    <TextBlock Text="New games auto-sort (≤4 GB indie → Light Multitask; ≥10 GB / DLSS / Unreal / Anti-Cheat → Full Extreme) and self-correct for next launch via Toast after 45s+ telemetry. Manual picks are permanently locked."
+                                               FontSize="11.3" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,0,0,6">
+                                        <TextBlock Text="Auto-Classify:" FontSize="11.5" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                        <CheckBox x:Name="ChkAutoClassifyEnabled" Style="{StaticResource Win11Toggle}" Checked="ConfigChanged" Unchecked="ConfigChanged" Margin="0,0,12,0"/>
+                                        <TextBlock Text="Telemetry+Toast:" FontSize="11.5" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                        <CheckBox x:Name="ChkTelemetryPromote" Style="{StaticResource Win11Toggle}" Checked="ConfigChanged" Unchecked="ConfigChanged"/>
+                                    </StackPanel>
+                                    <Button x:Name="BtnAutoClassifyScan" Style="{StaticResource Win11Button}" Content="Scan &amp; Auto-Classify Unprofiled Games" HorizontalAlignment="Right" Padding="10,4" FontSize="12" Click="AutoClassifyScan_Click"/>
+                                </StackPanel>
+                            </Grid>
+                        </Border>
 
                         <Grid>
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="260"/>
+                                <ColumnDefinition Width="272"/>
                                 <ColumnDefinition Width="16"/>
                                 <ColumnDefinition Width="*"/>
                             </Grid.ColumnDefinitions>
 
                             <!-- Left: Auto-discovered Installed Games -->
-                            <Border Grid.Column="0" CornerRadius="8" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="12">
-                                <DockPanel>
-                                    <TextBlock DockPanel.Dock="Top" x:Name="LblGamesCatalogCount" Text="Installed Games" FontSize="13" FontWeight="SemiBold" Margin="2,0,0,8"/>
-                                    <ListBox x:Name="LstInstalledGames" Height="490" Background="#0C000000" Foreground="{StaticResource TextPrimary}"
-                                             BorderBrush="#1AFFFFFF" BorderThickness="1" FontSize="12.5" SelectionChanged="LstInstalledGames_SelectionChanged"/>
+                            <Border Grid.Column="0" CornerRadius="8" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="12" VerticalAlignment="Stretch">
+                                <DockPanel LastChildFill="True">
+                                    <StackPanel DockPanel.Dock="Top" Margin="2,0,0,8">
+                                        <TextBlock x:Name="LblGamesCatalogCount" Text="Installed Games" FontSize="13" FontWeight="SemiBold"/>
+                                        <TextBlock Text="◇ Light Multitask  ·  ★ Custom  ·  ⊘ Bypass" FontSize="11" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0"/>
+                                    </StackPanel>
+                                    <ListBox x:Name="LstInstalledGames" MinHeight="520" Background="#0C000000" Foreground="{StaticResource TextPrimary}"
+                                             BorderBrush="#1AFFFFFF" BorderThickness="1" FontSize="12.5" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                             SelectionChanged="LstInstalledGames_SelectionChanged"/>
                                 </DockPanel>
                             </Border>
 
@@ -872,61 +900,89 @@
                             <Border Grid.Column="2" CornerRadius="8" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}" BorderThickness="1" Padding="18,16">
                                 <StackPanel>
                                     <TextBlock x:Name="LblProfGameTitle" Text="Select a game on the left" FontSize="17" FontWeight="SemiBold"/>
-                                    <TextBlock x:Name="LblProfStatus" Text="Inheriting Global Defaults" FontSize="12" Foreground="{StaticResource AccentBrush}" Margin="0,2,0,14"/>
+                                    <TextBlock x:Name="LblProfStatus" Text="Inheriting Global Defaults" FontSize="12" Foreground="{StaticResource AccentBrush}" Margin="0,2,0,4"/>
+                                    <TextBlock x:Name="LblProfAutoReason" Text="" FontSize="11.3" Foreground="{StaticResource PurpleBrush}" TextWrapping="Wrap" Margin="0,0,0,10" Visibility="Collapsed"/>
 
                                     <TextBlock Text="Quick Archetype Presets" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,8"/>
-                                    <WrapPanel Margin="0,0,0,16">
-                                        <Button Style="{StaticResource Win11AccentButton}" Content="Max Extreme (AAA)" Margin="0,0,8,8" Click="ProfPresetExtreme_Click"/>
-                                        <Button Style="{StaticResource Win11Button}" Content="CPU Cross-Load (Sim/Strategy)" Margin="0,0,8,8" Click="ProfPresetCpu_Click"/>
-                                        <Button Style="{StaticResource Win11Button}" Content="Chill / Keep Browser &amp; Dual" Margin="0,0,8,8" Click="ProfPresetChill_Click"/>
+                                    <WrapPanel Margin="0,0,0,14">
+                                        <Button Style="{StaticResource Win11AccentButton}" Content="Light Multitask (Keep Desktop)" Margin="0,0,8,8" Click="ProfPresetMultitask_Click"/>
+                                        <Button Style="{StaticResource Win11Button}" Content="Max Extreme (AAA)" Margin="0,0,8,8" Click="ProfPresetExtreme_Click"/>
+                                        <Button Style="{StaticResource Win11Button}" Content="CPU Cross-Load (Sim)" Margin="0,0,8,8" Click="ProfPresetCpu_Click"/>
+                                        <Button Style="{StaticResource Win11Button}" Content="Bypass Completely" Margin="0,0,8,8" Click="ProfPresetBypass_Click"/>
                                         <Button Style="{StaticResource Win11Button}" Content="Clear (Use Global)" Margin="0,0,0,8" Click="ProfClear_Click"/>
                                     </WrapPanel>
 
                                     <Border CornerRadius="8" Background="#0AFFFFFF" BorderBrush="#14FFFFFF" BorderThickness="1" Padding="14,12">
                                         <StackPanel>
                                             <Grid Margin="0,0,0,10">
-                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="155"/></Grid.ColumnDefinitions>
-                                                <TextBlock Text="Power Mode Override" FontSize="13" VerticalAlignment="Center"/>
-                                                <ComboBox x:Name="CmbProfPower" Grid.Column="1" Style="{StaticResource Win11ComboBox}">
-                                                    <ComboBoxItem Content="extreme" Tag="extreme"/>
-                                                    <ComboBoxItem Content="godmode" Tag="godmode"/>
-                                                    <ComboBoxItem Content="performance" Tag="performance"/>
-                                                    <ComboBoxItem Content="balance" Tag="balance"/>
-                                                    <ComboBoxItem Content="quiet" Tag="quiet"/>
-                                                </ComboBox>
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                                <StackPanel Margin="0,0,10,0">
+                                                    <TextBlock Text="Light Multitask Mode (Keep Desktop)" FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                                    <TextBlock Text="Keeps Chrome, Antigravity, Hex, Beam, VPN, Win key &amp; dual displays open; switches power mode &amp; records telemetry." FontSize="11.2" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap"/>
+                                                </StackPanel>
+                                                <CheckBox x:Name="ChkProfMultitask" Grid.Column="1" Style="{StaticResource Win11Toggle}" Checked="ProfModeToggle_Changed" Unchecked="ProfModeToggle_Changed"/>
                                             </Grid>
                                             <Grid Margin="0,0,0,10">
                                                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                                <TextBlock Text="Disable Built-In OLED &amp; Idle Virtual Displays" FontSize="13" VerticalAlignment="Center"/>
-                                                <CheckBox x:Name="ChkProfDisableDisp" Grid.Column="1" Style="{StaticResource Win11Toggle}"/>
+                                                <StackPanel Margin="0,0,10,0">
+                                                    <TextBlock Text="Bypass Game Mode Completely" FontSize="13" TextWrapping="Wrap"/>
+                                                    <TextBlock Text="Skips power switching, lockdown &amp; telemetry entirely when only this game is running." FontSize="11.2" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap"/>
+                                                </StackPanel>
+                                                <CheckBox x:Name="ChkProfSkipLockdown" Grid.Column="1" Style="{StaticResource Win11Toggle}" Checked="ProfModeToggle_Changed" Unchecked="ProfModeToggle_Changed"/>
                                             </Grid>
-                                            <Grid Margin="0,0,0,10">
-                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                                <TextBlock Text="Switch to Headphone Mode (Mute Beam)" FontSize="13" VerticalAlignment="Center"/>
-                                                <CheckBox x:Name="ChkProfHeadphones" Grid.Column="1" Style="{StaticResource Win11Toggle}"/>
-                                            </Grid>
-                                            <Grid Margin="0,0,0,10">
-                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                                <TextBlock Text="Close Google Chrome During Game" FontSize="13" VerticalAlignment="Center"/>
-                                                <CheckBox x:Name="ChkProfStopChrome" Grid.Column="1" Style="{StaticResource Win11Toggle}"/>
-                                            </Grid>
-                                            <Grid Margin="0,0,0,10">
-                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                                <TextBlock Text="Full-Speed Cooling Fans" FontSize="13" VerticalAlignment="Center"/>
-                                                <CheckBox x:Name="ChkProfFullFan" Grid.Column="1" Style="{StaticResource Win11Toggle}"/>
-                                            </Grid>
-                                            <Grid Margin="0,0,0,10">
-                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                                <TextBlock Text="Apply Per-Game GPU OC Offset" FontSize="13" VerticalAlignment="Center"/>
-                                                <CheckBox x:Name="ChkProfGpuOc" Grid.Column="1" Style="{StaticResource Win11Toggle}"/>
-                                            </Grid>
-                                            <Grid Margin="0,0,0,12">
-                                                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                                <TextBlock Text="Core MHz:" FontSize="12.5" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                                <TextBox x:Name="TxtProfCoreMhz" Grid.Column="1" Style="{StaticResource Win11TextBox}" Text="0" Margin="0,0,14,0"/>
-                                                <TextBlock Grid.Column="2" Text="VRAM MHz:" FontSize="12.5" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                                <TextBox x:Name="TxtProfMemMhz" Grid.Column="3" Style="{StaticResource Win11TextBox}" Text="0"/>
-                                            </Grid>
+                                            <Border Height="1" Background="#16FFFFFF" Margin="0,2,0,10"/>
+
+                                            <StackPanel x:Name="PnlProfOverrides">
+                                                <Grid Margin="0,0,0,10">
+                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="155"/></Grid.ColumnDefinitions>
+                                                    <TextBlock Text="Power Mode Override" FontSize="13" VerticalAlignment="Center"/>
+                                                    <ComboBox x:Name="CmbProfPower" Grid.Column="1" Style="{StaticResource Win11ComboBox}">
+                                                        <ComboBoxItem Content="extreme" Tag="extreme"/>
+                                                        <ComboBoxItem Content="godmode" Tag="godmode"/>
+                                                        <ComboBoxItem Content="performance" Tag="performance"/>
+                                                        <ComboBoxItem Content="balance" Tag="balance"/>
+                                                        <ComboBoxItem Content="quiet" Tag="quiet"/>
+                                                        <ComboBoxItem Content="(unchanged)" Tag=""/>
+                                                    </ComboBox>
+                                                </Grid>
+                                                <Grid Margin="0,0,0,10">
+                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                                    <TextBlock Text="Disable Built-In OLED &amp; Idle Virtual Displays" FontSize="13" VerticalAlignment="Center"/>
+                                                    <CheckBox x:Name="ChkProfDisableDisp" Grid.Column="1" Style="{StaticResource Win11Toggle}"/>
+                                                </Grid>
+                                                <Grid Margin="0,0,0,10">
+                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                                    <TextBlock Text="Switch to Headphone Mode (Mute Beam)" FontSize="13" VerticalAlignment="Center"/>
+                                                    <CheckBox x:Name="ChkProfHeadphones" Grid.Column="1" Style="{StaticResource Win11Toggle}"/>
+                                                </Grid>
+                                                <Grid Margin="0,0,0,10">
+                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                                    <TextBlock Text="Close Google Chrome During Game" FontSize="13" VerticalAlignment="Center"/>
+                                                    <CheckBox x:Name="ChkProfStopChrome" Grid.Column="1" Style="{StaticResource Win11Toggle}"/>
+                                                </Grid>
+                                                <Grid Margin="0,0,0,10">
+                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                                    <TextBlock Text="Close Antigravity &amp; MCP Fleet During Game" FontSize="13" VerticalAlignment="Center"/>
+                                                    <CheckBox x:Name="ChkProfStopAntigravity" Grid.Column="1" Style="{StaticResource Win11Toggle}"/>
+                                                </Grid>
+                                                <Grid Margin="0,0,0,10">
+                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                                    <TextBlock Text="Full-Speed Cooling Fans" FontSize="13" VerticalAlignment="Center"/>
+                                                    <CheckBox x:Name="ChkProfFullFan" Grid.Column="1" Style="{StaticResource Win11Toggle}"/>
+                                                </Grid>
+                                                <Grid Margin="0,0,0,10">
+                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                                    <TextBlock Text="Apply Per-Game GPU OC Offset" FontSize="13" VerticalAlignment="Center"/>
+                                                    <CheckBox x:Name="ChkProfGpuOc" Grid.Column="1" Style="{StaticResource Win11Toggle}"/>
+                                                </Grid>
+                                                <Grid Margin="0,0,0,12">
+                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                                    <TextBlock Text="Core MHz:" FontSize="12.5" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                                    <TextBox x:Name="TxtProfCoreMhz" Grid.Column="1" Style="{StaticResource Win11TextBox}" Text="0" Margin="0,0,14,0"/>
+                                                    <TextBlock Grid.Column="2" Text="VRAM MHz:" FontSize="12.5" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                                    <TextBox x:Name="TxtProfMemMhz" Grid.Column="3" Style="{StaticResource Win11TextBox}" Text="0"/>
+                                                </Grid>
+                                            </StackPanel>
                                             <Button Style="{StaticResource Win11AccentButton}" Content="Save Per-Game Profile" HorizontalAlignment="Right" Click="SaveGameProfile_Click"/>
                                         </StackPanel>
                                     </Border>

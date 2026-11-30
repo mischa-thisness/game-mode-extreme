@@ -12,12 +12,16 @@ import json
 import os
 import re
 import subprocess
+import sys
 import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-USERPROFILE = Path(os.environ.get("USERPROFILE", r"C:\Users\Mischa"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import gaming_auto_classifier as auto_clf
+
+USERPROFILE = Path(os.environ.get("USERPROFILE") or str(Path.home()))
 SESSIONS_DIR = USERPROFILE / ".local" / "state" / "gaming-mode" / "sessions"
 BRIEF_FILE = USERPROFILE / ".local" / "state" / "gaming-mode" / "latest_ai_brief.md"
 LIVE_CHECKPOINT_FILE = USERPROFILE / ".local" / "state" / "gaming-mode" / "active_live_session.json"
@@ -62,10 +66,65 @@ PRESENTMON_EXCLUDES = [
     "Raycast.exe",
     "1Password.exe",
     "Lenovo Legion Toolkit.exe",
+    "Hex.exe",
+    "SpaceWin.exe",
+    "spacewin-daemon.exe",
+    "BeamWin.exe",
+    "WarpKMWin.exe",
+    "KeySightWin.exe",
+    "DeskLuxWin.exe",
+    "PixelWin.exe",
+    "PowerToys.exe",
+    "PowerToys.Peek.UI.exe",
+    "PowerToys.PowerLauncher.exe",
     "PresentMon-2.3.1-x64.exe",
     "PresentMon_x64.exe",
 ]
 PRESENTMON_EXCLUDE_SET = {e.lower() for e in PRESENTMON_EXCLUDES}
+
+# Clean non-disruptive base for Light Multitask profiles: keeps Chrome, Antigravity,
+# Hex, Beeper, 1Password, Raycast, SpaceWin, PowerToys, dual monitors, Beam audio,
+# Tailscale VPN, Windows key & touchpad untouched, while applying power mode + telemetry.
+LIGHT_MULTITASK_ACTIONS = {
+    "power_mode": "balance",
+    "restore_power_mode": True,
+    "pause_tailscale_exit_node": False,
+    "pause_hex": False,
+    "disable_internal_display": False,
+    "stop_apollo": False,
+    "stop_warpkm": False,
+    "stop_keysight": False,
+    "stop_desklux": False,
+    "stop_pixelwin": False,
+    "stop_beam": False,
+    "switch_audio_to_headphones": False,
+    "stop_antigravity": False,
+    "stop_powertoys": False,
+    "stop_spacewin": False,
+    "stop_raycast": False,
+    "stop_1password": False,
+    "stop_beeper": False,
+    "stop_chrome": False,
+    "stop_wsearch": False,
+    "stop_adb": False,
+    "stop_cross_device": False,
+    "restore_all_on_exit": True,
+}
+
+LIGHT_MULTITASK_TUNING = {
+    "gpu_oc_enabled": False,
+    "gpu_core_offset_mhz": 0,
+    "gpu_mem_offset_mhz": 0,
+    "gpu_volt_cap_mv": 0,
+    "lock_vram_p0": False,
+    "custom_power_limits_enabled": False,
+    "fan_full_speed": False,
+    "lock_win_key": False,
+    "lock_touchpad": False,
+    "purge_standby_ram": False,
+    "boost_game_priority": False,
+    "pin_launchers_to_ecores": False,
+}
 
 SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -1239,13 +1298,72 @@ def set_llt_feature(name: str, value: str) -> bool:
 # Installed Games Catalog & Per-Game Profile Merging
 # ---------------------------------------------------------------------------
 
-def discover_installed_games() -> list:
+_catalog_cache = {"ts": 0.0, "games": []}
+
+
+def _discover_steamapps_dirs() -> list:
+    """Dynamically discovers all Steam library steamapps folders via Registry + libraryfolders.vdf."""
+    roots = []
+    seen = set()
+
+    def _add(p: Path):
+        try:
+            norm = str(p.resolve()).lower()
+        except Exception:
+            norm = str(p).lower()
+        if norm not in seen and p.exists():
+            seen.add(norm)
+            roots.append(p)
+
+    # 1. Read SteamPath from Windows Registry
+    steam_base = None
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as k:
+            sp, _ = winreg.QueryValueEx(k, "SteamPath")
+            if sp:
+                steam_base = Path(str(sp).replace("/", "\\"))
+    except Exception:
+        pass
+
+    candidates = []
+    if steam_base:
+        candidates.append(steam_base / "steamapps")
+    candidates.extend([
+        Path(r"C:\Program Files (x86)\Steam\steamapps"),
+        Path(r"C:\Program Files\Steam\steamapps"),
+        Path(r"D:\Games\Steam\steamapps"),
+        Path(r"D:\SteamLibrary\steamapps"),
+    ])
+
+    vdf_paths = []
+    for c in candidates:
+        _add(c)
+        vdf = c / "libraryfolders.vdf"
+        if vdf.exists():
+            vdf_paths.append(vdf)
+
+    # 2. Parse libraryfolders.vdf to pick up every custom drive/library path automatically
+    for vdf in vdf_paths:
+        try:
+            txt = vdf.read_text(encoding="utf-8", errors="ignore")
+            for m in re.finditer(r'"path"\s+"([^"]+)"', txt):
+                lib = Path(m.group(1).replace("\\\\", "\\"))
+                _add(lib / "steamapps")
+        except Exception:
+            pass
+
+    return roots
+
+
+def discover_installed_games(use_cache: bool = False) -> list:
+    now = time.monotonic()
+    if use_cache and _catalog_cache["games"] and (now - _catalog_cache["ts"]) < 10.0:
+        return _catalog_cache["games"]
+
     games = []
     seen = set()
-    steam_dirs = [
-        Path(r"D:\Games\Steam\steamapps"),
-        Path(r"C:\Program Files (x86)\Steam\steamapps"),
-    ]
+    steam_dirs = _discover_steamapps_dirs()
     for sdir in steam_dirs:
         if not sdir.exists():
             continue
@@ -1255,6 +1373,7 @@ def discover_installed_games() -> list:
                 m_id = re.search(r'"appid"\s+"(\d+)"', txt)
                 m_nm = re.search(r'"name"\s+"([^"]+)"', txt)
                 m_dr = re.search(r'"installdir"\s+"([^"]+)"', txt)
+                m_sz = re.search(r'"SizeOnDisk"\s+"(\d+)"', txt)
                 if m_id and m_nm:
                     appid = int(m_id.group(1))
                     if appid in (228980,):
@@ -1262,12 +1381,21 @@ def discover_installed_games() -> list:
                     key = f"steam:{appid}"
                     if key not in seen:
                         seen.add(key)
+                        inst_dir = m_dr.group(1) if m_dr else ""
+                        inst_path = ""
+                        if inst_dir:
+                            cand = sdir / "common" / inst_dir
+                            inst_path = str(cand).lower().rstrip("\\") + "\\"
+                        sz_bytes = int(m_sz.group(1)) if m_sz else 0
                         games.append({
                             "key": key,
                             "name": m_nm.group(1),
                             "appid": appid,
                             "source": "Steam",
-                            "install_dir": m_dr.group(1) if m_dr else "",
+                            "install_dir": inst_dir,
+                            "install_path": inst_path,
+                            "size_bytes": sz_bytes,
+                            "size_gb": round(sz_bytes / (1024 ** 3), 2) if sz_bytes > 0 else 0.0,
                         })
             except Exception:
                 pass
@@ -1285,66 +1413,207 @@ def discover_installed_games() -> list:
                         "appid": 0,
                         "source": "Epic",
                         "install_dir": sub.name,
+                        "install_path": str(sub).lower().rstrip("\\") + "\\",
                     })
 
     games.sort(key=lambda g: g["name"].lower())
+    _catalog_cache["ts"] = now
+    _catalog_cache["games"] = games
     return games
 
 
-def resolve_game_identity_and_profile(active_games: list, cfg: dict) -> dict:
-    catalog = discover_installed_games()
-    by_appid = {g["appid"]: g for g in catalog if g["appid"]}
+def _match_path_to_catalog_game(full_path: str, catalog: list):
+    if not full_path:
+        return None
+    pl = full_path.lower()
+    # Check exact install_path first, then fallback to \steamapps\common\<install_dir>\
+    for g in catalog:
+        ip = g.get("install_path") or ""
+        if ip and pl.startswith(ip):
+            return g
+    for g in catalog:
+        idir = (g.get("install_dir") or "").lower()
+        if idir and (f"\\steamapps\\common\\{idir}\\" in pl or f"\\epic\\{idir}\\" in pl):
+            return g
+    return None
+
+
+def _build_profile_resolution(
+    game_name: str,
+    profile_key: str,
+    appid: int,
+    cfg: dict,
+    game_info: dict = None,
+    allow_auto_classify: bool = True,
+) -> dict:
     profiles = cfg.get("profiles") or {}
-
-    game_name = "Manual Lockdown"
-    profile_key = ""
-    appid = 0
-
-    for g in active_games:
-        if g.startswith("steam:appid:"):
-            try:
-                appid = int(g.split(":")[-1])
-                profile_key = f"steam:{appid}"
-                game_name = by_appid[appid]["name"] if appid in by_appid else f"Steam App {appid}"
-                break
-            except Exception:
-                pass
-
-    if not profile_key and active_games:
-        first = active_games[0]
-        exe = first.split(":", 1)[-1]
-        game_name = exe.replace(".exe", "")
-        for k in profiles.keys():
-            if k.lower() == f"exe:{exe.lower()}" or k.lower().replace("dir:", "") in exe.lower():
-                profile_key = k
-                break
-        if not profile_key:
-            profile_key = f"exe:{exe.lower()}"
-
-    eff_actions = dict(cfg.get("actions") or {})
-    eff_tuning = dict(cfg.get("tuning") or {})
     matched_profile = None
+    auto_generated_profile = None
 
     if profile_key and profile_key in profiles and isinstance(profiles[profile_key], dict):
-        matched_profile = profiles[profile_key]
-        if matched_profile.get("enabled", True):
-            for k, v in (matched_profile.get("actions") or {}).items():
-                if v is not None:
-                    eff_actions[k] = v
-            for k, v in (matched_profile.get("tuning") or {}).items():
-                if v is not None:
-                    eff_tuning[k] = v
-            if matched_profile.get("name"):
-                game_name = matched_profile["name"]
+        cand = profiles[profile_key]
+        if cand.get("enabled", True):
+            matched_profile = cand
 
+    # Day-1 Layer 1 (+ cached Layer 2) Auto-Classification for unprofiled games (< 5 ms, zero network blocking)
+    ac_cfg = auto_clf.get_auto_cfg(cfg)
+    if (
+        matched_profile is None
+        and allow_auto_classify
+        and profile_key
+        and ac_cfg.get("enabled", True)
+    ):
+        g_info = dict(game_info or {})
+        g_info.setdefault("key", profile_key)
+        g_info.setdefault("name", game_name)
+        g_info.setdefault("appid", appid)
+        cls_res = auto_clf.classify_game(g_info, cfg)
+        matched_profile = cls_res["profile"]
+        auto_generated_profile = {
+            "profile_key": profile_key,
+            "profile": matched_profile,
+            "archetype": cls_res["archetype"],
+            "reason": cls_res["reason"],
+            "layer": cls_res["layer"],
+            "appid": appid,
+        }
+
+    skip_lockdown = bool(matched_profile.get("skip_lockdown", False)) if matched_profile else False
+    multitask_mode = bool(matched_profile.get("multitask_mode", False)) if (matched_profile and not skip_lockdown) else False
+
+    global_actions = dict(cfg.get("actions") or {})
+    global_tuning = dict(cfg.get("tuning") or {})
+
+    if multitask_mode:
+        eff_actions = dict(LIGHT_MULTITASK_ACTIONS)
+        eff_actions["gaming_audio_output_match"] = global_actions.get(
+            "gaming_audio_output_match", "Headphones (Realtek(R) Audio)"
+        )
+        eff_actions["gaming_audio_input_match"] = global_actions.get(
+            "gaming_audio_input_match", "Microphone (Realtek(R) Audio)"
+        )
+        eff_tuning = dict(LIGHT_MULTITASK_TUNING)
+    else:
+        eff_actions = dict(global_actions)
+        eff_tuning = dict(global_tuning)
+
+    if matched_profile:
+        for k, v in (matched_profile.get("actions") or {}).items():
+            if v is not None:
+                eff_actions[k] = v
+        for k, v in (matched_profile.get("tuning") or {}).items():
+            if v is not None:
+                eff_tuning[k] = v
+        if matched_profile.get("name"):
+            game_name = matched_profile["name"]
+
+    tier = 0 if skip_lockdown else (1 if multitask_mode else 2)
     return {
         "game_name": game_name,
         "profile_key": profile_key,
         "appid": appid,
-        "matched_profile_name": (matched_profile.get("label") or matched_profile.get("name") or profile_key) if matched_profile else "Global Defaults",
+        "matched_profile_name": (
+            (matched_profile.get("label") or matched_profile.get("name") or profile_key)
+            if matched_profile
+            else "Global Defaults"
+        ),
+        "multitask_mode": multitask_mode,
+        "skip_lockdown": skip_lockdown,
+        "auto_classified": bool(matched_profile.get("auto_classified", False)) if matched_profile else False,
+        "auto_generated_profile": auto_generated_profile,
+        "tier": tier,  # 0=bypass, 1=light_multitask, 2=full_lockdown
         "actions": eff_actions,
         "tuning": eff_tuning,
     }
+
+
+def resolve_game_identity_and_profile(active_games: list, cfg: dict, game_paths: dict = None) -> dict:
+    """
+    Resolves all active games (via Steam AppID AND executable full path -> catalog install_path),
+    auto-classifies any unprofiled game using Layer 1/2 heuristics, and selects the highest-precedence
+    active profile:
+      Tier 2 (Full Lockdown) > Tier 1 (Light Multitask) > Tier 0 (Bypass / Skip Lockdown).
+    """
+    catalog = discover_installed_games(use_cache=True)
+    by_appid = {g["appid"]: g for g in catalog if g["appid"]}
+    profiles = cfg.get("profiles") or {}
+    game_paths = game_paths or {}
+
+    if not active_games:
+        return _build_profile_resolution("Manual Lockdown", "", 0, cfg, allow_auto_classify=False)
+
+    candidates = []
+    seen_keys = set()
+
+    # 1. Explicit Steam RunningAppID entries
+    for g in active_games:
+        if g.startswith("steam:appid:"):
+            try:
+                appid = int(g.split(":")[-1])
+                pkey = f"steam:{appid}"
+                if pkey not in seen_keys:
+                    seen_keys.add(pkey)
+                    cat_g = by_appid.get(appid)
+                    gname = cat_g["name"] if cat_g else f"Steam App {appid}"
+                    candidates.append(_build_profile_resolution(gname, pkey, appid, cfg, game_info=cat_g))
+            except Exception:
+                pass
+
+    # 2. Path / exe entries — map back to installed Steam/Epic catalog via full_path when possible!
+    for g in active_games:
+        if g.startswith(("path:", "exe:")):
+            exe = g.split(":", 1)[-1]
+            full_path = game_paths.get(exe.lower(), "")
+            cat_match = _match_path_to_catalog_game(full_path, catalog)
+            if cat_match:
+                pkey = cat_match["key"]
+                if pkey not in seen_keys:
+                    seen_keys.add(pkey)
+                    candidates.append(
+                        _build_profile_resolution(
+                            cat_match["name"], pkey, int(cat_match.get("appid") or 0), cfg, game_info=cat_match
+                        )
+                    )
+                continue
+
+            # If a Steam AppID was already resolved and this exe has no distinct catalog match,
+            # avoid overriding a matched Steam profile with an unmatched generic exe fallback.
+            if candidates and g.startswith("path:"):
+                continue
+
+            pkey = ""
+            for k in profiles.keys():
+                if k.lower() == f"exe:{exe.lower()}" or (k.lower().startswith("dir:") and k.lower()[4:] in exe.lower()):
+                    pkey = k
+                    break
+            if not pkey:
+                pkey = f"exe:{exe.lower()}"
+            if pkey not in seen_keys:
+                seen_keys.add(pkey)
+                inst_dir = str(Path(full_path).parent) if full_path else ""
+                standalone_info = {"key": pkey, "name": exe.replace(".exe", ""), "appid": 0, "install_path": inst_dir, "size_bytes": 0}
+                candidates.append(_build_profile_resolution(exe.replace(".exe", ""), pkey, 0, cfg, game_info=standalone_info))
+
+    if not candidates:
+        return _build_profile_resolution("Manual Lockdown", "", 0, cfg, allow_auto_classify=False)
+
+    # Pick highest-precedence candidate: Full Lockdown (2) > Light Multitask (1) > Bypass (0)
+    best = max(candidates, key=lambda c: c["tier"])
+    best["all_candidates"] = [
+        {
+            "game_name": c["game_name"],
+            "profile_key": c["profile_key"],
+            "tier": c["tier"],
+            "multitask_mode": c["multitask_mode"],
+            "skip_lockdown": c["skip_lockdown"],
+            "auto_classified": c.get("auto_classified", False),
+        }
+        for c in candidates
+    ]
+    best["has_lockdown_game"] = any(c["tier"] == 2 for c in candidates)
+    best["has_multitask_game"] = any(c["tier"] == 1 for c in candidates)
+    best["bypassed_games"] = [c["game_name"] for c in candidates if c["tier"] == 0]
+    return best
 
 
 # ---------------------------------------------------------------------------

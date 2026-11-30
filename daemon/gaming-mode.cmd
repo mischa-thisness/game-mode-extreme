@@ -1,2 +1,2 @@
 @echo off
-powershell -NoProfile -ExecutionPolicy Bypass -File "C:\Users\Mischa\.local\bin\gaming-mode.ps1" %*
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0gaming-mode.ps1" %*

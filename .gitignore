@@ -31,6 +31,8 @@ venv/
 .env.*
 active_live_session.json
 latest_ai_brief.md
+steam_meta_cache.json
 sessions/
+release/
 .DS_Store
 Thumbs.db

@@ -30,6 +30,7 @@ public partial class MainWindow : Window
     private readonly bool _previewMode;
     private GamingModeConfig _cfg;
     private bool _suppressSave;
+    private bool _suppressProfUi;
     private int _activeNav;
     private readonly DispatcherTimer _pollTimer;
     private readonly Dictionary<string, (CheckBox Toggle, TextBlock LiveBadge, Border LivePill)> _appRows = new();
@@ -245,6 +246,8 @@ public partial class MainWindow : Window
             ChkLockTouchpad.IsChecked = _cfg.Tuning.LockTouchpad;
             ChkRecordSessions.IsChecked = _cfg.Telemetry.RecordSessions;
             ChkRecordFpsEtw.IsChecked = _cfg.Telemetry.RecordFpsEtw;
+            ChkAutoClassifyEnabled.IsChecked = _cfg.AutoClassify.Enabled;
+            ChkTelemetryPromote.IsChecked = _cfg.AutoClassify.TelemetryAutoPromote && _cfg.AutoClassify.NotifyOnChange;
 
             string pwr = _cfg.Actions.PowerMode ?? "extreme";
             foreach (ComboBoxItem item in CmbPowerMode.Items)
@@ -381,6 +384,10 @@ public partial class MainWindow : Window
             _cfg.Tuning.LockTouchpad = ChkLockTouchpad.IsChecked == true;
             _cfg.Telemetry.RecordSessions = ChkRecordSessions.IsChecked == true;
             _cfg.Telemetry.RecordFpsEtw = ChkRecordFpsEtw.IsChecked == true;
+            _cfg.AutoClassify.Enabled = ChkAutoClassifyEnabled.IsChecked == true;
+            bool telProm = ChkTelemetryPromote.IsChecked == true;
+            _cfg.AutoClassify.TelemetryAutoPromote = telProm;
+            _cfg.AutoClassify.NotifyOnChange = telProm;
 
             if (CmbPowerMode.SelectedItem is ComboBoxItem pi) _cfg.Actions.PowerMode = pi.Tag?.ToString() ?? "extreme";
             if (CmbAudioOutput.SelectedItem is AudioDeviceItem ao) _cfg.Actions.GamingAudioOutputMatch = ao.Name;
@@ -438,7 +445,23 @@ public partial class MainWindow : Window
         HeroUptimeText.Text = $"Daemon PID {status.DaemonPid} · Uptime {uptime}";
         DiagSummaryText.Text = $"PID {status.DaemonPid} · Uptime {uptime} · Pipe \\\\.\\pipe\\LegionGamingMode_v2 · Config {GamingModeConfig.ConfigPath}";
 
-        if (status.Active)
+        if (status.Active && (status.MultitaskActive || string.Equals(status.State, "multitask", StringComparison.OrdinalIgnoreCase)))
+        {
+            string gName = !string.IsNullOrWhiteSpace(status.Snapshot?.GameName)
+                ? status.Snapshot!.GameName
+                : (status.ActiveGames.Count > 0 ? string.Join(", ", status.ActiveGames) : "Multitask Game");
+            string pwrUsed = !string.IsNullOrWhiteSpace(status.Snapshot?.PowerModeApplied) ? status.Snapshot!.PowerModeApplied : "balance";
+            NavDaemonDot.Fill = (System.Windows.Media.Brush)FindResource("PurpleBrush");
+            NavDaemonTitle.Text = "LIGHT MULTITASK";
+            NavDaemonSub.Text = gName;
+            HeroBadgeBg.Background = (System.Windows.Media.Brush)FindResource("PurpleSoftBrush");
+            HeroBadgeText.Foreground = (System.Windows.Media.Brush)FindResource("PurpleBrush");
+            HeroBadgeText.Text = $"LIGHT MULTITASK ACTIVE ({status.Source.ToUpperInvariant()})";
+            HeroHeadline.Text = $"{gName} · Desktop & Dual Displays Active";
+            HeroSubtext.Text = $"Chrome, Antigravity, Hex, Beam & dual displays stay open. Power mode: {pwrUsed} · 1 Hz Flight Recorder & ETW telemetry active.";
+            HeroPrimaryBtn.Content = "End Light Multitask";
+        }
+        else if (status.Active)
         {
             NavDaemonDot.Fill = (System.Windows.Media.Brush)FindResource("AccentBrush");
             NavDaemonTitle.Text = "LOCKDOWN ACTIVE";
@@ -447,6 +470,7 @@ public partial class MainWindow : Window
             HeroBadgeText.Foreground = (System.Windows.Media.Brush)FindResource("AccentBrush");
             HeroBadgeText.Text = $"FULL LOCKDOWN ACTIVE ({status.Source.ToUpperInvariant()})";
             HeroHeadline.Text = "Maximum Gaming Performance Engaged";
+            HeroSubtext.Text = "PG32UCDP isolated, background apps paused, hardware tuning & 1 Hz Flight Recorder active. Everything restores automatically on quit.";
             HeroPrimaryBtn.Content = "Restore Desktop Now";
         }
         else if (!status.Enabled)
@@ -458,6 +482,7 @@ public partial class MainWindow : Window
             HeroBadgeText.Foreground = (System.Windows.Media.Brush)FindResource("AmberBrush");
             HeroBadgeText.Text = "AUTO-TRIGGER OFF";
             HeroHeadline.Text = "Automatic Game Detection Paused";
+            HeroSubtext.Text = "Automatic triggers are paused. Use Engage Full Lockdown for manual sessions.";
             HeroPrimaryBtn.Content = "Engage Full Lockdown";
         }
         else
@@ -469,12 +494,21 @@ public partial class MainWindow : Window
             HeroBadgeText.Foreground = (System.Windows.Media.Brush)FindResource("GreenBrush");
             HeroBadgeText.Text = "STANDBY — LAUNCHERS UNTOUCHED";
             HeroHeadline.Text = "Desktop Normal · Armed for Next Game";
+            HeroSubtext.Text = "Steam & other launchers stay untouched. Heavy games engage Full Lockdown; Light Multitask games keep Chrome, Antigravity & dual displays open while recording telemetry.";
             HeroPrimaryBtn.Content = "Engage Full Lockdown";
         }
 
         CardDisplaysVal.Text = status.Displays.Count > 0 ? string.Join(" + ", status.Displays.Select(d => $"{d.Name} ({d.Hz:F0} Hz)")) : "Unknown";
         CardApolloVal.Text = status.ApolloStreaming ? $"STREAMING ACTIVE ({status.ApolloStatus}) — protected" : "Idle — safe to stop Apollo, switch displays & audio";
-        CardGamesVal.Text = status.ActiveGames.Count > 0 ? string.Join(", ", status.ActiveGames) : "None (launchers untouched until a game launches)";
+        if (status.ActiveGames.Count > 0)
+        {
+            string bypassNote = status.BypassedGames.Count > 0 ? $" (bypassed: {string.Join(", ", status.BypassedGames)})" : "";
+            CardGamesVal.Text = string.Join(", ", status.ActiveGames) + bypassNote;
+        }
+        else
+        {
+            CardGamesVal.Text = "None (launchers untouched until a game launches)";
+        }
         CardAudioVal.Text = $"{_audioInv.DefaultRenderName} → {_cfg.Actions.GamingAudioOutputMatch}\nMic → {_cfg.Actions.GamingAudioInputMatch}";
 
         if (includeDryRun)
@@ -549,12 +583,19 @@ public partial class MainWindow : Window
     private async Task RefreshInstalledGamesAsync()
     {
         _installedGames = await DaemonClient.GetInstalledGamesAsync();
-        LblGamesCatalogCount.Text = $"Installed Games ({_installedGames.Count})";
+        int mtCount = _installedGames.Count(g => _cfg.Profiles.TryGetValue(g.Key, out var p) && p.MultitaskMode && !p.SkipLockdown);
+        LblGamesCatalogCount.Text = $"Installed Games ({_installedGames.Count} · {mtCount} Multitask)";
         LstInstalledGames.ItemsSource = null;
         LstInstalledGames.ItemsSource = _installedGames.Select(g =>
         {
-            bool hasProf = _cfg.Profiles.ContainsKey(g.Key);
-            return hasProf ? $"★ {g.Name} ({g.Source})" : $"   {g.Name} ({g.Source})";
+            if (_cfg.Profiles.TryGetValue(g.Key, out var prof))
+            {
+                string autoTag = prof.AutoClassified ? " (Auto)" : "";
+                if (prof.SkipLockdown) return $"⊘ {g.Name}{autoTag}";
+                if (prof.MultitaskMode) return $"◇ {g.Name}{autoTag}";
+                return $"★ {g.Name}{autoTag}";
+            }
+            return $"   {g.Name}";
         }).ToList();
         if (_installedGames.Count > 0 && LstInstalledGames.SelectedIndex < 0)
             LstInstalledGames.SelectedIndex = 0;
@@ -776,55 +817,177 @@ public partial class MainWindow : Window
         return fallback;
     }
 
+    private void SelectProfPowerTag(string pwr)
+    {
+        foreach (ComboBoxItem item in CmbProfPower.Items)
+        {
+            if (string.Equals(item.Tag?.ToString() ?? "", pwr ?? "", StringComparison.OrdinalIgnoreCase))
+            {
+                CmbProfPower.SelectedItem = item;
+                return;
+            }
+        }
+    }
+
+    private void UpdateProfOverridesEnabledState()
+    {
+        bool skip = ChkProfSkipLockdown.IsChecked == true;
+        PnlProfOverrides.IsEnabled = !skip;
+        PnlProfOverrides.Opacity = skip ? 0.45 : 1.0;
+    }
+
     private void LstInstalledGames_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         var g = SelectedCatalogGame();
         if (g == null) return;
-        LblProfGameTitle.Text = $"{g.Name} ({g.Source})";
-        bool has = _cfg.Profiles.TryGetValue(g.Key, out var prof);
-        LblProfStatus.Text = has ? $"Active Custom Profile: {prof!.Label} ({g.Key})" : $"Inheriting Global Defaults ({g.Key})";
+        _suppressProfUi = true;
+        try
+        {
+            LblProfGameTitle.Text = $"{g.Name} ({g.Source})";
+            bool has = _cfg.Profiles.TryGetValue(g.Key, out var prof);
+            bool isSkip = has && prof!.SkipLockdown;
+            bool isMt = has && prof!.MultitaskMode && !isSkip;
 
-        string pwr = has ? ReadStr(prof!.Actions, "power_mode", _cfg.Actions.PowerMode) : _cfg.Actions.PowerMode;
-        foreach (ComboBoxItem item in CmbProfPower.Items)
-            if (string.Equals(item.Tag?.ToString(), pwr, StringComparison.OrdinalIgnoreCase)) { CmbProfPower.SelectedItem = item; break; }
+            if (isSkip)
+                LblProfStatus.Text = $"Bypassed Completely: {prof!.Label} ({g.Key})";
+            else if (isMt)
+                LblProfStatus.Text = $"Light Multitask Profile: {prof!.Label} ({g.Key})";
+            else if (has)
+                LblProfStatus.Text = $"Active Custom Profile: {prof!.Label} ({g.Key})";
+            else
+                LblProfStatus.Text = $"Inheriting Global Defaults ({g.Key})";
 
-        ChkProfDisableDisp.IsChecked = has ? ReadBool(prof!.Actions, "disable_internal_display", _cfg.Actions.DisableInternalDisplay) : _cfg.Actions.DisableInternalDisplay;
-        ChkProfHeadphones.IsChecked = has ? ReadBool(prof!.Actions, "switch_audio_to_headphones", _cfg.Actions.SwitchAudioToHeadphones) : _cfg.Actions.SwitchAudioToHeadphones;
-        ChkProfStopChrome.IsChecked = has ? ReadBool(prof!.Actions, "stop_chrome", _cfg.Actions.StopChrome) : _cfg.Actions.StopChrome;
-        ChkProfFullFan.IsChecked = has ? ReadBool(prof!.Tuning, "fan_full_speed", _cfg.Tuning.FanFullSpeed) : _cfg.Tuning.FanFullSpeed;
-        ChkProfGpuOc.IsChecked = has ? ReadBool(prof!.Tuning, "gpu_oc_enabled", _cfg.Tuning.GpuOcEnabled) : _cfg.Tuning.GpuOcEnabled;
-        TxtProfCoreMhz.Text = (has ? ReadInt(prof!.Tuning, "gpu_core_offset_mhz", _cfg.Tuning.GpuCoreOffsetMhz) : _cfg.Tuning.GpuCoreOffsetMhz).ToString();
-        TxtProfMemMhz.Text = (has ? ReadInt(prof!.Tuning, "gpu_mem_offset_mhz", _cfg.Tuning.GpuMemOffsetMhz) : _cfg.Tuning.GpuMemOffsetMhz).ToString();
+            if (has && prof!.AutoClassified)
+            {
+                string layerTag = prof.AutoLayer > 0 ? $"Auto L{prof.AutoLayer}" : "Auto";
+                string why = !string.IsNullOrWhiteSpace(prof.AutoReason) ? prof.AutoReason : "Heuristic match";
+                LblProfAutoReason.Text = $"{layerTag} · {why} (click any preset or Save to lock manually)";
+                LblProfAutoReason.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                LblProfAutoReason.Text = "";
+                LblProfAutoReason.Visibility = Visibility.Collapsed;
+            }
+
+            ChkProfMultitask.IsChecked = isMt;
+            ChkProfSkipLockdown.IsChecked = isSkip;
+
+            string defPwr = isMt ? "balance" : _cfg.Actions.PowerMode;
+            bool defDisp = isMt ? false : _cfg.Actions.DisableInternalDisplay;
+            bool defHp = isMt ? false : _cfg.Actions.SwitchAudioToHeadphones;
+            bool defChrome = isMt ? false : _cfg.Actions.StopChrome;
+            bool defAg = isMt ? false : _cfg.Actions.StopAntigravity;
+            bool defFan = isMt ? false : _cfg.Tuning.FanFullSpeed;
+            bool defOc = isMt ? false : _cfg.Tuning.GpuOcEnabled;
+            int defCore = isMt ? 0 : _cfg.Tuning.GpuCoreOffsetMhz;
+            int defMem = isMt ? 0 : _cfg.Tuning.GpuMemOffsetMhz;
+
+            string pwr = has ? ReadStr(prof!.Actions, "power_mode", defPwr) : defPwr;
+            SelectProfPowerTag(pwr);
+
+            ChkProfDisableDisp.IsChecked = has ? ReadBool(prof!.Actions, "disable_internal_display", defDisp) : defDisp;
+            ChkProfHeadphones.IsChecked = has ? ReadBool(prof!.Actions, "switch_audio_to_headphones", defHp) : defHp;
+            ChkProfStopChrome.IsChecked = has ? ReadBool(prof!.Actions, "stop_chrome", defChrome) : defChrome;
+            ChkProfStopAntigravity.IsChecked = has ? ReadBool(prof!.Actions, "stop_antigravity", defAg) : defAg;
+            ChkProfFullFan.IsChecked = has ? ReadBool(prof!.Tuning, "fan_full_speed", defFan) : defFan;
+            ChkProfGpuOc.IsChecked = has ? ReadBool(prof!.Tuning, "gpu_oc_enabled", defOc) : defOc;
+            TxtProfCoreMhz.Text = (has ? ReadInt(prof!.Tuning, "gpu_core_offset_mhz", defCore) : defCore).ToString();
+            TxtProfMemMhz.Text = (has ? ReadInt(prof!.Tuning, "gpu_mem_offset_mhz", defMem) : defMem).ToString();
+            UpdateProfOverridesEnabledState();
+        }
+        finally { _suppressProfUi = false; }
     }
 
-    private async Task ApplyProfileForSelectedAsync(string label, string pwr, bool disp, bool hp, bool chrome, bool fan, bool oc, int core, int mem, bool customCpu = false)
+    private void ProfModeToggle_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_suppressProfUi) return;
+        _suppressProfUi = true;
+        try
+        {
+            if (sender == ChkProfMultitask && ChkProfMultitask.IsChecked == true)
+            {
+                ChkProfSkipLockdown.IsChecked = false;
+                SelectProfPowerTag("balance");
+                ChkProfDisableDisp.IsChecked = false;
+                ChkProfHeadphones.IsChecked = false;
+                ChkProfStopChrome.IsChecked = false;
+                ChkProfStopAntigravity.IsChecked = false;
+                ChkProfFullFan.IsChecked = false;
+                ChkProfGpuOc.IsChecked = false;
+                TxtProfCoreMhz.Text = "0";
+                TxtProfMemMhz.Text = "0";
+            }
+            else if (sender == ChkProfSkipLockdown && ChkProfSkipLockdown.IsChecked == true)
+            {
+                ChkProfMultitask.IsChecked = false;
+            }
+            UpdateProfOverridesEnabledState();
+        }
+        finally { _suppressProfUi = false; }
+    }
+
+    private async Task ApplyProfileForSelectedAsync(
+        string label,
+        string pwr,
+        bool disp,
+        bool hp,
+        bool chrome,
+        bool antigravity,
+        bool fan,
+        bool oc,
+        int core,
+        int mem,
+        bool customCpu = false,
+        bool multitask = false,
+        bool skipLockdown = false)
     {
         var g = SelectedCatalogGame();
         if (g == null) return;
+        var actions = new Dictionary<string, object?>
+        {
+            ["power_mode"] = pwr,
+            ["disable_internal_display"] = disp,
+            ["switch_audio_to_headphones"] = hp,
+            ["stop_beam"] = hp,
+            ["stop_chrome"] = chrome,
+            ["stop_antigravity"] = antigravity,
+        };
+        if (!multitask)
+            actions["stop_raycast"] = chrome;
+
+        var tuning = new Dictionary<string, object?>
+        {
+            ["fan_full_speed"] = fan,
+            ["gpu_oc_enabled"] = oc,
+            ["gpu_core_offset_mhz"] = core,
+            ["gpu_mem_offset_mhz"] = mem,
+            ["custom_power_limits_enabled"] = customCpu,
+        };
+        if (multitask)
+        {
+            tuning["lock_vram_p0"] = false;
+            tuning["lock_win_key"] = false;
+            tuning["lock_touchpad"] = false;
+        }
+        else if (customCpu)
+        {
+            tuning["cpu_cross_load_watts"] = 100;
+            tuning["cpu_pl1_watts"] = 160;
+        }
+
         _cfg.Profiles[g.Key] = new PerGameProfile
         {
             Enabled = true,
             Name = g.Name,
             Label = label,
-            Actions = new Dictionary<string, object?>
-            {
-                ["power_mode"] = pwr,
-                ["disable_internal_display"] = disp,
-                ["switch_audio_to_headphones"] = hp,
-                ["stop_beam"] = hp,
-                ["stop_chrome"] = chrome,
-                ["stop_raycast"] = chrome,
-            },
-            Tuning = new Dictionary<string, object?>
-            {
-                ["fan_full_speed"] = fan,
-                ["gpu_oc_enabled"] = oc,
-                ["gpu_core_offset_mhz"] = core,
-                ["gpu_mem_offset_mhz"] = mem,
-                ["custom_power_limits_enabled"] = customCpu,
-                ["cpu_cross_load_watts"] = customCpu ? 100 : _cfg.Tuning.CpuCrossLoadWatts,
-                ["cpu_pl1_watts"] = customCpu ? 160 : _cfg.Tuning.CpuPl1Watts,
-            }
+            MultitaskMode = multitask && !skipLockdown,
+            SkipLockdown = skipLockdown,
+            AutoClassified = false,
+            AutoLayer = 0,
+            AutoReason = "",
+            Actions = actions,
+            Tuning = tuning,
         };
         await SaveAndSyncAsync();
         int idx = LstInstalledGames.SelectedIndex;
@@ -832,14 +995,62 @@ public partial class MainWindow : Window
         LstInstalledGames.SelectedIndex = idx;
     }
 
+    private async void AutoClassifyScan_Click(object sender, RoutedEventArgs e)
+    {
+        BtnAutoClassifyScan.IsEnabled = false;
+        FooterSyncText.Text = "Running 3-Layer Auto-Classifier scan across installed games...";
+        try
+        {
+            var (ok, raw, err) = await DaemonClient.SendCommandAsync("auto-classify", 8000);
+            if (!ok)
+            {
+                FooterSyncText.Text = $"Auto-classify failed: {err}";
+                return;
+            }
+            int updatedCount = 0;
+            try
+            {
+                using var doc = JsonDocument.Parse(raw);
+                if (doc.RootElement.TryGetProperty("updated_count", out var uc))
+                    updatedCount = uc.GetInt32();
+            }
+            catch { }
+
+            _cfg = GamingModeConfig.Load();
+            int idx = LstInstalledGames.SelectedIndex;
+            await RefreshInstalledGamesAsync();
+            if (idx >= 0 && idx < _installedGames.Count)
+                LstInstalledGames.SelectedIndex = idx;
+            FooterSyncText.Text = updatedCount > 0
+                ? $"Auto-classified {updatedCount} game(s) · Steam metadata refresh queued in background"
+                : "All installed games already classified · Steam metadata refresh queued in background";
+        }
+        finally { BtnAutoClassifyScan.IsEnabled = true; }
+    }
+
+    private async void ProfPresetMultitask_Click(object sender, RoutedEventArgs e) =>
+        await ApplyProfileForSelectedAsync(
+            "Light Multitask (Keep Desktop + Telemetry)",
+            "balance", false, false, false, false, false, false, 0, 0,
+            customCpu: false, multitask: true, skipLockdown: false);
+
     private async void ProfPresetExtreme_Click(object sender, RoutedEventArgs e) =>
-        await ApplyProfileForSelectedAsync("Max Extreme AAA", "extreme", true, true, true, true, false, 0, 0, false);
+        await ApplyProfileForSelectedAsync(
+            "Max Extreme AAA",
+            "extreme", true, true, true, true, true, false, 0, 0,
+            customCpu: false, multitask: false, skipLockdown: false);
 
     private async void ProfPresetCpu_Click(object sender, RoutedEventArgs e) =>
-        await ApplyProfileForSelectedAsync("CPU Cross-Load Boost", "godmode", true, true, true, false, false, 0, 0, true);
+        await ApplyProfileForSelectedAsync(
+            "CPU Cross-Load Boost",
+            "godmode", true, true, true, true, false, false, 0, 0,
+            customCpu: true, multitask: false, skipLockdown: false);
 
-    private async void ProfPresetChill_Click(object sender, RoutedEventArgs e) =>
-        await ApplyProfileForSelectedAsync("Chill / Keep Browser", "balance", false, false, false, false, false, 0, 0, false);
+    private async void ProfPresetBypass_Click(object sender, RoutedEventArgs e) =>
+        await ApplyProfileForSelectedAsync(
+            "Bypass Completely (Ignore Game)",
+            "", false, false, false, false, false, false, 0, 0,
+            customCpu: false, multitask: false, skipLockdown: true);
 
     private async void ProfClear_Click(object sender, RoutedEventArgs e)
     {
@@ -854,19 +1065,27 @@ public partial class MainWindow : Window
 
     private async void SaveGameProfile_Click(object sender, RoutedEventArgs e)
     {
-        string pwr = (CmbProfPower.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "extreme";
+        bool isSkip = ChkProfSkipLockdown.IsChecked == true;
+        bool isMt = ChkProfMultitask.IsChecked == true && !isSkip;
+        string pwr = (CmbProfPower.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? (isMt ? "balance" : "extreme");
         int.TryParse(TxtProfCoreMhz.Text, out int cMhz);
         int.TryParse(TxtProfMemMhz.Text, out int mMhz);
+        string lbl = isSkip
+            ? "Bypass Completely (Ignore Game)"
+            : (isMt ? "Light Multitask (Custom)" : "Custom");
         await ApplyProfileForSelectedAsync(
-            "Custom",
+            lbl,
             pwr,
             ChkProfDisableDisp.IsChecked == true,
             ChkProfHeadphones.IsChecked == true,
             ChkProfStopChrome.IsChecked == true,
+            ChkProfStopAntigravity.IsChecked == true,
             ChkProfFullFan.IsChecked == true,
             ChkProfGpuOc.IsChecked == true,
             cMhz, mMhz,
-            pwr == "godmode");
+            customCpu: !isSkip && pwr == "godmode",
+            multitask: isMt,
+            skipLockdown: isSkip);
     }
 
     // Apps Presets

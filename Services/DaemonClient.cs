@@ -18,11 +18,20 @@ public sealed class DisplayItemDto
     [JsonPropertyName("virtual")] public bool IsVirtual { get; set; }
 }
 
+public sealed class DaemonSnapshotSummaryDto
+{
+    [JsonPropertyName("game_name")] public string GameName { get; set; } = "";
+    [JsonPropertyName("profile_used")] public string ProfileUsed { get; set; } = "";
+    [JsonPropertyName("power_mode_applied")] public string PowerModeApplied { get; set; } = "";
+    [JsonPropertyName("multitask_mode")] public bool MultitaskMode { get; set; }
+}
+
 public sealed class DaemonStatusDto
 {
     [JsonPropertyName("ok")] public bool Ok { get; set; }
     [JsonPropertyName("enabled")] public bool Enabled { get; set; } = true;
     [JsonPropertyName("active")] public bool Active { get; set; }
+    [JsonPropertyName("multitask_active")] public bool MultitaskActive { get; set; }
     [JsonPropertyName("state")] public string State { get; set; } = "off";
     [JsonPropertyName("source")] public string Source { get; set; } = "";
     [JsonPropertyName("manual_suppressed")] public bool ManualSuppressed { get; set; }
@@ -31,7 +40,9 @@ public sealed class DaemonStatusDto
     [JsonPropertyName("apollo_streaming")] public bool ApolloStreaming { get; set; }
     [JsonPropertyName("apollo_status")] public string ApolloStatus { get; set; } = "idle";
     [JsonPropertyName("active_games")] public List<string> ActiveGames { get; set; } = new();
+    [JsonPropertyName("bypassed_games")] public List<string> BypassedGames { get; set; } = new();
     [JsonPropertyName("displays")] public List<DisplayItemDto> Displays { get; set; } = new();
+    [JsonPropertyName("snapshot")] public DaemonSnapshotSummaryDto? Snapshot { get; set; }
 }
 
 public sealed class DryRunDto
@@ -412,9 +423,9 @@ public static class DaemonClient
     public static string BuildAntigravityBrief(GamingModeConfig cfg, TelemetrySnapshotDto? live, GameSessionReportDto? session)
     {
         var sb = new StringBuilder();
-        sb.AppendLine("# Game Mode Extreme v3 — Hardware & Session Telemetry Brief (legion-win)");
+        sb.AppendLine($"# Game Mode Extreme v3 — Hardware & Session Telemetry Brief ({Environment.MachineName})");
         sb.AppendLine($"- **Generated:** {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
-        sb.AppendLine("- **Hardware:** Lenovo Legion Pro 7 16IAX10H · Intel Core Ultra 9 275HX (8P+16E) · 64 GB DDR5-6400 · NVIDIA GeForce RTX 5090 Laptop GPU (24 GB GDDR7, 175W TGP) · ASUS PG32UCDP (4K@240Hz / 1080p@480Hz OLED)");
+        sb.AppendLine($"- **Host:** {Environment.MachineName} · Windows 11");
         sb.AppendLine($"- **Config Path:** `{GamingModeConfig.ConfigPath}` (reload daemon via `gaming-mode reload`)");
         sb.AppendLine();
 
@@ -470,7 +481,7 @@ public static class DaemonClient
         }
 
         sb.AppendLine("## Request for Antigravity / Gemini Performance Coach");
-        sb.AppendLine("Analyze this hardware & session telemetry on `legion-win` and recommend concrete, safe, zero-snake-oil optimizations (GPU Core/VRAM OC vs voltage cap, CPU PL1/PL2/Cross-Loading limits, fan profile, in-game DLSS/Reflex/frame-cap settings, and a tailored per-game profile in `C:\\Users\\Mischa\\.config\\gaming-mode\\config.json`). Apply any approved profile updates directly and reload the daemon.");
+        sb.AppendLine($"Analyze this hardware & session telemetry on `{Environment.MachineName}` and recommend concrete, safe, zero-snake-oil optimizations (GPU Core/VRAM OC vs voltage cap, CPU PL1/PL2/Cross-Loading limits, fan profile, in-game DLSS/Reflex/frame-cap settings, and a tailored per-game profile in `{GamingModeConfig.ConfigPath}`). Apply any approved profile updates directly and reload the daemon.");
 
         var text = sb.ToString();
         try
@@ -494,7 +505,7 @@ public static class DaemonClient
                 var psi = new ProcessStartInfo
                 {
                     FileName = agyExe,
-                    Arguments = $"--prompt \"Read {GamingModeConfig.BriefPath} and return a concise, concrete hardware & per-game tuning recommendation for legion-win (do not edit files yet, just give the exact bulleted plan with numbers).\"",
+                    Arguments = $"--prompt \"Read {GamingModeConfig.BriefPath} and return a concise, concrete hardware & per-game tuning recommendation for {Environment.MachineName} (do not edit files yet, just give the exact bulleted plan with numbers).\"",
                     UseShellExecute = false,
                     RedirectStandardOutput = true,
                     RedirectStandardError = true,

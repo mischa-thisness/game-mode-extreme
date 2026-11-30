@@ -1,4 +1,4 @@
-param([Parameter(ValueFromRemainingArguments = $true)][string[]]$ArgsList)
+﻿param([Parameter(ValueFromRemainingArguments = $true)][string[]]$ArgsList)
 
 $ErrorActionPreference = 'Stop'
 
@@ -7,19 +7,21 @@ $first = $ArgsList[0].TrimStart('-').ToLowerInvariant()
 
 if ($first -in @("help", "h")) {
 @"
-Game Mode Extreme v3 CLI (m-legion-win — Game-Only Full Lockdown + OC + AI Telemetry)
+Game Mode Extreme v3 CLI (Windows 11 -- Game-Only Full Lockdown + Light Multitask + 3-Layer Auto-Classifier + AI Telemetry)
 
 Usage:
   gaming-mode ui | settings    Open the native Windows 11 Game Mode Extreme settings app
-  gaming-mode status           Show live state (OFF / LOCKDOWN), displays, games, Apollo/Audio guards
+  gaming-mode status           Show live state (OFF / MULTITASK / LOCKDOWN), displays, games, Apollo/Audio guards
   gaming-mode dry-run          Inspect exact apps, displays & services Lockdown will pause (no changes)
-  gaming-mode telemetry        Print live RTX 5090 NVML, Lenovo EC CPU/Fan, RAM & GPU OC telemetry
+  gaming-mode telemetry        Print live NVIDIA NVML, Lenovo EC CPU/Fan, RAM & GPU OC telemetry
   gaming-mode sessions         List recorded game telemetry sessions & bottleneck diagnoses
+  gaming-mode auto-classify    Auto-classify unprofiled installed games (3-layer heuristic)
+  gaming-mode classify-preview Preview heuristic scores across all installed games (read-only)
   gaming-mode purge-ram        Run one-shot Windows Standby RAM purge right now
   gaming-mode toggle           Toggle Full Gaming Lockdown ON / Restore Full Desktop OFF
   gaming-mode on | lockdown    Engage Full Gaming Lockdown immediately (manual)
   gaming-mode off | restore    Restore Full Desktop immediately (Exit Gaming Mode)
-  gaming-mode reload           Reload C:\Users\Mischa\.config\gaming-mode\config.json
+  gaming-mode reload           Reload %USERPROFILE%\.config\gaming-mode\config.json
   gaming-mode log              Tail recent watcher daemon log entries
   gaming-mode json <cmd>       Print raw JSON response for any command
 "@ | Write-Output
@@ -27,13 +29,18 @@ Usage:
 }
 
 if ($first -in @("ui", "settings", "app", "open")) {
-    $exe = "C:\Users\Mischa\Projects\game-mode-extreme\publish\GameModeExtreme.exe"
-    if (Test-Path $exe) {
+    $candidates = @(
+        (Join-Path $env:USERPROFILE "Projects\game-mode-extreme\publish\GameModeExtreme.exe"),
+        (Join-Path $PSScriptRoot "GameModeExtreme.exe"),
+        (Join-Path $env:LOCALAPPDATA "Programs\GameModeExtreme\GameModeExtreme.exe")
+    )
+    $exe = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if ($exe) {
         Start-Process -FilePath $exe
         Write-Output "Opened Game Mode Extreme"
         exit 0
     } else {
-        Write-Error "GameModeExtreme.exe not found at $exe"
+        Write-Error "GameModeExtreme.exe not found. Build it with 'dotnet publish' or run scripts\install.ps1."
         exit 1
     }
 }
@@ -115,9 +122,12 @@ if ($obj.message) {
 }
 
 if ($cmd -in @("dry-run", "inspect")) {
-    Write-Output ("Current State: " + $obj.state.ToUpper() + " (Game-Only Lockdown — launchers alone do nothing)")
+    Write-Output ("Current State: " + $obj.state.ToUpper() + " (Game-Only Lockdown / Light Multitask -- launchers alone do nothing)")
     Write-Output ("Active Games : " + ($(if ($obj.active_games.Count) { $obj.active_games -join ", " } else { "none" })))
-    Write-Output ("Apollo Guard : " + ($(if ($obj.apollo_streaming) { "ACTIVE STREAM ($($obj.apollo_reason)) — will preserve Apollo, displays & audio" } else { "idle (safe to stop Apollo, switch display & switch audio)" })))
+    if ($obj.bypassed_games -and $obj.bypassed_games.Count) {
+        Write-Output ("Bypassed     : " + ($obj.bypassed_games -join ", "))
+    }
+    Write-Output ("Apollo Guard : " + ($(if ($obj.apollo_streaming) { "ACTIVE STREAM ($($obj.apollo_reason)) -- will preserve Apollo, displays & audio" } else { "idle (safe to stop Apollo, switch display & switch audio)" })))
     if ($obj.audio_info -and $obj.audio_info.ok) {
         $curOut = $obj.audio_info.default_render.role0.name
         $curIn  = $obj.audio_info.default_capture.role0.name
@@ -144,6 +154,9 @@ if ($cmd -eq "status") {
     $sup = if ($obj.manual_suppressed) { " [manual_suppressed]" } else { "" }
     Write-Output "Gaming Mode : $stateLabel$src$sup | Uptime: $($obj.uptime_sec)s"
     Write-Output ("Active Games: " + ($(if ($obj.active_games.Count) { $obj.active_games -join ", " } else { "none (launchers untouched)" })))
+    if ($obj.bypassed_games -and $obj.bypassed_games.Count) {
+        Write-Output ("Bypassed    : " + ($obj.bypassed_games -join ", "))
+    }
     $dispStr = ($obj.displays | ForEach-Object {
         $t = if ($_.virtual) { "virt" } elseif ($_.internal) { "int" } else { "ext" }
         "$($_.name) [$t $($_.hz)Hz]"
@@ -151,6 +164,10 @@ if ($cmd -eq "status") {
     Write-Output "Displays    : $dispStr"
     Write-Output ("Apollo      : " + ($(if ($obj.apollo_streaming) { "STREAMING ($($obj.apollo_status))" } else { $obj.apollo_status })))
     if ($obj.snapshot -and ($obj.snapshot.PSObject.Properties.Count -gt 0)) {
+        if ($obj.snapshot.game_name) {
+            $modeDesc = if ($obj.snapshot.multitask_mode) { "Light Multitask (desktop/displays/apps untouched)" } else { "Full Lockdown" }
+            Write-Output "Active Game : $($obj.snapshot.game_name) [$($obj.snapshot.profile_used)] -- $modeDesc"
+        }
         $paused = @()
         if ($obj.snapshot.display_switched_external) { $paused += "internal-display" }
         if ($obj.snapshot.audio_switched_headphones) { $paused += "audio->headphones" }
@@ -160,7 +177,11 @@ if ($cmd -eq "status") {
                 $paused += $p.Name.Replace("_stopped", "")
             }
         }
-        Write-Output ("Paused      : " + ($paused -join ", "))
+        if ($paused.Count -gt 0) {
+            Write-Output ("Paused      : " + ($paused -join ", "))
+        } elseif ($obj.snapshot.multitask_mode) {
+            Write-Output "Paused      : none (power=$($obj.snapshot.power_mode_applied) + telemetry active)"
+        }
     }
     exit 0
 }
@@ -192,6 +213,29 @@ if ($cmd -eq "sessions") {
         $sm = $s.summary
         $bot = if ($s.diagnosis) { $s.diagnosis.primary_bottleneck } else { "-" }
         Write-Output ("{0,-28} | {1,5:F1}m | GPU {2,2:F0}C/{3,3:F0}W | CPU {4,2:F0}C | {5}" -f $s.game_name, ($sm.duration_sec/60.0), $sm.max_gpu_temp_c, $sm.avg_gpu_power_w, $sm.max_cpu_temp_c, $bot)
+    }
+    exit 0
+}
+
+if ($cmd -in @("auto-classify", "rescan-auto")) {
+    if (-not $obj.enabled) {
+        Write-Output "Auto-Classify is currently disabled in config.json."
+        exit 0
+    }
+    if (-not $obj.updated -or $obj.updated.Count -eq 0) {
+        Write-Output "Auto-Classify scan complete: all installed games are already up to date (Steam metadata refresh queued in background)."
+        exit 0
+    }
+    Write-Output "Auto-Classified $($obj.updated_count) game(s):"
+    foreach ($u in $obj.updated) {
+        Write-Output ("  * {0,-34} -> {1,-16} (L{2}) | {3}" -f $u.name, $u.archetype, $u.layer, $u.reason)
+    }
+    exit 0
+}
+
+if ($cmd -eq "classify-preview") {
+    foreach ($g in $obj.games) {
+        Write-Output ("{0,-34} | {1,6:F2} GB | {2,-15} | {3,-10} | {4}" -f $g.name, $g.size_gb, $g.suggested, $g.ownership, $g.reason)
     }
     exit 0
 }
