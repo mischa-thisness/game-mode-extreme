@@ -206,11 +206,16 @@ function Copy-GmeDaemonFiles {
     foreach ($f in $script:GmeDaemonFiles) {
         $src = Join-Path $SourceDir $f
         if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { throw "Missing daemon file: $src" }
-        Copy-Item -LiteralPath $src -Destination (Join-Path $InstallDir $f) -Force
+        $dst = Join-Path $InstallDir $f
+        Copy-Item -LiteralPath $src -Destination $dst -Force
+        # Overwriting keeps the owner and ACL of a file that was already there, so check each one.
+        Assert-GmeAdminOnlyPath -Path $dst -What "Deployed file"
         Write-Host "Deployed $f"
     }
     # Private TEMP for elevated PowerShell helpers (Add-Type compiles here instead of the user's %TEMP%).
-    New-Item -ItemType Directory -Force -Path (Join-Path $InstallDir "tmp") | Out-Null
+    $tmp = Join-Path $InstallDir "tmp"
+    New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+    Assert-GmeAdminOnlyPath -Path $tmp -What "Helper TEMP directory"
 }
 
 function Get-GmeLegacyFiles {

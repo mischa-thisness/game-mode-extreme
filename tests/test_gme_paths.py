@@ -112,6 +112,13 @@ class InstallerSourceTests(unittest.TestCase):
         for name in listed:
             self.assertTrue((DAEMON / name).is_file(), name)
 
+    def test_every_deployed_file_is_checked_after_the_copy(self):
+        text = (REPO / "scripts" / "GmeInstall.Common.ps1").read_text(encoding="utf-8")
+        body = text[text.index("function Copy-GmeDaemonFiles"):text.index("function Get-GmeLegacyFiles")]
+        self.assertLess(body.index("Copy-Item -LiteralPath $src -Destination $dst -Force"),
+                        body.index('Assert-GmeAdminOnlyPath -Path $dst -What "Deployed file"'))
+        self.assertIn("Assert-GmeAdminOnlyPath -Path $tmp", body)
+
 
 if __name__ == "__main__":
     unittest.main()
