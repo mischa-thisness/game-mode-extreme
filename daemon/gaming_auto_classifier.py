@@ -33,6 +33,8 @@ import threading
 import time
 import urllib.request
 
+import gme_paths
+
 USERPROFILE = Path(os.environ.get("USERPROFILE") or str(Path.home()))
 STATE_DIR = USERPROFILE / ".local" / "state" / "gaming-mode"
 STEAM_META_CACHE_FILE = STATE_DIR / "steam_meta_cache.json"
@@ -755,7 +757,7 @@ def send_windows_toast(title: str, body: str, launch_unelevated_fn=None) -> bool
         "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId).Show($toast)\n"
     )
     enc = base64.b64encode(ps.encode("utf-16le")).decode("ascii")
-    ps_exe = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+    ps_exe = gme_paths.POWERSHELL_EXE
     cmd_line = f'"{ps_exe}" -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand {enc}'
 
     if launch_unelevated_fn is not None:

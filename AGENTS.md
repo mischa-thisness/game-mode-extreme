@@ -14,10 +14,11 @@ Read [README.md](README.md) and [mcp/README.md](mcp/README.md) for architecture,
 - **Runtime Paths (Never Commit):**
   - Config: `%USERPROFILE%\.config\gaming-mode\config.json` (template: `config/config.example.json`)
   - State & Telemetry: `%USERPROFILE%\.local\state\gaming-mode\` (`watcher.log`, `active_live_session.json`, `steam_meta_cache.json`, `sessions/*.json`)
-  - Deployed Scripts: `%USERPROFILE%\.local\bin\` (synced via `scripts/sync-daemon.ps1`)
+  - Deployed Scripts: `%ProgramFiles%\GameModeExtreme\` (admin-only; deployed by `scripts/install.ps1` / `scripts/sync-daemon.ps1` from an elevated shell). The elevated daemon must never execute or import anything from a user-writable location; use `daemon/gme_paths.py` for helper and tool paths.
 - **Build & Test Commands:**
   - `dotnet build GameModeExtremeWin.csproj -c Release`
-  - `python -m py_compile daemon/gaming_mode_watcher.py daemon/gaming_telemetry_hw.py daemon/gaming_auto_classifier.py daemon/gme_agent_server.py mcp/game_mode_extreme_mcp.py`
+  - `python -m py_compile daemon/gaming_mode_watcher.py daemon/gaming_telemetry_hw.py daemon/gaming_auto_classifier.py daemon/gme_agent_server.py daemon/gme_paths.py mcp/game_mode_extreme_mcp.py`
+  - `python -m unittest discover -s tests`
   - `python mcp/game_mode_extreme_mcp.py --self-test` (100% isolated temp directory — zero mutation to user config or live hardware!)
 - **Security & Hardware Safety Rules:**
   - Never commit personal hostnames, IPs, serials, tokens, or hardcoded user paths.

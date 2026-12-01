@@ -1,0 +1,171 @@
+# Shared helpers for install.ps1 and sync-daemon.ps1 (dot-sourced; Windows PowerShell 5.1 compatible).
+#
+# The watcher task runs with the full administrator token. Everything it executes -- the Python
+# interpreter, the daemon modules and the PowerShell helpers -- must therefore live where only
+# administrators can write. These helpers pick that location and verify it.
+
+$script:GmeTaskName = "LegionGamingModeWatcher"
+
+# Every file the daemon needs at runtime. All of them are deployed into one admin-only directory.
+$script:GmeDaemonFiles = @(
+    "gme_paths.py",
+    "gaming_mode_watcher.py",
+    "gaming_telemetry_hw.py",
+    "gaming_auto_classifier.py",
+    "gme_agent_server.py",
+    "gaming_hw_helper.ps1",
+    "gaming_audio_helper.ps1",
+    "gaming-mode.ps1",
+    "gaming-mode.cmd"
+)
+
+# Principals that may hold write access to elevated code: SYSTEM, Administrators, TrustedInstaller,
+# and CREATOR OWNER (a placeholder that only ever resolves to whoever created a child object).
+$script:GmeTrustedSids = @(
+    "S-1-5-18",
+    "S-1-5-32-544",
+    "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
+    "S-1-3-0"
+)
+
+# WriteData/AddFile, AppendData/AddSubdirectory, DeleteChild, Delete, WriteDac, WriteOwner, GENERIC_WRITE, GENERIC_ALL
+$script:GmeWriteMask = 0x2 -bor 0x4 -bor 0x40 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x40000000 -bor 0x10000000
+
+function Get-GmeDefaultInstallDir {
+    Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)) "GameModeExtreme"
+}
+
+function Get-GmeLegacyBinDir {
+    Join-Path $env:USERPROFILE ".local\bin"
+}
+
+function Test-GmeAdministrator {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    ([Security.Principal.WindowsPrincipal]$identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+function Get-GmeAclProblems {
+    <#
+    .SYNOPSIS
+        Lists reasons why a non-administrator could replace or modify the given file or directory.
+    .DESCRIPTION
+        Checks the item and every parent directory up to (not including) the volume root: no junctions
+        or symbolic links, owner is a trusted principal, and no Allow entry that applies to the object
+        grants a write, delete or permission-change right to anyone else. Returns an empty array when
+        the path is admin-only.
+    #>
+    param([Parameter(Mandatory = $true)][string]$Path)
+
+    $problems = New-Object System.Collections.Generic.List[string]
+    $cur = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    while ($cur) {
+        $isDir = $cur -is [IO.DirectoryInfo]
+        if ($isDir -and $null -eq $cur.Parent) { break }
+        if ($cur.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            $problems.Add("$($cur.FullName): is a junction, symbolic link or app alias")
+        }
+        $acl = Get-Acl -LiteralPath $cur.FullName
+        $ownerSid = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+        if ($script:GmeTrustedSids -notcontains $ownerSid) {
+            $problems.Add("$($cur.FullName): owned by $($acl.Owner), who can rewrite its permissions")
+        }
+        foreach ($ace in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+            if ($ace.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
+            if ($ace.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) { continue }
+            $sid = $ace.IdentityReference.Value
+            if ($script:GmeTrustedSids -contains $sid) { continue }
+            if (([int]$ace.FileSystemRights -band $script:GmeWriteMask) -ne 0) {
+                $name = $sid
+                try { $name = $ace.IdentityReference.Translate([Security.Principal.NTAccount]).Value } catch { }
+                $problems.Add("$($cur.FullName): writable by $name")
+            }
+        }
+        if ($isDir) { $cur = $cur.Parent } else { $cur = $cur.Directory }
+    }
+    return ,$problems.ToArray()
+}
+
+function Assert-GmeAdminOnlyPath {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$What
+    )
+    $problems = Get-GmeAclProblems -Path $Path
+    if ($problems.Count -gt 0) {
+        throw ("$What '$Path' is not admin-only, so it must not be used by the elevated daemon:`n  " + ($problems -join "`n  "))
+    }
+}
+
+function Get-GmePythonCandidates {
+    # Nothing is executed here: candidates come from the machine-wide registry, Program Files and PATH.
+    $found = New-Object System.Collections.Generic.List[string]
+    foreach ($hive in @("HKLM:\SOFTWARE\Python\PythonCore", "HKLM:\SOFTWARE\WOW6432Node\Python\PythonCore")) {
+        if (-not (Test-Path $hive)) { continue }
+        $tags = Get-ChildItem $hive -ErrorAction SilentlyContinue | Sort-Object {
+            $v = $null
+            if ([version]::TryParse(($_.PSChildName -replace "-.*$", ""), [ref]$v)) { $v } else { [version]"0.0" }
+        } -Descending
+        foreach ($tag in $tags) {
+            $ip = Get-ItemProperty -Path (Join-Path $tag.PSPath "InstallPath") -ErrorAction SilentlyContinue
+            if (-not $ip) { continue }
+            if ($ip.WindowedExecutablePath) { $found.Add([string]$ip.WindowedExecutablePath) }
+            elseif ($ip.'(default)') { $found.Add((Join-Path ([string]$ip.'(default)') "pythonw.exe")) }
+        }
+    }
+    $pf = [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)
+    Get-ChildItem -Path (Join-Path $pf "Python3*\pythonw.exe") -ErrorAction SilentlyContinue |
+        Sort-Object FullName -Descending | ForEach-Object { $found.Add($_.FullName) }
+    Get-Command pythonw.exe -All -ErrorAction SilentlyContinue | ForEach-Object { $found.Add($_.Source) }
+    return ,@($found | Where-Object { $_ } | Select-Object -Unique)
+}
+
+function Resolve-GmePython {
+    <#
+    .SYNOPSIS
+        Returns the absolute path of a pythonw.exe that only administrators can modify.
+    #>
+    param([string]$PythonPath)
+
+    if ($PythonPath) { $candidates = @($PythonPath) } else { $candidates = Get-GmePythonCandidates }
+    $rejected = New-Object System.Collections.Generic.List[string]
+    foreach ($cand in $candidates) {
+        if (-not (Test-Path -LiteralPath $cand -PathType Leaf)) { continue }
+        $full = (Get-Item -LiteralPath $cand -Force).FullName
+        if ((Split-Path -Leaf $full) -ieq "python.exe") {
+            $w = Join-Path (Split-Path -Parent $full) "pythonw.exe"
+            if (Test-Path -LiteralPath $w -PathType Leaf) { $full = $w }
+        }
+        $problems = Get-GmeAclProblems -Path $full
+        if ($problems.Count -eq 0) { return $full }
+        $rejected.Add("$full ($($problems[0]))")
+    }
+    $msg = "No admin-only Python interpreter found. The elevated daemon must not run a per-user Python " +
+           "(for example under %LOCALAPPDATA% or the Microsoft Store alias), because any program running as you could replace it.`n" +
+           "Install Python for all users (python.org installer: 'Install for all users', or " +
+           "'winget install --scope machine Python.Python.3.12') or pass -PythonPath <...\pythonw.exe>."
+    if ($rejected.Count -gt 0) { $msg += "`nRejected:`n  " + ($rejected -join "`n  ") }
+    throw $msg
+}
+
+function Copy-GmeDaemonFiles {
+    param(
+        [Parameter(Mandatory = $true)][string]$SourceDir,
+        [Parameter(Mandatory = $true)][string]$InstallDir
+    )
+    New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+    Assert-GmeAdminOnlyPath -Path $InstallDir -What "Install directory"
+    foreach ($f in $script:GmeDaemonFiles) {
+        $src = Join-Path $SourceDir $f
+        if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { throw "Missing daemon file: $src" }
+        Copy-Item -LiteralPath $src -Destination (Join-Path $InstallDir $f) -Force
+        Write-Host "Deployed $f"
+    }
+    # Private TEMP for elevated PowerShell helpers (Add-Type compiles here instead of the user's %TEMP%).
+    New-Item -ItemType Directory -Force -Path (Join-Path $InstallDir "tmp") | Out-Null
+}
+
+function Get-GmeLegacyFiles {
+    $legacy = Get-GmeLegacyBinDir
+    $names = @($script:GmeDaemonFiles) + @("GameModeExtreme.exe")
+    return ,@($names | ForEach-Object { Join-Path $legacy $_ } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
+}

@@ -232,6 +232,7 @@ game-mode-extreme/
 │   ├── gaming_telemetry_hw.py      # NVML, NtQuerySystemInformation P/E/DPC, PresentMon ETW & wevtutil audit
 │   ├── gaming_hw_helper.ps1        # Lenovo EC WMI power/fan helper + NVAPI SetClockBoostTable VF voltage cap
 │   ├── gaming_audio_helper.ps1     # COM IMMDeviceEnumerator / IPolicyConfig multi-role audio helper
+│   ├── gme_paths.py                # Trusted install-dir / System32 paths for everything the daemon executes
 │   └── gaming-mode.ps1 / .cmd      # Zero-UAC Named Pipe CLI wrapper
 ├── mcp/
 │   ├── game_mode_extreme_mcp.py    # Universal zero-dep Python 3.9+ stdio & --http MCP server + --self-test
@@ -241,8 +242,10 @@ game-mode-extreme/
 ├── config/
 │   └── config.example.json         # Complete safe default ~/.config/gaming-mode/config.json template
 ├── scripts/
-│   ├── install.ps1                 # Deploy daemon, seed stock config, build WPF & optionally register task
-│   └── sync-daemon.ps1             # Sync daemon scripts between repo and %USERPROFILE%\.local\bin
+│   ├── install.ps1                 # Elevated installer: admin-only deploy, stock config, WPF build & task registration
+│   ├── sync-daemon.ps1             # Sync daemon scripts between repo and %ProgramFiles%\GameModeExtreme
+│   └── GmeInstall.Common.ps1       # Shared installer helpers (file list, admin-only ACL check, Python lookup)
+├── tests/                          # Stdlib unittest checks (python -m unittest discover -s tests)
 ├── .github/workflows/ci.yml        # Windows .NET 8 zero-warning build, Python syntax, --self-test & PII audit
 ├── llms.txt                        # Machine-readable AI discovery index
 ├── AGENTS.md                       # Developer & coding-agent workspace context
@@ -258,8 +261,8 @@ game-mode-extreme/
 
 ### Requirements
 - **OS:** Windows 11 (x64)
-- **Runtime:** Python 3.10+ (`pythonw.exe` on `PATH`, zero pip packages) and [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/8.0) (.NET 8 SDK to build from source)
-- **Elevation (background daemon):** Registering `\LegionGamingModeWatcher` with `RunLevel Highest` lets the WPF UI, `gaming-mode` CLI, and MCP server control display isolation, services, ETW telemetry, and hardware tuning with **zero UAC prompts**.
+- **Runtime:** Python 3.10+ **installed for all users** (e.g. `C:\Program Files\Python312`; zero pip packages) and [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/8.0) (.NET 8 SDK to build from source)
+- **Elevation (background daemon):** Registering `\LegionGamingModeWatcher` with `RunLevel Highest` lets the WPF UI, `gaming-mode` CLI, and MCP server control display isolation, services, ETW telemetry, and hardware tuning with **zero UAC prompts**. Because that task runs as administrator, the installer puts the daemon in `%ProgramFiles%\GameModeExtreme` and rejects a per-user Python or any other location that can be modified without elevation (see [SECURITY.md](SECURITY.md)).
 - **Optional Integrations (auto-detected, gracefully skipped if absent):**
   - **NVIDIA Driver (`nvml.dll`)** — GPU telemetry.
   - **[Lenovo Legion Toolkit](https://github.com/BartoszCichecki/LenovoLegionToolkit)** (`C:\Program Files\LenovoLegionToolkit\llt.exe` & `NvAPIWrapper.dll`) — power modes, Win-key/touchpad locks & NVAPI GPU OC.
@@ -272,16 +275,16 @@ game-mode-extreme/
 git clone https://github.com/mischa-thisness/game-mode-extreme.git
 cd game-mode-extreme
 
-# 2. Deploy daemon scripts to %USERPROFILE%\.local\bin, seed a safe stock config.json, and build publish\GameModeExtreme.exe
-.\scripts\install.ps1
-
-# 3. Register & start the elevated background daemon (run in Administrator PowerShell)
-.\scripts\install.ps1 -SkipBuild -RegisterTask
+# 2. In an Administrator PowerShell: build publish\GameModeExtreme.exe, deploy the daemon to
+#    %ProgramFiles%\GameModeExtreme, seed a safe stock config.json, then register & start the elevated daemon
+.\scripts\install.ps1 -RegisterTask
 ```
+
+`install.ps1` options: `-SkipBuild` (use an existing `publish\GameModeExtreme.exe`), `-PythonPath <...\pythonw.exe>` (pick the all-users interpreter yourself), `-InstallDir <dir>` (must be admin-only), `-RemoveLegacy` (delete the copies that 3.2.0 and earlier deployed to `%USERPROFILE%\.local\bin`). Re-running it upgrades in place and re-registers an existing task.
 
 > Or grab the prebuilt bundle from [Releases](https://github.com/mischa-thisness/game-mode-extreme/releases), extract it, and run `.\scripts\install.ps1 -SkipBuild -RegisterTask` from an elevated PowerShell window.
 
-Add `%USERPROFILE%\.local\bin` to your User `PATH`, then use the UI, CLI, or MCP:
+Add `%ProgramFiles%\GameModeExtreme` to your `PATH`, then use the UI, CLI, or MCP:
 
 ```powershell
 gaming-mode ui                 # Open native Windows 11 Control Center
@@ -312,9 +315,12 @@ dotnet publish -c Release -r win-x64 --self-contained false -p:PublishSingleFile
 # Run isolated 34-check MCP / REST / SSE / security self-test (zero mutation to real config or hardware)
 python mcp\game_mode_extreme_mcp.py --self-test
 
-# Sync daemon scripts between repo (daemon\) and live runtime (%USERPROFILE%\.local\bin)
-.\scripts\sync-daemon.ps1 -Direction pull                  # live -> repo (daemon scripts only)
-.\scripts\sync-daemon.ps1 -Direction deploy -RestartDaemon # repo -> live & restart \LegionGamingModeWatcher
+# Trusted-path checks for the elevated daemon (stdlib unittest, no daemon or hardware access)
+python -m unittest discover -s tests
+
+# Sync daemon scripts between repo (daemon\) and the installed copy (%ProgramFiles%\GameModeExtreme)
+.\scripts\sync-daemon.ps1 -Direction pull                  # installed -> repo (daemon scripts only)
+.\scripts\sync-daemon.ps1 -Direction deploy -RestartDaemon # repo -> installed & restart \LegionGamingModeWatcher (Administrator PowerShell)
 ```
 
 ---

@@ -19,13 +19,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import gme_paths
 import gaming_auto_classifier as auto_clf
 
 USERPROFILE = Path(os.environ.get("USERPROFILE") or str(Path.home()))
 SESSIONS_DIR = USERPROFILE / ".local" / "state" / "gaming-mode" / "sessions"
 BRIEF_FILE = USERPROFILE / ".local" / "state" / "gaming-mode" / "latest_ai_brief.md"
 LIVE_CHECKPOINT_FILE = USERPROFILE / ".local" / "state" / "gaming-mode" / "active_live_session.json"
-HW_HELPER_PS1 = str(USERPROFILE / ".local" / "bin" / "gaming_hw_helper.ps1")
+HW_HELPER_PS1 = gme_paths.HW_HELPER_PS1
 LLT_EXE = r"C:\Program Files\LenovoLegionToolkit\llt.exe"
 
 CREATE_NO_WINDOW = 0x08000000
@@ -205,9 +206,9 @@ class SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION(ctypes.Structure):
     ]
 
 
-def _run_hidden(cmd, timeout=12):
+def _run_hidden(cmd, timeout=12, env=None):
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, creationflags=CREATE_NO_WINDOW)
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, creationflags=CREATE_NO_WINDOW, env=env)
     except Exception:
         return None
 
@@ -454,7 +455,11 @@ class NvmlMonitor:
 
     def _init(self):
         try:
-            nv = ctypes.WinDLL("nvml.dll")
+            # Load by absolute path: a bare name would also be searched next to the interpreter.
+            nvml_path = gme_paths.find_nvml_dll()
+            if not nvml_path:
+                raise OSError("nvml.dll not found in System32 or the NVIDIA NVSMI directory")
+            nv = ctypes.WinDLL(nvml_path)
             nv.nvmlInit_v2.restype = ctypes.c_int
             nv.nvmlShutdown.restype = ctypes.c_int
             nv.nvmlDeviceGetHandleByIndex_v2.argtypes = [ctypes.c_uint, ctypes.POINTER(ctypes.c_void_p)]
@@ -1160,7 +1165,7 @@ class PresentMonCollector:
                 except Exception:
                     pass
                 try:
-                    _run_hidden(["taskkill.exe", "/F", "/PID", str(proc.pid)], timeout=4)
+                    _run_hidden([gme_paths.TASKKILL_EXE, "/F", "/PID", str(proc.pid)], timeout=4)
                 except Exception:
                     pass
         if self._exe_path:
@@ -1203,7 +1208,7 @@ def query_session_driver_errors(started_at_iso: str, ended_at_iso: str = "") -> 
             f"or (Provider[@Name='Display'] and EventID=4101)] "
             f"and System[TimeCreated[@SystemTime>='{start_utc}' and @SystemTime<='{end_utc}']]]"
         )
-        r_gpu = _run_hidden(["wevtutil.exe", "qe", "System", f"/q:{q_gpu}", "/f:xml"], timeout=5)
+        r_gpu = _run_hidden([gme_paths.WEVTUTIL_EXE, "qe", "System", f"/q:{q_gpu}", "/f:xml"], timeout=5)
         nv_cnt = 0
         tdr_cnt = 0
         if r_gpu and r_gpu.returncode == 0 and r_gpu.stdout:
@@ -1215,7 +1220,7 @@ def query_session_driver_errors(started_at_iso: str, ended_at_iso: str = "") -> 
             f"*[System[Provider[@Name='Microsoft-Windows-WHEA-Logger'] and (Level=1 or Level=2 or Level=3) "
             f"and TimeCreated[@SystemTime>='{start_utc}' and @SystemTime<='{end_utc}']]]"
         )
-        r_wh = _run_hidden(["wevtutil.exe", "qe", "System", f"/q:{q_whea}", "/f:xml"], timeout=5)
+        r_wh = _run_hidden([gme_paths.WEVTUTIL_EXE, "qe", "System", f"/q:{q_whea}", "/f:xml"], timeout=5)
         whea_cnt = 0
         if r_wh and r_wh.returncode == 0 and r_wh.stdout:
             whea_cnt = len(re.findall(r"<Event ", r_wh.stdout))
@@ -1236,8 +1241,8 @@ def query_session_driver_errors(started_at_iso: str, ended_at_iso: str = "") -> 
 def _call_hw_helper(args: list, timeout: int = 12) -> dict:
     if not os.path.exists(HW_HELPER_PS1):
         return {"ok": False, "error": "gaming_hw_helper.ps1 missing"}
-    cmd = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", HW_HELPER_PS1] + args
-    r = _run_hidden(cmd, timeout=timeout)
+    cmd = gme_paths.powershell_file_command(HW_HELPER_PS1, *args)
+    r = _run_hidden(cmd, timeout=timeout, env=gme_paths.powershell_child_env())
     if r and r.returncode == 0 and r.stdout.strip():
         try:
             return json.loads(r.stdout.strip().splitlines()[-1])

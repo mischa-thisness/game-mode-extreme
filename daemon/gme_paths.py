@@ -1,0 +1,130 @@
+"""
+Game Mode Extreme -- trusted locations for everything the elevated daemon executes or loads.
+
+The watcher runs with the full administrator token (Scheduled Task, RunLevel Highest), so nothing it
+executes may be resolved through a location a medium-integrity process can write to:
+
+  - Helper scripts are resolved from the daemon's own install directory (admin-only when installed
+    by scripts/install.ps1 under %ProgramFiles%\\GameModeExtreme), never from the user profile.
+  - Windows tools are called by absolute path. The System32 directory comes from the Win32 API, not
+    from %SystemRoot% / %windir% / %ComSpec% / PATH, which a user can override per-user.
+  - Elevated PowerShell children get a pinned PSModulePath / PATH (no per-user module directory) and,
+    when the install directory is protected, a TEMP directory below it, so Add-Type never compiles
+    through the user's writable %TEMP%.
+"""
+from __future__ import annotations
+
+import ctypes
+import os
+from pathlib import Path
+from typing import Dict, List, Optional
+
+INSTALL_DIR = Path(__file__).resolve().parent
+
+_CSIDL_PROGRAM_FILES = 0x0026
+_CSIDL_PROGRAM_FILESX86 = 0x002A
+
+
+def _system_directory() -> Path:
+    if os.name == "nt":
+        try:
+            buf = ctypes.create_unicode_buffer(260)
+            n = ctypes.windll.kernel32.GetSystemDirectoryW(buf, 260)
+            if 0 < n < 260:
+                return Path(buf.value)
+        except Exception:
+            pass
+    return Path(r"C:\Windows\System32")
+
+
+def _shell_folder(csidl: int, fallback: str) -> Path:
+    if os.name == "nt":
+        try:
+            buf = ctypes.create_unicode_buffer(260)
+            if ctypes.windll.shell32.SHGetFolderPathW(None, csidl, None, 0, buf) == 0 and buf.value:
+                return Path(buf.value)
+        except Exception:
+            pass
+    return Path(fallback)
+
+
+SYSTEM32 = _system_directory()
+WINDOWS_DIR = SYSTEM32.parent
+PROGRAM_FILES = _shell_folder(_CSIDL_PROGRAM_FILES, r"C:\Program Files")
+PROGRAM_FILES_X86 = _shell_folder(_CSIDL_PROGRAM_FILESX86, r"C:\Program Files (x86)")
+
+POWERSHELL_DIR = SYSTEM32 / "WindowsPowerShell" / "v1.0"
+POWERSHELL_EXE = str(POWERSHELL_DIR / "powershell.exe")
+CMD_EXE = str(SYSTEM32 / "cmd.exe")
+SC_EXE = str(SYSTEM32 / "sc.exe")
+SCHTASKS_EXE = str(SYSTEM32 / "schtasks.exe")
+TASKKILL_EXE = str(SYSTEM32 / "taskkill.exe")
+WEVTUTIL_EXE = str(SYSTEM32 / "wevtutil.exe")
+DISPLAYSWITCH_EXE = str(SYSTEM32 / "DisplaySwitch.exe")
+
+AUDIO_HELPER_PS1 = str(INSTALL_DIR / "gaming_audio_helper.ps1")
+HW_HELPER_PS1 = str(INSTALL_DIR / "gaming_hw_helper.ps1")
+
+
+def _is_under(path: Path, root: Path) -> bool:
+    p = os.path.normcase(os.path.abspath(str(path))).rstrip("\\/")
+    r = os.path.normcase(os.path.abspath(str(root))).rstrip("\\/")
+    return p == r or p.startswith(r + os.sep)
+
+
+def is_protected_location(path=None) -> bool:
+    """True when `path` (default: the install directory) lies below Program Files or the Windows
+    directory, whose default ACLs let only administrators / SYSTEM / TrustedInstaller write."""
+    target = Path(path) if path is not None else INSTALL_DIR
+    return any(_is_under(target, root) for root in (PROGRAM_FILES, PROGRAM_FILES_X86, WINDOWS_DIR))
+
+
+def powershell_file_command(script: str, *args: str) -> List[str]:
+    """Command line for running one of the bundled helper scripts with Windows PowerShell 5.1.
+
+    -ExecutionPolicy Bypass stays until the helpers are Authenticode-signed: the scripts are only ever
+    taken from INSTALL_DIR, so the policy is not what protects them -- the directory ACL is."""
+    return [POWERSHELL_EXE, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, *args]
+
+
+def _private_temp_dir() -> Optional[Path]:
+    if not is_protected_location(INSTALL_DIR):
+        return None
+    tmp = INSTALL_DIR / "tmp"
+    try:
+        tmp.mkdir(exist_ok=True)
+    except Exception:
+        return None
+    return tmp if tmp.is_dir() else None
+
+
+def powershell_child_env() -> Dict[str, str]:
+    """Environment for elevated PowerShell helper processes.
+
+    Windows PowerShell keeps a process-level PSModulePath that differs from the machine default, so
+    listing the system directory first drops the per-user Documents\\WindowsPowerShell\\Modules entry
+    that module auto-loading would otherwise search first."""
+    env = dict(os.environ)
+    env["PSModulePath"] = os.pathsep.join(
+        [str(POWERSHELL_DIR / "Modules"), str(PROGRAM_FILES / "WindowsPowerShell" / "Modules")]
+    )
+    env["PATH"] = os.pathsep.join(
+        [str(SYSTEM32), str(WINDOWS_DIR), str(SYSTEM32 / "Wbem"), str(POWERSHELL_DIR)]
+    )
+    tmp = _private_temp_dir()
+    if tmp is not None:
+        env["TEMP"] = str(tmp)
+        env["TMP"] = str(tmp)
+    return env
+
+
+def nvml_dll_candidates() -> List[Path]:
+    """Absolute locations of NVIDIA's nvml.dll (current drivers: System32; legacy drivers: NVSMI)."""
+    return [SYSTEM32 / "nvml.dll", PROGRAM_FILES / "NVIDIA Corporation" / "NVSMI" / "nvml.dll"]
+
+
+def find_nvml_dll() -> str:
+    for cand in nvml_dll_candidates():
+        if cand.is_file():
+            return str(cand)
+    return ""

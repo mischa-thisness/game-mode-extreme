@@ -34,15 +34,18 @@ from typing import Any, Dict, List, Optional, Tuple
 import urllib.error
 import urllib.request
 
-# Locate sibling daemon/ module (repo checkout) or deployed ~/.local/bin
+# Locate sibling daemon/ module (repo checkout) or the installed copy (%ProgramFiles%\GameModeExtreme)
 _THIS_FILE = Path(__file__).resolve()
 _CANDIDATE_DIRS = [
     _THIS_FILE.parent.parent / "daemon",
-    Path(os.environ.get("USERPROFILE") or str(Path.home())) / ".local" / "bin",
+    Path(os.environ.get("ProgramW6432") or os.environ.get("ProgramFiles") or r"C:\Program Files") / "GameModeExtreme",
 ]
 for _d in _CANDIDATE_DIRS:
-    if _d.exists() and str(_d) not in sys.path:
-        sys.path.insert(0, str(_d))
+    # First match wins, so a checkout always runs its own daemon modules rather than an installed copy.
+    if (_d / "gme_agent_server.py").exists():
+        if str(_d) not in sys.path:
+            sys.path.insert(0, str(_d))
+        break
 
 import gme_agent_server as core  # noqa: E402
 

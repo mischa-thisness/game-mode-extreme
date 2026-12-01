@@ -38,7 +38,11 @@ import winreg
 from datetime import datetime
 from pathlib import Path
 
+# The scheduled task starts Python isolated (-I), which keeps the script directory, PYTHON* variables
+# and the per-user site-packages off sys.path. Sibling modules are imported from the daemon's own
+# install directory only.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import gme_paths
 import gaming_telemetry_hw as hw
 import gaming_auto_classifier as auto_clf
 try:
@@ -71,7 +75,7 @@ SPACEWIN_EXE = str(USERPROFILE / "Projects" / "spacewin" / "publish" / "spacewin
 SPACEWIN_DAEMON_EXE = str(USERPROFILE / "Projects" / "spacewin" / "publish" / "spacewin-daemon.exe")
 ANTIGRAVITY_EXE = str(LOCALAPPDATA / "Programs" / "Antigravity" / "Antigravity.exe")
 ANTIGRAVITY_TRAY_PYW = str(USERPROFILE / ".gemini" / "antigravity" / "Start-AntigravityTray.pyw")
-AUDIO_HELPER_PS1 = str(USERPROFILE / ".local" / "bin" / "gaming_audio_helper.ps1")
+AUDIO_HELPER_PS1 = gme_paths.AUDIO_HELPER_PS1
 
 CREATE_NO_WINDOW = 0x08000000
 CREATE_NEW_PROCESS_GROUP = 0x00000200
@@ -343,7 +347,7 @@ def get_boot_epoch() -> int:
     return int((time.time() - uptime_sec) // 60) * 60
 
 
-def run_hidden(cmd, timeout=15):
+def run_hidden(cmd, timeout=15, env=None):
     try:
         return subprocess.run(
             cmd,
@@ -351,6 +355,7 @@ def run_hidden(cmd, timeout=15):
             text=True,
             timeout=timeout,
             creationflags=CREATE_NO_WINDOW,
+            env=env,
         )
     except Exception as e:
         log(f"WARN cmd failed {cmd}: {e}")
@@ -912,7 +917,7 @@ def set_display_external_only() -> bool:
     rc = user32.SetDisplayConfig(0, None, 0, None, SDC_APPLY | SDC_TOPOLOGY_EXTERNAL)
     if rc != 0:
         log(f"WARN SetDisplayConfig(EXTERNAL) rc={rc}, trying DisplaySwitch /external")
-        run_hidden([r"C:\Windows\System32\DisplaySwitch.exe", "/external"], timeout=10)
+        run_hidden([gme_paths.DISPLAYSWITCH_EXE, "/external"], timeout=10)
     time.sleep(0.8)
     after = query_active_displays()
     ext_active = any(d["is_external"] for d in after)
@@ -950,7 +955,7 @@ def set_display_extend(saved_ccd: dict = None) -> bool:
     rc = user32.SetDisplayConfig(0, None, 0, None, SDC_APPLY | SDC_TOPOLOGY_EXTEND)
     if rc != 0:
         log(f"WARN SetDisplayConfig(EXTEND) rc={rc}, trying DisplaySwitch /extend")
-        run_hidden([r"C:\Windows\System32\DisplaySwitch.exe", "/extend"], timeout=10)
+        run_hidden([gme_paths.DISPLAYSWITCH_EXE, "/extend"], timeout=10)
     time.sleep(0.8)
     after = query_active_displays()
     ext_active = any(d["is_external"] for d in after)
@@ -1050,13 +1055,7 @@ def inspect_audio_endpoints(cfg: dict) -> dict:
     if not os.path.exists(AUDIO_HELPER_PS1):
         return {"ok": False, "error": "gaming_audio_helper.ps1 missing"}
     r = run_hidden(
-        [
-            "powershell.exe",
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
+        gme_paths.powershell_file_command(
             AUDIO_HELPER_PS1,
             "-Action",
             "inspect",
@@ -1064,8 +1063,9 @@ def inspect_audio_endpoints(cfg: dict) -> dict:
             out_match,
             "-InMatch",
             in_match,
-        ],
+        ),
         timeout=10,
+        env=gme_paths.powershell_child_env(),
     )
     if r and r.returncode == 0 and r.stdout.strip():
         try:
@@ -1078,22 +1078,12 @@ def inspect_audio_endpoints(cfg: dict) -> dict:
 def set_audio_endpoints(out_id: str, in_id: str) -> dict:
     if not os.path.exists(AUDIO_HELPER_PS1) or (not out_id and not in_id):
         return {"ok": False, "out_ok": False, "in_ok": False}
-    cmd = [
-        "powershell.exe",
-        "-NoProfile",
-        "-NonInteractive",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-File",
-        AUDIO_HELPER_PS1,
-        "-Action",
-        "set",
-    ]
+    cmd = gme_paths.powershell_file_command(AUDIO_HELPER_PS1, "-Action", "set")
     if out_id:
         cmd.extend(["-OutId", out_id])
     if in_id:
         cmd.extend(["-InId", in_id])
-    r = run_hidden(cmd, timeout=10)
+    r = run_hidden(cmd, timeout=10, env=gme_paths.powershell_child_env())
     if r and r.returncode == 0 and r.stdout.strip():
         try:
             return json.loads(r.stdout.strip().splitlines()[-1])
@@ -1107,13 +1097,7 @@ def restore_audio_endpoints(saved_audio: dict) -> bool:
         return False
     dr = saved_audio.get("default_render") or {}
     dc = saved_audio.get("default_capture") or {}
-    cmd = [
-        "powershell.exe",
-        "-NoProfile",
-        "-NonInteractive",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-File",
+    cmd = gme_paths.powershell_file_command(
         AUDIO_HELPER_PS1,
         "-Action",
         "restore",
@@ -1123,8 +1107,8 @@ def restore_audio_endpoints(saved_audio: dict) -> bool:
         "-C0", (dc.get("role0") or {}).get("id", ""),
         "-C1", (dc.get("role1") or {}).get("id", ""),
         "-C2", (dc.get("role2") or {}).get("id", ""),
-    ]
-    r = run_hidden(cmd, timeout=10)
+    )
+    r = run_hidden(cmd, timeout=10, env=gme_paths.powershell_child_env())
     return bool(r and r.returncode == 0)
 
 
@@ -1250,17 +1234,17 @@ def enum_windows_for_pids(target_pids: set, visible_only: bool = True, class_fil
 
 
 def is_service_running(svc_name: str) -> bool:
-    r = run_hidden(["sc.exe", "query", svc_name], timeout=8)
+    r = run_hidden([gme_paths.SC_EXE, "query", svc_name], timeout=8)
     return bool(r and r.returncode == 0 and "RUNNING" in (r.stdout or ""))
 
 
 def stop_service(svc_name: str, wait_sec: float = 8.0) -> bool:
     if not is_service_running(svc_name):
         return False
-    run_hidden(["sc.exe", "stop", svc_name], timeout=10)
+    run_hidden([gme_paths.SC_EXE, "stop", svc_name], timeout=10)
     deadline = time.monotonic() + wait_sec
     while time.monotonic() < deadline:
-        r = run_hidden(["sc.exe", "query", svc_name], timeout=5)
+        r = run_hidden([gme_paths.SC_EXE, "query", svc_name], timeout=5)
         if r and "STOPPED" in (r.stdout or ""):
             return True
         time.sleep(0.35)
@@ -1269,11 +1253,11 @@ def stop_service(svc_name: str, wait_sec: float = 8.0) -> bool:
 
 def start_service(svc_name: str):
     if not is_service_running(svc_name):
-        run_hidden(["sc.exe", "start", svc_name], timeout=12)
+        run_hidden([gme_paths.SC_EXE, "start", svc_name], timeout=12)
 
 
 def is_scheduled_task_running(task_name: str) -> bool:
-    r = run_hidden(["schtasks.exe", "/Query", "/TN", task_name, "/FO", "LIST"], timeout=6)
+    r = run_hidden([gme_paths.SCHTASKS_EXE, "/Query", "/TN", task_name, "/FO", "LIST"], timeout=6)
     return bool(r and r.returncode == 0 and "Running" in (r.stdout or ""))
 
 
@@ -1281,15 +1265,15 @@ def stop_scheduled_task_and_exes(task_name: str, exe_names: set, procs: dict) ->
     present = bool(pids_by_name(procs, exe_names))
     if not present and not is_scheduled_task_running(task_name):
         return False
-    run_hidden(["schtasks.exe", "/End", "/TN", task_name], timeout=8)
+    run_hidden([gme_paths.SCHTASKS_EXE, "/End", "/TN", task_name], timeout=8)
     time.sleep(0.3)
     for exe in exe_names:
-        run_hidden(["taskkill.exe", "/F", "/IM", exe], timeout=6)
+        run_hidden([gme_paths.TASKKILL_EXE, "/F", "/IM", exe], timeout=6)
     return True
 
 
 def start_scheduled_task(task_name: str):
-    run_hidden(["schtasks.exe", "/Run", "/TN", task_name], timeout=10)
+    run_hidden([gme_paths.SCHTASKS_EXE, "/Run", "/TN", task_name], timeout=10)
 
 
 def kill_process_tree_by_names(root_names: set, procs: dict, graceful_close: bool = False, wait_sec: float = 2.0) -> bool:
@@ -1311,10 +1295,10 @@ def kill_process_tree_by_names(root_names: set, procs: dict, graceful_close: boo
 
     cur = snapshot_processes()
     for pid in (roots & set(cur.keys())):
-        run_hidden(["taskkill.exe", "/F", "/T", "/PID", str(pid)], timeout=8)
+        run_hidden([gme_paths.TASKKILL_EXE, "/F", "/T", "/PID", str(pid)], timeout=8)
     cur2 = snapshot_processes()
     for pid in (all_pids & set(cur2.keys())):
-        run_hidden(["taskkill.exe", "/F", "/PID", str(pid)], timeout=5)
+        run_hidden([gme_paths.TASKKILL_EXE, "/F", "/PID", str(pid)], timeout=5)
     return True
 
 
@@ -1353,7 +1337,7 @@ def stop_chrome_gracefully(procs: dict) -> dict:
         time.sleep(0.25)
 
     if pids_by_name(snapshot_processes(), {"chrome.exe"}):
-        run_hidden(["taskkill.exe", "/F", "/IM", "chrome.exe"], timeout=8)
+        run_hidden([gme_paths.TASKKILL_EXE, "/F", "/IM", "chrome.exe"], timeout=8)
 
     return {"was_running": True, "had_visible_windows": had_visible}
 
@@ -1871,8 +1855,8 @@ class GamingModeEngine:
 
         # 3. Hex (~3 GB VRAM)
         if hex_running:
-            run_hidden(["schtasks.exe", "/End", "/TN", r"\Hex-Elevated"], timeout=6)
-            run_hidden(["taskkill.exe", "/F", "/IM", "hex.exe"], timeout=6)
+            run_hidden([gme_paths.SCHTASKS_EXE, "/End", "/TN", r"\Hex-Elevated"], timeout=6)
+            run_hidden([gme_paths.TASKKILL_EXE, "/F", "/IM", "hex.exe"], timeout=6)
             rec["hex_stopped"] = True
 
         # 4. ApolloService (guarded against active Artemis/SudoVDA stream)
@@ -1882,7 +1866,7 @@ class GamingModeEngine:
             elif is_service_running("ApolloService"):
                 rec["apollo_stopped"] = stop_service("ApolloService")
                 if pids_by_name(snapshot_processes(), {"sunshine.exe"}):
-                    run_hidden(["taskkill.exe", "/F", "/IM", "sunshine.exe"], timeout=6)
+                    run_hidden([gme_paths.TASKKILL_EXE, "/F", "/IM", "sunshine.exe"], timeout=6)
 
         # 5. Elevated Tray Tools (via schtasks /End to suppress RestartOnFailure)
         if act.get("stop_warpkm", True):
@@ -1898,7 +1882,7 @@ class GamingModeEngine:
             rec["pixelwin_stopped"] = stop_scheduled_task_and_exes(r"\PixelWin-Tray", {"pixelwin.exe"}, procs)
 
         if not is_multitask and pids_by_name(procs, {"gamemodeextreme.exe"}):
-            run_hidden(["taskkill.exe", "/F", "/IM", "GameModeExtreme.exe"], timeout=5)
+            run_hidden([gme_paths.TASKKILL_EXE, "/F", "/IM", "GameModeExtreme.exe"], timeout=5)
 
         if act.get("stop_beam", True):
             rec["beam_stopped"] = stop_scheduled_task_and_exes(r"\BeamWin-Tray", {"beamwin.exe"}, procs)
@@ -1930,20 +1914,21 @@ class GamingModeEngine:
         if act.get("stop_powertoys", True):
             pt_exes = {info["name"] for info in procs.values() if info["name"].startswith("powertoys")}
             if pt_exes:
-                run_hidden(["schtasks.exe", "/End", "/TN", rf"\PowerToys\Autorun for {USERNAME}"], timeout=6)
+                run_hidden([gme_paths.SCHTASKS_EXE, "/End", "/TN", rf"\PowerToys\Autorun for {USERNAME}"], timeout=6)
                 rec["powertoys_stopped"] = kill_process_tree_by_names(pt_exes, procs)
 
         if act.get("stop_spacewin", True):
             if pids_by_name(procs, {"spacewin-daemon.exe", "spacewin.exe"}) or is_scheduled_task_running(r"\SpaceWin-Tray"):
                 if os.path.exists(SPACEWIN_EXE):
-                    run_hidden([SPACEWIN_EXE, "quit"], timeout=4)
+                    # SpaceWin lives in the user profile: ask it to quit at medium integrity, never elevated.
+                    launch_unelevated(SPACEWIN_EXE, f'"{SPACEWIN_EXE}" quit', hide_window=True)
                     time.sleep(0.3)
                 stop_scheduled_task_and_exes(r"\SpaceWin-Tray", {"spacewin-daemon.exe", "spacewin.exe"}, snapshot_processes())
                 rec["spacewin_stopped"] = True
 
         if act.get("stop_raycast", True):
             if pids_by_name(procs, {"raycast.exe", "raycast.uiaccess.exe"}):
-                run_hidden(["schtasks.exe", "/End", "/TN", r"\Raycast\Raycast Open at Login"], timeout=6)
+                run_hidden([gme_paths.SCHTASKS_EXE, "/End", "/TN", r"\Raycast\Raycast Open at Login"], timeout=6)
                 rec["raycast_stopped"] = kill_process_tree_by_names({"raycast.exe", "raycast.uiaccess.exe"}, procs)
 
         if act.get("stop_1password", True):
@@ -1967,19 +1952,19 @@ class GamingModeEngine:
             rec["wsearch_stopped"] = stop_service("WSearch")
 
         if act.get("stop_adb", True) and pids_by_name(procs, {"adb.exe"}):
-            run_hidden(["taskkill.exe", "/F", "/IM", "adb.exe"], timeout=6)
+            run_hidden([gme_paths.TASKKILL_EXE, "/F", "/IM", "adb.exe"], timeout=6)
             rec["adb_stopped"] = True
 
         if act.get("stop_cross_device", True) and pids_by_name(procs, {"crossdeviceresume.exe"}):
-            run_hidden(["taskkill.exe", "/F", "/IM", "CrossDeviceResume.exe"], timeout=6)
+            run_hidden([gme_paths.TASKKILL_EXE, "/F", "/IM", "CrossDeviceResume.exe"], timeout=6)
             rec["cross_device_stopped"] = True
 
         # 8. Antigravity Ecosystem LAST
         if act.get("stop_antigravity", True):
             if is_scheduled_task_running(r"\Antigravity-Tray"):
-                run_hidden(["schtasks.exe", "/End", "/TN", r"\Antigravity-Tray"], timeout=6)
+                run_hidden([gme_paths.SCHTASKS_EXE, "/End", "/TN", r"\Antigravity-Tray"], timeout=6)
             if is_scheduled_task_running(r"\AntigravityPeerMesh"):
-                run_hidden(["schtasks.exe", "/End", "/TN", r"\AntigravityPeerMesh"], timeout=8)
+                run_hidden([gme_paths.SCHTASKS_EXE, "/End", "/TN", r"\AntigravityPeerMesh"], timeout=8)
                 rec["peermesh_stopped"] = True
             procs_now = snapshot_processes()
             if pids_by_name(procs_now, {"antigravity.exe"}):
@@ -2174,7 +2159,7 @@ class GamingModeEngine:
                 start_scheduled_task(rf"\PowerToys\Autorun for {USERNAME}")
                 restored.append("powertoys")
             if saved.get("spacewin_stopped"):
-                rc_task = run_hidden(["schtasks.exe", "/Query", "/TN", r"\SpaceWin-Tray"], timeout=5)
+                rc_task = run_hidden([gme_paths.SCHTASKS_EXE, "/Query", "/TN", r"\SpaceWin-Tray"], timeout=5)
                 if rc_task.returncode == 0:
                     start_scheduled_task(r"\SpaceWin-Tray")
                 elif os.path.exists(SPACEWIN_DAEMON_EXE):
@@ -2184,11 +2169,11 @@ class GamingModeEngine:
                 start_scheduled_task(r"\Raycast\Raycast Open at Login")
                 restored.append("raycast")
             if saved.get("onepassword_stopped") and os.path.exists(ONEPASSWORD_EXE):
-                cmd_exe = r"C:\Windows\System32\cmd.exe"
+                cmd_exe = gme_paths.CMD_EXE
                 launch_unelevated(cmd_exe, f'cmd.exe /c start "" "{ONEPASSWORD_EXE}" --silent', hide_window=True)
                 restored.append("1password")
             if saved.get("beeper_stopped") and os.path.exists(BEEPER_EXE):
-                cmd_exe = r"C:\Windows\System32\cmd.exe"
+                cmd_exe = gme_paths.CMD_EXE
                 launch_unelevated(
                     cmd_exe,
                     f'cmd.exe /c start "" "{BEEPER_EXE}"',
@@ -2209,7 +2194,7 @@ class GamingModeEngine:
                 start_scheduled_task(r"\AntigravityPeerMesh")
                 restored.append("peermesh")
             if saved.get("antigravity_stopped"):
-                rc_ag = run_hidden(["schtasks.exe", "/Query", "/TN", r"\Antigravity-Tray"], timeout=5)
+                rc_ag = run_hidden([gme_paths.SCHTASKS_EXE, "/Query", "/TN", r"\Antigravity-Tray"], timeout=5)
                 if rc_ag and rc_ag.returncode == 0:
                     start_scheduled_task(r"\Antigravity-Tray")
                     restored.append("antigravity(tray)")
@@ -2807,6 +2792,15 @@ def main():
         mutex = kernel32.CreateMutexW(None, False, MUTEX_NAME)
         if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
             return
+
+        if not gme_paths.is_protected_location():
+            log(
+                f"WARN daemon code runs from {gme_paths.INSTALL_DIR}, which is outside Program Files. "
+                "Anything able to write there runs with this process's privileges; "
+                "install with scripts\\install.ps1 (see SECURITY.md)."
+            )
+        if not sys.flags.isolated:
+            log("WARN Python is not running in isolated mode (-I); re-run scripts\\install.ps1 to update the task.")
 
         engine = GamingModeEngine()
         ipc_thread = threading.Thread(target=run_ipc_server, args=(engine,), daemon=True)

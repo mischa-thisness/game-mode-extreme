@@ -3,28 +3,23 @@ param(
     [ValidateSet("pull", "deploy")]
     [string]$Direction,
     [switch]$RestartDaemon,
-    [switch]$IncludeConfig
+    [switch]$IncludeConfig,
+    [string]$InstallDir
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot "GmeInstall.Common.ps1")
+
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $daemonDir = Join-Path $repoRoot "daemon"
-$liveBin = Join-Path $env:USERPROFILE ".local\bin"
-$files = @(
-    "gaming_mode_watcher.py",
-    "gaming_telemetry_hw.py",
-    "gaming_auto_classifier.py",
-    "gme_agent_server.py",
-    "gaming_hw_helper.ps1",
-    "gaming_audio_helper.ps1",
-    "gaming-mode.ps1",
-    "gaming-mode.cmd"
-)
+if (-not $InstallDir) { $InstallDir = Get-GmeDefaultInstallDir }
+$InstallDir = [IO.Path]::GetFullPath($InstallDir)
+$files = $script:GmeDaemonFiles
 
 if ($Direction -eq "pull") {
     New-Item -ItemType Directory -Force -Path $daemonDir | Out-Null
     foreach ($f in $files) {
-        $src = Join-Path $liveBin $f
+        $src = Join-Path $InstallDir $f
         if (Test-Path $src) {
             Copy-Item $src (Join-Path $daemonDir $f) -Force
             Write-Host "Pulled $f"
@@ -40,18 +35,16 @@ if ($Direction -eq "pull") {
         }
     }
 } else {
-    New-Item -ItemType Directory -Force -Path $liveBin | Out-Null
-    foreach ($f in $files) {
-        $src = Join-Path $daemonDir $f
-        if (Test-Path $src) {
-            Copy-Item $src (Join-Path $liveBin $f) -Force
-            Write-Host "Deployed $f"
-        }
+    if (-not (Test-GmeAdministrator)) {
+        Write-Error "Deploying to '$InstallDir' requires an elevated Administrator PowerShell session."
+        exit 1
     }
+    Copy-GmeDaemonFiles -SourceDir $daemonDir -InstallDir $InstallDir
     if ($RestartDaemon) {
-        schtasks.exe /End /TN "\LegionGamingModeWatcher" 2>$null
+        $schtasks = Join-Path ([Environment]::SystemDirectory) "schtasks.exe"
+        & $schtasks /End /TN "\$($script:GmeTaskName)" 2>$null
         Start-Sleep -Seconds 1
-        schtasks.exe /Run /TN "\LegionGamingModeWatcher"
-        Write-Host "Restarted \LegionGamingModeWatcher"
+        & $schtasks /Run /TN "\$($script:GmeTaskName)"
+        Write-Host "Restarted \$($script:GmeTaskName)"
     }
 }
