@@ -11,6 +11,9 @@ All notable changes to **Game Mode Extreme** are documented in this file.
 
 - **Secret hygiene in CI:** the audit step now fails on token/private-key patterns and on a non-empty `agent_remote_token` (or `agent_allow_oc: true`) in `config/config.example.json`, and a `gitleaks` job scans the pushed commits. Release builds map the project directory to `/_/` (`PathMap`), so the exe no longer embeds the build machine's user-profile path.
 
+### Fixed
+- **Python 3.12 is the one supported floor (was documented as 3.9+/3.10+):** on older interpreters `daemon/gme_agent_server.py` failed to compile, the watcher swallowed that error and ran without MCP / REST / SSE, and `mcp/game_mode_extreme_mcp.py` crashed on import. Now `scripts/install.ps1` refuses an interpreter older than 3.12 (existing installs on 3.10/3.11: install Python 3.12+ for all users, then re-run `scripts\install.ps1 -RegisterTask`), the watcher writes the import traceback and an unsupported-version warning to `watcher.log`, the MCP script exits with a one-line version message, the offending f-string is gone, CI runs on Python 3.12 and 3.13, and `pyproject.toml` declares `requires-python`.
+
 ### Changed
 - **`scripts/sync-daemon.ps1` is deploy-only:** `-Direction pull` and `-IncludeConfig` are gone, so installed files and the live `config.json` can no longer overwrite tracked files (`config/config.example.json` in particular). `-ExportConfig` writes a copy with tokens/secrets blanked to the git-ignored `config/config.local.json`.
 - **Development mode:** `scripts/dev-run.ps1` runs the watcher straight from the checkout (helpers are resolved beside the Python modules), so no copy step or second source of truth is needed.

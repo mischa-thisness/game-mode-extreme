@@ -45,7 +45,7 @@ Unlike Windows' built-in Game Mode (which defers updates and gives OS scheduling
 
 - **AI-Native / Full MCP Controllability (Zero Dependencies):**
   - **Embedded Streamable HTTP MCP (`http://127.0.0.1:18440/mcp`):** Built directly into `\LegionGamingModeWatcher` (`daemon/gme_agent_server.py`, pure Python stdlib, zero pip installs) — connect Claude Code, Cursor, Antigravity, Codex, VS Code, Windsurf, or OpenAI Agents in one line.
-  - **Universal Stdio & Standalone HTTP MCP (`mcp/game_mode_extreme_mcp.py`):** Zero-dependency Python 3.9+ stdlib server with full Named Pipe & offline fallback (`config.json`, live/historical sessions, and real 3-Layer Auto-Classifier), `--http`, `--print-config`, and isolated 34-check `--self-test` — PLUS native zero-Python `GameModeExtreme.exe --mcp` & `--mcp-config` on Windows.
+  - **Universal Stdio & Standalone HTTP MCP (`mcp/game_mode_extreme_mcp.py`):** Zero-dependency Python 3.12+ stdlib server with full Named Pipe & offline fallback (`config.json`, live/historical sessions, and real 3-Layer Auto-Classifier), `--http`, `--print-config`, and isolated 34-check `--self-test` — PLUS native zero-Python `GameModeExtreme.exe --mcp` & `--mcp-config` on Windows.
   - **10 Read & Write Tools + 4 Live Resources + 3 Prompts:** Inspect live PresentMon ETW FPS/1%-lows/flip health & NVML/EC telemetry, switch modes (`full` / `light_multitask` / `bypass` / `disengage`), manage per-game profiles, classify executables through the real 3-Layer Auto-Classifier, customize service pause policies, and audit `nvlddmkm` / Display-4101 TDR / WHEA driver stability.
   - **Local REST API v1 + OpenAPI 3.1 + Live SSE + AI Discovery:** `/api/v1/*`, `/openapi.json`, `/.well-known/agent.json`, `/api/v1/events` SSE stream, repo-root [llms.txt](llms.txt), [AGENTS.md](AGENTS.md), and portable [skills/game-mode-extreme/SKILL.md](skills/game-mode-extreme/SKILL.md).
   - **Defense-in-Depth Hardware Safety Guardrails:** Loopback-only (`127.0.0.1`) default, browser `Origin:` CSRF rejection (`403`), `Cache-Control: no-store`, constant-time Bearer token auth, master kill switch (`agent_mcp_enabled` -> `503`), automatic secret redaction, and strict `agent_allow_oc: false` default + `confirm: true` + hard clock/voltage/wattage ceilings.
@@ -101,7 +101,7 @@ For **VS Code** (`.vscode/mcp.json`), use:
 ```
 
 **Option B — Stdio MCP (Claude Desktop / Offline Fallback / Zero-Python Windows):**
-- **Python 3.9+ stdlib** (zero pip packages; proxies `:18440/mcp` with full Named Pipe & offline fallback):
+- **Python 3.12+ stdlib** (zero pip packages; proxies `:18440/mcp` with full Named Pipe & offline fallback):
   ```json
   {
     "mcpServers": {
@@ -236,7 +236,7 @@ game-mode-extreme/
 │   ├── gme_safe_io.py              # Junction/symlink-safe writes into the user-owned config & state folders
 │   └── gaming-mode.ps1 / .cmd      # Zero-UAC Named Pipe CLI wrapper
 ├── mcp/
-│   ├── game_mode_extreme_mcp.py    # Universal zero-dep Python 3.9+ stdio & --http MCP server + --self-test
+│   ├── game_mode_extreme_mcp.py    # Universal zero-dep Python 3.12+ stdio & --http MCP server + --self-test
 │   └── README.md                   # MCP client setup, tool/resource/prompt specs, REST/SSE & guardrails
 ├── skills/
 │   └── game-mode-extreme/SKILL.md  # Drop-in portable cross-agent skill definition
@@ -264,7 +264,7 @@ game-mode-extreme/
 
 ### Requirements
 - **OS:** Windows 11 (x64)
-- **Runtime:** Python 3.10+ **installed for all users** (e.g. `C:\Program Files\Python312`; zero pip packages) and [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/8.0) (.NET 8 SDK to build from source)
+- **Runtime:** Python 3.12 or newer **installed for all users** (e.g. `C:\Program Files\Python312`; zero pip packages; the installer refuses older versions, and after upgrading or removing that Python you re-run `scripts\install.ps1 -RegisterTask` so the task points at the new interpreter) and [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/8.0) (.NET 8 SDK to build from source)
 - **Elevation (background daemon):** Registering `\LegionGamingModeWatcher` with `RunLevel Highest` lets the WPF UI, `gaming-mode` CLI, and MCP server control display isolation, services, ETW telemetry, and hardware tuning with **zero UAC prompts**. Because that task runs as administrator, the installer puts the daemon in `%ProgramFiles%\GameModeExtreme` and rejects a per-user Python or any other location that can be modified without elevation (see [SECURITY.md](SECURITY.md)).
 - **Optional Integrations (auto-detected, gracefully skipped if absent):**
   - **NVIDIA Driver (`nvml.dll`)** — GPU telemetry.

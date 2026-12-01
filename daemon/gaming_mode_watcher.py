@@ -46,10 +46,13 @@ import gme_paths
 import gme_safe_io as safe_io
 import gaming_telemetry_hw as hw
 import gaming_auto_classifier as auto_clf
+_AGENT_IMPORT_ERROR = ""
 try:
     import gme_agent_server as agent_srv
 except Exception:
+    # The daemon keeps running without MCP/REST/SSE; main() writes the reason to watcher.log.
     agent_srv = None
+    _AGENT_IMPORT_ERROR = traceback.format_exc()
 
 # ---------------------------------------------------------------------------
 # Paths & Constants
@@ -2799,6 +2802,14 @@ def main():
             )
         if not sys.flags.isolated:
             log("WARN Python is not running in isolated mode (-I); re-run scripts\\install.ps1 to update the task.")
+        floor_problem = gme_paths.python_floor_problem()
+        if floor_problem:
+            log(f"WARN {floor_problem} Install a newer Python for all users and re-run scripts\\install.ps1.")
+        if agent_srv is None:
+            log(
+                "ERROR embedded MCP / REST / SSE agent server is disabled: importing gme_agent_server failed.\n"
+                + (_AGENT_IMPORT_ERROR or "(no traceback captured)")
+            )
 
         engine = GamingModeEngine()
         ipc_thread = threading.Thread(target=run_ipc_server, args=(engine,), daemon=True)

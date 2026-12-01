@@ -1,6 +1,6 @@
 """
 Game Mode Extreme v3.2 — Embedded Streamable HTTP MCP, REST API v1, OpenAPI 3.1,
-Agent Discovery Manifest & Live SSE Server (pure Python 3.9+ stdlib, zero pip deps).
+Agent Discovery Manifest & Live SSE Server (pure Python 3.12+ stdlib, zero pip deps).
 
 Runs cleanly in two modes:
   1. Embedded daemon thread inside gaming_mode_watcher.py (default 127.0.0.1:18440)
@@ -2134,6 +2134,9 @@ class GmeAgentController:
         if name == "diagnose-frame-pacing":
             sid = str(a.get("session_id") or "").strip()
             target_desc = f"session '{sid}'" if sid else "the live or most recent session"
+            # Built outside the f-string below: quotes and backslashes inside a replacement field are a
+            # SyntaxError before Python 3.12, which would hide the version message from older interpreters.
+            session_call = f'mode="get", session_id="{sid}"' if sid else 'mode="current"'
             return {
                 "description": f"Diagnose PresentMon ETW frame pacing and latency for {target_desc}.",
                 "messages": [
@@ -2143,7 +2146,7 @@ class GmeAgentController:
                             "type": "text",
                             "text": (
                                 f"Diagnose frame pacing, stutters, and input latency for {target_desc}.\n"
-                                f"1. Call gme_live_session({'mode=\"get\", session_id=\"' + sid + '\"' if sid else 'mode=\"current\"'}).\n"
+                                f"1. Call gme_live_session({session_call}).\n"
                                 "2. Call gme_telemetry to check current NVML power limit, thermals, P-core peak, and DPC/ISR%.\n"
                                 "3. Check avg FPS vs 1%/0.1% lows, GPU Busy vs CPU Busy, Independent Flip %, tearing/VRR, and stutter %.\n"
                                 "4. Produce concrete, evidence-based recommendations (in-game frame cap/Reflex, fullscreen mode, services policy, or CPU/GPU tuning)."

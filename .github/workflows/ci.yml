@@ -29,6 +29,12 @@ jobs:
 
   build-and-test:
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # First entry is the supported floor (MIN_PYTHON in daemon/gme_paths.py); test every version the docs claim.
+        python-version: ["3.12", "3.13"]
+    name: build-and-test (Python ${{ matrix.python-version }})
 
     steps:
       - name: Checkout repository
@@ -39,10 +45,10 @@ jobs:
         with:
           dotnet-version: "8.0.x"
 
-      - name: Setup Python 3.12
+      - name: Setup Python ${{ matrix.python-version }}
         uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
 
       - name: Build GameModeExtremeWin (Release, zero warnings)
         run: dotnet build GameModeExtremeWin.csproj -c Release -warnaserror
@@ -51,7 +57,7 @@ jobs:
         run: |
           python -m py_compile daemon/gaming_mode_watcher.py daemon/gaming_telemetry_hw.py daemon/gaming_auto_classifier.py daemon/gme_agent_server.py daemon/gme_paths.py daemon/gme_safe_io.py mcp/game_mode_extreme_mcp.py
 
-      - name: Run stdlib unit tests (trusted paths & link-safe file I/O of the elevated daemon)
+      - name: Run stdlib unit tests (trusted paths, link-safe file I/O, Python floor)
         run: python -m unittest discover -s tests -v
 
       - name: Run isolated MCP / REST / SSE / Security self-test

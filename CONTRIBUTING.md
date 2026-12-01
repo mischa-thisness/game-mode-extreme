@@ -5,7 +5,7 @@ Contributions, bug reports, hardware compatibility improvements, and documentati
 ## Development Prerequisites (Windows 11 x64)
 
 - [.NET 8 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/8.0) (for building `GameModeExtremeWin.csproj`)
-- Python 3.10+ (zero third-party `pip` packages — pure standard library only)
+- Python 3.12+ (zero third-party `pip` packages — pure standard library only; CI runs every check on 3.12 and 3.13)
 - PowerShell 5.1+ / PowerShell 7+
 
 ## Local Build & Verification Checklist
@@ -28,7 +28,7 @@ python -m unittest discover -s tests
 
 ## Coding & Safety Standards
 
-1. **Zero External Python Dependencies:** Keep `daemon/*.py` and `mcp/*.py` strictly on Python 3.9+ stdlib so installation stays instant and self-contained.
+1. **Zero External Python Dependencies:** Keep `daemon/*.py` and `mcp/*.py` strictly on the Python stdlib so installation stays instant and self-contained. The floor is Python 3.12 (`MIN_PYTHON` in `daemon/gme_paths.py`): do not use newer syntax or APIs, and raise the floor in one commit across `gme_paths.py`, `scripts/GmeInstall.Common.ps1`, `pyproject.toml`, the CI matrix and the docs (`tests/test_python_floor.py` checks that they agree).
 2. **Never Commit Live Config or Secrets:** `config/config.example.json` must keep an empty `agent_remote_token` and `agent_allow_oc: false`; CI asserts this, scans every file for token/key patterns and runs gitleaks on the pushed commits. Use `scripts\sync-daemon.ps1 -ExportConfig` if you need a (scrubbed, git-ignored) copy of your own config next to the repo.
 3. **Never Hardcode Personal Data:** Do not commit personal hostnames, LAN/Tailscale IPs, device serial numbers, emails, tokens, or `C:\Users\<name>` paths. Always derive runtime paths from `%USERPROFILE%` / `Path.home()` and externalize user settings to `~/.config/gaming-mode/config.json`.
 4. **Preserve Hardware Safety Ceilings:** Keep `gpu_oc_enabled: false`, `custom_power_limits_enabled: false`, `lock_vram_p0: false`, and `agent.agent_allow_oc: false` as defaults in `config/config.example.json` and code defaults.

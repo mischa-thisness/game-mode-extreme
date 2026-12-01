@@ -1,0 +1,7 @@
+# Tooling metadata only: Game Mode Extreme is not a pip package (install with scripts\install.ps1).
+# requires-python tells linters, type checkers and uv which Python the code must run on.
+# Keep it in sync with MIN_PYTHON in daemon/gme_paths.py (tests/test_python_floor.py checks this).
+[project]
+name = "game-mode-extreme"
+dynamic = ["version"]
+requires-python = ">=3.12"

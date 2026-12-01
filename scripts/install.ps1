@@ -9,13 +9,17 @@
     4. Registers & starts the elevated \LegionGamingModeWatcher Scheduled Task with -RegisterTask.
        An existing task is always re-registered so that it points at the admin-only copy.
 
-    The task runs an all-users Python by absolute path in isolated mode (-I). A per-user Python is
-    rejected: the daemon runs with full administrator rights, so nothing it executes may be writable
-    without elevation (see SECURITY.md).
+    The task runs an all-users Python (3.12 or newer) by absolute path in isolated mode (-I). A per-user
+    Python is rejected: the daemon runs with full administrator rights, so nothing it executes may be
+    writable without elevation (see SECURITY.md). Older Python versions are rejected as well.
+
+    The interpreter is looked up and checked again on every run that (re-)registers the task, so re-run
+    this script after upgrading or removing Python: the task stores the interpreter's absolute path.
 .PARAMETER InstallDir
     Target directory. Must be writable by administrators only; the installer refuses anything else.
 .PARAMETER PythonPath
-    pythonw.exe to register instead of the auto-detected all-users interpreter. Must be admin-only too.
+    pythonw.exe to register instead of the auto-detected all-users interpreter. Must be admin-only and
+    Python 3.12 or newer too.
 .PARAMETER RemoveLegacy
     Delete the daemon files that earlier versions deployed to %USERPROFILE%\.local\bin.
 #>
@@ -44,7 +48,7 @@ if (-not (Test-GmeAdministrator)) {
 $existingTask = Get-ScheduledTask -TaskName $script:GmeTaskName -ErrorAction SilentlyContinue
 $registerNow = [bool]$RegisterTask -or [bool]$existingTask
 
-# Resolve the interpreter before touching anything, so a missing all-users Python aborts cleanly.
+# Resolve the interpreter before touching anything, so a missing or too old all-users Python aborts cleanly.
 $pythonw = $null
 if ($registerNow) {
     $pythonw = Resolve-GmePython -PythonPath $PythonPath

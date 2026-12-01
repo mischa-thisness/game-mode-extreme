@@ -6,6 +6,9 @@
 
 $script:GmeTaskName = "LegionGamingModeWatcher"
 
+# Oldest Python the daemon supports and CI tests. Keep in sync with MIN_PYTHON in daemon\gme_paths.py.
+$script:GmeMinPython = [version]"3.12"
+
 # Every file the daemon needs at runtime. All of them are deployed into one admin-only directory.
 $script:GmeDaemonFiles = @(
     "gme_paths.py",
@@ -120,10 +123,45 @@ function Get-GmePythonCandidates {
     return ,@($found | Where-Object { $_ } | Select-Object -Unique)
 }
 
+function Get-GmePythonVersion {
+    <#
+    .SYNOPSIS
+        Version of the interpreter that owns the given pythonw.exe, or $null when it cannot be determined.
+    .DESCRIPTION
+        Call this only for an interpreter that already passed the admin-only check: it runs the
+        console python.exe beside pythonw.exe (isolated, -I) when that file is admin-only as well,
+        and otherwise falls back to the version resource of the executable.
+    #>
+    param([Parameter(Mandatory = $true)][string]$PythonwPath)
+
+    $console = Join-Path (Split-Path -Parent $PythonwPath) "python.exe"
+    if ((Test-Path -LiteralPath $console -PathType Leaf) -and (Get-GmeAclProblems -Path $console).Count -eq 0) {
+        try {
+            $out = & $console -I -c "import sys; print('%d.%d.%d' % sys.version_info[:3])" 2>$null
+            $parsed = $null
+            $text = ([string]($out | Select-Object -First 1)).Trim()
+            if ($LASTEXITCODE -eq 0 -and [version]::TryParse($text, [ref]$parsed)) { return $parsed }
+        } catch { }
+    }
+    $info = (Get-Item -LiteralPath $PythonwPath -Force).VersionInfo
+    if ($info -and $info.FileMajorPart -ge 2) {
+        return New-Object System.Version -ArgumentList $info.FileMajorPart, $info.FileMinorPart
+    }
+    return $null
+}
+
+function Test-GmePythonVersion {
+    # True when the version meets the floor. Only major.minor is compared.
+    param([version]$Version)
+    if (-not $Version) { return $false }
+    return (New-Object System.Version -ArgumentList $Version.Major, $Version.Minor) -ge $script:GmeMinPython
+}
+
 function Resolve-GmePython {
     <#
     .SYNOPSIS
-        Returns the absolute path of a pythonw.exe that only administrators can modify.
+        Returns the absolute path of a pythonw.exe that only administrators can modify and that is
+        at least Python $script:GmeMinPython.
     #>
     param([string]$PythonPath)
 
@@ -137,10 +175,20 @@ function Resolve-GmePython {
             if (Test-Path -LiteralPath $w -PathType Leaf) { $full = $w }
         }
         $problems = Get-GmeAclProblems -Path $full
-        if ($problems.Count -eq 0) { return $full }
-        $rejected.Add("$full ($($problems[0]))")
+        if ($problems.Count -gt 0) {
+            $rejected.Add("$full ($($problems[0]))")
+            continue
+        }
+        $version = Get-GmePythonVersion -PythonwPath $full
+        if (Test-GmePythonVersion -Version $version) { return $full }
+        if ($version) {
+            $rejected.Add("$full (Python $($version.Major).$($version.Minor) is older than $script:GmeMinPython)")
+        } else {
+            $rejected.Add("$full (could not determine the Python version)")
+        }
     }
-    $msg = "No admin-only Python interpreter found. The elevated daemon must not run a per-user Python " +
+    $msg = "No usable Python interpreter found. Game Mode Extreme needs Python $script:GmeMinPython or newer, installed for all users. " +
+           "The elevated daemon must not run a per-user Python " +
            "(for example under %LOCALAPPDATA% or the Microsoft Store alias), because any program running as you could replace it.`n" +
            "Install Python for all users (python.org installer: 'Install for all users', or " +
            "'winget install --scope machine Python.Python.3.12') or pass -PythonPath <...\pythonw.exe>."

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 game_mode_extreme_mcp.py — Universal Zero-Dependency Stdio & HTTP MCP Server
-for Game Mode Extreme v3.2 (pure Python 3.9+ stdlib, zero pip packages).
+for Game Mode Extreme v3.2 (pure Python 3.12+ stdlib, zero pip packages).
 
 Modes:
   1. Default (stdio MCP):
@@ -46,6 +46,14 @@ for _d in _CANDIDATE_DIRS:
         if str(_d) not in sys.path:
             sys.path.insert(0, str(_d))
         break
+
+import gme_paths  # noqa: E402
+
+_floor_problem = gme_paths.python_floor_problem()
+if _floor_problem:
+    # Checked before the agent server is imported, so an old interpreter gets this line, not a traceback.
+    sys.stderr.write(f"game_mode_extreme_mcp: {_floor_problem}\n")
+    sys.exit(2)
 
 import gme_agent_server as core  # noqa: E402
 

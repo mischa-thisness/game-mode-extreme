@@ -16,10 +16,27 @@ from __future__ import annotations
 
 import ctypes
 import os
+import sys
 from pathlib import Path
 from typing import Dict, List, Optional
 
 INSTALL_DIR = Path(__file__).resolve().parent
+
+# Oldest Python the daemon and the MCP server support, and the oldest one CI runs. Keep in sync with
+# $script:GmeMinPython (scripts/GmeInstall.Common.ps1), requires-python (pyproject.toml), the CI matrix
+# and the docs; tests/test_python_floor.py compares them.
+MIN_PYTHON = (3, 12)
+
+
+def python_floor_problem(version_info=None) -> str:
+    """Empty string when the interpreter is supported, otherwise a one-line explanation."""
+    vi = tuple(sys.version_info if version_info is None else version_info)
+    if vi[:2] >= MIN_PYTHON:
+        return ""
+    return (
+        f"Python {vi[0]}.{vi[1]} is not supported: Game Mode Extreme needs Python "
+        f"{MIN_PYTHON[0]}.{MIN_PYTHON[1]} or newer (running {sys.executable})."
+    )
 
 _CSIDL_PROGRAM_FILES = 0x0026
 _CSIDL_PROGRAM_FILESX86 = 0x002A

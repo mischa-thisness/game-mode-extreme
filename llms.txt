@@ -5,7 +5,7 @@
 ## Quick AI Agent Connection
 
 - **Streamable HTTP MCP (embedded in daemon, zero pip deps):** `http://127.0.0.1:18440/mcp`
-- **Stdio MCP (Python 3.9+ stdlib, zero pip deps, offline fallback):** `python mcp/game_mode_extreme_mcp.py`
+- **Stdio MCP (Python 3.12+ stdlib, zero pip deps, offline fallback):** `python mcp/game_mode_extreme_mcp.py`
 - **Stdio MCP (Windows native, zero Python):** `GameModeExtreme.exe --mcp`
 - **OpenAPI 3.1 Schema:** `http://127.0.0.1:18440/openapi.json`
 - **Live SSE State Stream:** `http://127.0.0.1:18440/api/v1/events`

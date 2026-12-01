@@ -3,7 +3,7 @@
 **Game Mode Extreme** ships as a **first-class, zero-cloud, AI-agent-native gaming optimization platform** on Windows 11. Whenever the background daemon (`\LegionGamingModeWatcher`) or standalone HTTP bridge is running, it exposes:
 
 - **Embedded Streamable HTTP MCP:** `POST http://127.0.0.1:18440/mcp` (pure Python stdlib, zero pip dependencies)
-- **Universal Stdio & HTTP MCP:** `python mcp/game_mode_extreme_mcp.py` (Python 3.9+ stdlib, proxies `:18440/mcp` with full Named Pipe & offline config/session/classifier fallback; supports `--http`, `--print-config`, and isolated `--self-test`)
+- **Universal Stdio & HTTP MCP:** `python mcp/game_mode_extreme_mcp.py` (Python 3.12+ stdlib, proxies `:18440/mcp` with full Named Pipe & offline config/session/classifier fallback; supports `--http`, `--print-config`, and isolated `--self-test`)
 - **Windows Native Zero-Python Stdio MCP:** `GameModeExtreme.exe --mcp` (built right into the `.NET 8` WPF executable)
 - **Local REST API v1 + OpenAPI 3.1:** `GET http://127.0.0.1:18440/openapi.json` & `/api/v1/*`
 - **Live Server-Sent Events (SSE):** `GET http://127.0.0.1:18440/api/v1/events`
@@ -41,7 +41,7 @@ Works with **Antigravity, Cursor, Claude Code, Codex, Windsurf, and OpenAI Agent
 
 ### Option B — Stdio MCP (Claude Desktop / Offline Fallback / Zero-Python Windows)
 
-**Python 3.9+ stdlib (zero pip packages, works even when daemon is stopped):**
+**Python 3.12+ stdlib (zero pip packages, works even when daemon is stopped; older interpreters exit with a version message):**
 ```json
 {
   "mcpServers": {

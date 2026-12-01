@@ -10,7 +10,7 @@ Read [README.md](README.md) and [mcp/README.md](mcp/README.md) for architecture,
   - **3-Layer Auto-Classifier (`daemon/gaming_auto_classifier.py`):** Layer 1 offline disk/binary fingerprinting (< 5 ms), Layer 2 async Steam Store metadata cache, Layer 3 post-session telemetry self-correction + WinRT Toast.
   - **Hardware & ETW Telemetry (`daemon/gaming_telemetry_hw.py`):** In-process `nvml.dll`, `NtQuerySystemInformation` hybrid P/E-core + DPC sampler, zero-injection E-core-pinned PresentMon ETW collector, dynamic Steam library discovery, and `wevtutil` TDR/WHEA stability audit.
   - **Hardware & Audio Helpers (`daemon/gaming_hw_helper.ps1`, `daemon/gaming_audio_helper.ps1`):** Lenovo `LENOVO_OTHER_METHOD` WMI triple-fan/power limits, NVAPI `SetClockBoostTable` flat VF-curve voltage cap, and COM CoreAudio multi-role switching.
-  - **AI / MCP (`mcp/game_mode_extreme_mcp.py`, `mcp/README.md`, `skills/game-mode-extreme/SKILL.md`, `llms.txt`):** Universal zero-dependency Python 3.9+ stdio & `--http` MCP server with full offline/IPC fallback, `--print-config`, and isolated `--self-test`.
+  - **AI / MCP (`mcp/game_mode_extreme_mcp.py`, `mcp/README.md`, `skills/game-mode-extreme/SKILL.md`, `llms.txt`):** Universal zero-dependency Python 3.12+ stdio & `--http` MCP server with full offline/IPC fallback, `--print-config`, and isolated `--self-test`.
 - **Runtime Paths (Never Commit):**
   - Config: `%USERPROFILE%\.config\gaming-mode\config.json` (template: `config/config.example.json`)
   - State & Telemetry: `%USERPROFILE%\.local\state\gaming-mode\` (`watcher.log`, `active_live_session.json`, `steam_meta_cache.json`, `sessions/*.json`)
