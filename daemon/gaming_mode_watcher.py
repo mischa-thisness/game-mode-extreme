@@ -43,6 +43,7 @@ from pathlib import Path
 # install directory only.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gme_paths
+import gme_safe_io as safe_io
 import gaming_telemetry_hw as hw
 import gaming_auto_classifier as auto_clf
 try:
@@ -289,8 +290,13 @@ iphlpapi.GetExtendedTcpTable.argtypes = [
 ]
 iphlpapi.GetExtendedTcpTable.restype = wintypes.DWORD
 
-LOG_DIR.mkdir(parents=True, exist_ok=True)
-CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+# These directories belong to the user while this process runs elevated: every write below goes
+# through gme_safe_io, which refuses junctions / symbolic links instead of following them.
+for _user_dir in (LOG_DIR, CONFIG_DIR):
+    try:
+        safe_io.ensure_dir(_user_dir)
+    except OSError:
+        pass
 _log_lock = threading.Lock()
 
 
@@ -299,13 +305,7 @@ def log(msg: str):
     line = f"[{ts}] {msg}\n"
     with _log_lock:
         try:
-            if LOG_FILE.exists() and LOG_FILE.stat().st_size > 512 * 1024:
-                LOG_FILE.write_text(
-                    LOG_FILE.read_text(encoding="utf-8", errors="ignore")[-128 * 1024:],
-                    encoding="utf-8",
-                )
-            with LOG_FILE.open("a", encoding="utf-8") as f:
-                f.write(line)
+            safe_io.append_text(LOG_FILE, line, rotate_bytes=512 * 1024, keep_bytes=128 * 1024)
         except Exception:
             pass
 
@@ -324,7 +324,7 @@ def load_config() -> dict:
             log(f"WARN invalid config.json, using defaults: {e}")
     else:
         try:
-            CONFIG_FILE.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+            safe_io.write_text_atomic(CONFIG_FILE, json.dumps(cfg, indent=2))
         except Exception:
             pass
     return cfg
@@ -332,10 +332,8 @@ def load_config() -> dict:
 
 def save_config_atomic(cfg: dict) -> bool:
     try:
-        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        tmp = CONFIG_FILE.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        tmp.replace(CONFIG_FILE)
+        safe_io.ensure_dir(CONFIG_DIR)
+        safe_io.write_text_atomic(CONFIG_FILE, json.dumps(cfg, indent=2, ensure_ascii=False) + "\n")
         return True
     except Exception as e:
         log(f"WARN failed to save config.json: {e}")
@@ -1590,7 +1588,7 @@ class GamingModeEngine:
         self.state["manual_suppressed"] = self.manual_suppressed
         self.state["updated_at"] = datetime.now().isoformat()
         try:
-            STATE_FILE.write_text(json.dumps(self.state, indent=2), encoding="utf-8")
+            safe_io.write_text_atomic(STATE_FILE, json.dumps(self.state, indent=2))
         except Exception as e:
             log(f"WARN failed to write state: {e}")
 

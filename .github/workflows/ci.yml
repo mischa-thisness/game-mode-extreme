@@ -32,9 +32,9 @@ jobs:
 
       - name: Verify Python syntax (daemon & MCP)
         run: |
-          python -m py_compile daemon/gaming_mode_watcher.py daemon/gaming_telemetry_hw.py daemon/gaming_auto_classifier.py daemon/gme_agent_server.py daemon/gme_paths.py mcp/game_mode_extreme_mcp.py
+          python -m py_compile daemon/gaming_mode_watcher.py daemon/gaming_telemetry_hw.py daemon/gaming_auto_classifier.py daemon/gme_agent_server.py daemon/gme_paths.py daemon/gme_safe_io.py mcp/game_mode_extreme_mcp.py
 
-      - name: Run stdlib unit tests (trusted paths of the elevated daemon)
+      - name: Run stdlib unit tests (trusted paths & link-safe file I/O of the elevated daemon)
         run: python -m unittest discover -s tests -v
 
       - name: Run isolated MCP / REST / SSE / Security self-test

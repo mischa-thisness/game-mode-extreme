@@ -9,6 +9,7 @@ $script:GmeTaskName = "LegionGamingModeWatcher"
 # Every file the daemon needs at runtime. All of them are deployed into one admin-only directory.
 $script:GmeDaemonFiles = @(
     "gme_paths.py",
+    "gme_safe_io.py",
     "gaming_mode_watcher.py",
     "gaming_telemetry_hw.py",
     "gaming_auto_classifier.py",

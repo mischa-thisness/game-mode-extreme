@@ -20,6 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gme_paths
+import gme_safe_io as safe_io
 import gaming_auto_classifier as auto_clf
 
 USERPROFILE = Path(os.environ.get("USERPROFILE") or str(Path.home()))
@@ -127,7 +128,10 @@ LIGHT_MULTITASK_TUNING = {
     "pin_launchers_to_ecores": False,
 }
 
-SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
+try:
+    safe_io.ensure_dir(SESSIONS_DIR)  # user-owned directory: never created through a junction / symlink
+except OSError:
+    pass
 
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
@@ -1765,9 +1769,7 @@ class SessionFlightRecorder:
                     "started_at": self._meta.get("started_at", ""),
                     "samples": self._samples[-3600:],
                 }
-            tmp = LIVE_CHECKPOINT_FILE.with_suffix(".tmp")
-            tmp.write_text(json.dumps(payload), encoding="utf-8")
-            tmp.replace(LIVE_CHECKPOINT_FILE)
+            safe_io.write_text_atomic(LIVE_CHECKPOINT_FILE, json.dumps(payload))
         except Exception:
             pass
 
@@ -1974,11 +1976,13 @@ class SessionFlightRecorder:
         report = self._build_report(samples, is_live=False)
         slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", report["game_name"]).strip("_")[:40] or "session"
         out_path = SESSIONS_DIR / f"{report['id']}_{slug}.json"
-        out_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+        safe_io.ensure_dir(SESSIONS_DIR)
+        safe_io.write_text_atomic(out_path, json.dumps(report, indent=2))
         files = sorted(SESSIONS_DIR.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
         for old in files[max(5, int(max_saved)):]:
             try:
-                old.unlink()
+                # Deletes only inside the real sessions directory; a junctioned one is refused.
+                safe_io.unlink(old)
             except Exception:
                 pass
         return str(out_path)
@@ -1994,8 +1998,7 @@ class SessionFlightRecorder:
                 samples = list(self._samples)
             if not discard:
                 try:
-                    if LIVE_CHECKPOINT_FILE.exists():
-                        LIVE_CHECKPOINT_FILE.unlink()
+                    safe_io.unlink(LIVE_CHECKPOINT_FILE)
                 except Exception:
                     pass
             if discard or not samples:

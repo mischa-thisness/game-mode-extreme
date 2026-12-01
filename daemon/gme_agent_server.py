@@ -40,6 +40,7 @@ if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
 import gaming_auto_classifier as auto_clf
+import gme_safe_io as safe_io
 
 try:
     if os.name == "nt":
@@ -294,10 +295,9 @@ def load_config_file() -> Dict[str, Any]:
 def save_config_file(cfg: Dict[str, Any]) -> bool:
     path = get_config_file()
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        tmp.replace(path)
+        # The embedded server runs elevated on a user-owned directory: no junction / symlink following.
+        safe_io.ensure_dir(path.parent)
+        safe_io.write_text_atomic(path, json.dumps(cfg, indent=2, ensure_ascii=False) + "\n")
         return True
     except Exception:
         return False

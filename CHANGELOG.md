@@ -7,6 +7,7 @@ All notable changes to **Game Mode Extreme** are documented in this file.
 ### Security
 - **Elevated daemon moved to an admin-only install (breaking for existing installs):** `scripts/install.ps1` now must run elevated, deploys the daemon, helpers and CLI to `%ProgramFiles%\GameModeExtreme` instead of `%USERPROFILE%\.local\bin`, verifies that the target and the Python interpreter are writable by administrators only, and registers `\LegionGamingModeWatcher` with the interpreter's absolute path, `-I` and the install directory as working directory. A per-user Python is rejected; install Python for all users. An existing task is re-registered automatically; old copies in `.local\bin` are reported (delete them or pass `-RemoveLegacy`) and the `PATH` entry must be changed to the new directory.
 - The daemon resolves its helpers from its own directory (`daemon/gme_paths.py`), calls Windows tools and `nvml.dll` by absolute path, runs PowerShell helpers with a system-only `PSModulePath`/`PATH` and a private `TEMP`, and no longer runs the SpaceWin `quit` command elevated.
+- **Link-safe writes in user-owned folders (`daemon/gme_safe_io.py`):** the elevated daemon no longer follows junctions, symbolic links or hard links when it writes `config.json`, the state file, `watcher.log`, the live checkpoint, session reports and the Steam metadata cache, or when it prunes old sessions. A config or state directory that is itself a junction/symlink (or sits on a `subst`/mapped drive) is now refused instead of written through.
 
 ## [v3.2.0] — 2026-11-30
 

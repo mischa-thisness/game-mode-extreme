@@ -17,12 +17,12 @@ Before opening a pull request, run all checks below and ensure zero warnings and
 dotnet build GameModeExtremeWin.csproj -c Release
 
 # 2. Verify Python syntax across daemon and MCP server
-python -m py_compile daemon\gaming_mode_watcher.py daemon\gaming_telemetry_hw.py daemon\gaming_auto_classifier.py daemon\gme_agent_server.py daemon\gme_paths.py mcp\game_mode_extreme_mcp.py
+python -m py_compile daemon\gaming_mode_watcher.py daemon\gaming_telemetry_hw.py daemon\gaming_auto_classifier.py daemon\gme_agent_server.py daemon\gme_paths.py daemon\gme_safe_io.py mcp\game_mode_extreme_mcp.py
 
 # 3. Run isolated 34-check MCP/REST/SSE/security self-test (never touches your real config or GPU)
 python mcp\game_mode_extreme_mcp.py --self-test
 
-# 4. Run the stdlib unit tests (trusted paths of the elevated daemon)
+# 4. Run the stdlib unit tests (trusted paths and link-safe file I/O of the elevated daemon)
 python -m unittest discover -s tests
 ```
 
@@ -32,7 +32,7 @@ python -m unittest discover -s tests
 2. **Never Hardcode Personal Data:** Do not commit personal hostnames, LAN/Tailscale IPs, device serial numbers, emails, tokens, or `C:\Users\<name>` paths. Always derive runtime paths from `%USERPROFILE%` / `Path.home()` and externalize user settings to `~/.config/gaming-mode/config.json`.
 3. **Preserve Hardware Safety Ceilings:** Keep `gpu_oc_enabled: false`, `custom_power_limits_enabled: false`, `lock_vram_p0: false`, and `agent.agent_allow_oc: false` as defaults in `config/config.example.json` and code defaults.
 4. **PowerShell 5.1 Compatibility:** Avoid unescaped non-ASCII punctuation in `.ps1` files without UTF-8 BOM so Windows PowerShell 5.1 parses them cleanly.
-5. **Nothing User-Writable Runs Elevated:** The daemon runs as administrator. Resolve helper scripts and Windows tools through `daemon/gme_paths.py` (install directory and absolute System32 paths), never through `PATH`, `%USERPROFILE%` or a bare executable name, and start anything that lives in the user profile with `launch_unelevated`.
+5. **Nothing User-Writable Runs Elevated:** The daemon runs as administrator. Resolve helper scripts and Windows tools through `daemon/gme_paths.py` (install directory and absolute System32 paths), never through `PATH`, `%USERPROFILE%` or a bare executable name, and start anything that lives in the user profile with `launch_unelevated`. Write, rename or delete files in the user-owned config/state directories only through `daemon/gme_safe_io.py`, which never follows junctions or symbolic links.
 6. **Non-Destructive Testing:** Tests must run inside isolated temporary directories (`GME_CONFIG_DIR`, `GME_STATE_DIR`, `GME_SKIP_PIPE=1`, `GME_SKIP_HARDWARE=1`) without mutating live system state or hardware.
 
 ## License

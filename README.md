@@ -233,6 +233,7 @@ game-mode-extreme/
 │   ├── gaming_hw_helper.ps1        # Lenovo EC WMI power/fan helper + NVAPI SetClockBoostTable VF voltage cap
 │   ├── gaming_audio_helper.ps1     # COM IMMDeviceEnumerator / IPolicyConfig multi-role audio helper
 │   ├── gme_paths.py                # Trusted install-dir / System32 paths for everything the daemon executes
+│   ├── gme_safe_io.py              # Junction/symlink-safe writes into the user-owned config & state folders
 │   └── gaming-mode.ps1 / .cmd      # Zero-UAC Named Pipe CLI wrapper
 ├── mcp/
 │   ├── game_mode_extreme_mcp.py    # Universal zero-dep Python 3.9+ stdio & --http MCP server + --self-test
@@ -315,7 +316,7 @@ dotnet publish -c Release -r win-x64 --self-contained false -p:PublishSingleFile
 # Run isolated 34-check MCP / REST / SSE / security self-test (zero mutation to real config or hardware)
 python mcp\game_mode_extreme_mcp.py --self-test
 
-# Trusted-path checks for the elevated daemon (stdlib unittest, no daemon or hardware access)
+# Trusted-path and link-safe file I/O checks for the elevated daemon (stdlib unittest, temp dirs only)
 python -m unittest discover -s tests
 
 # Sync daemon scripts between repo (daemon\) and the installed copy (%ProgramFiles%\GameModeExtreme)

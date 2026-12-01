@@ -34,6 +34,7 @@ import time
 import urllib.request
 
 import gme_paths
+import gme_safe_io as safe_io
 
 USERPROFILE = Path(os.environ.get("USERPROFILE") or str(Path.home()))
 STATE_DIR = USERPROFILE / ".local" / "state" / "gaming-mode"
@@ -207,10 +208,8 @@ def _load_steam_meta_cache() -> dict:
 def _save_steam_meta_cache(cache: dict):
     with _meta_lock:
         try:
-            STATE_DIR.mkdir(parents=True, exist_ok=True)
-            tmp = STEAM_META_CACHE_FILE.with_suffix(".tmp")
-            tmp.write_text(json.dumps(cache, indent=2, ensure_ascii=False), encoding="utf-8")
-            tmp.replace(STEAM_META_CACHE_FILE)
+            safe_io.ensure_dir(STATE_DIR)
+            safe_io.write_text_atomic(STEAM_META_CACHE_FILE, json.dumps(cache, indent=2, ensure_ascii=False))
         except Exception:
             pass
 
