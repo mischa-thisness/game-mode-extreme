@@ -1,9 +1,23 @@
+<#
+.SYNOPSIS
+    Deploys the daemon from this checkout to the installed copy. One-way: repo -> install directory.
+.DESCRIPTION
+    The repository is the only source of truth. This script copies daemon\* into the admin-only install
+    directory (default: %ProgramFiles%\GameModeExtreme) and optionally restarts the watcher task.
+    It needs an elevated Administrator PowerShell.
+
+    There is no "pull": never edit the installed copy, edit the checkout and deploy. To iterate without
+    deploying, use scripts\dev-run.ps1, which runs the watcher straight from the checkout.
+
+    -ExportConfig writes a copy of your live config.json with all token/secret/password values blanked
+    to config\config.local.json, which is git-ignored. Nothing is ever written to config.example.json.
+.PARAMETER Direction
+    Accepted for old command lines only. "deploy" is the default and the only supported value.
+#>
 param(
-    [Parameter(Mandatory = $true)]
-    [ValidateSet("pull", "deploy")]
-    [string]$Direction,
+    [string]$Direction = "deploy",
     [switch]$RestartDaemon,
-    [switch]$IncludeConfig,
+    [switch]$ExportConfig,
     [string]$InstallDir
 )
 
@@ -12,39 +26,54 @@ $ErrorActionPreference = 'Stop'
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $daemonDir = Join-Path $repoRoot "daemon"
-if (-not $InstallDir) { $InstallDir = Get-GmeDefaultInstallDir }
-$InstallDir = [IO.Path]::GetFullPath($InstallDir)
-$files = $script:GmeDaemonFiles
 
-if ($Direction -eq "pull") {
-    New-Item -ItemType Directory -Force -Path $daemonDir | Out-Null
-    foreach ($f in $files) {
-        $src = Join-Path $InstallDir $f
-        if (Test-Path $src) {
-            Copy-Item $src (Join-Path $daemonDir $f) -Force
-            Write-Host "Pulled $f"
+if ($Direction -ne "deploy") {
+    Write-Error ("-Direction '$Direction' is not supported. Copying the installed files (or the live config) back over " +
+        "tracked files was removed: the repository is the only source of truth. Use '-Direction deploy', " +
+        "scripts\dev-run.ps1 for development, or -ExportConfig for a scrubbed, git-ignored config copy.")
+    exit 1
+}
+
+function Clear-GmeSecrets($node) {
+    if ($node -is [System.Management.Automation.PSCustomObject]) {
+        foreach ($prop in @($node.PSObject.Properties)) {
+            if ($prop.Name -match '(?i)token|secret|password|passwd|api_?key') {
+                if ($prop.Value -is [string]) { $prop.Value = "" } else { $prop.Value = $null }
+            } else {
+                Clear-GmeSecrets $prop.Value
+            }
         }
+    } elseif ($node -is [System.Collections.IEnumerable] -and $node -isnot [string]) {
+        foreach ($item in $node) { Clear-GmeSecrets $item }
     }
-    if ($IncludeConfig) {
-        $cfgSrc = Join-Path $env:USERPROFILE ".config\gaming-mode\config.json"
-        if (Test-Path $cfgSrc) {
-            $cfgDir = Join-Path $repoRoot "config"
-            New-Item -ItemType Directory -Force -Path $cfgDir | Out-Null
-            Copy-Item $cfgSrc (Join-Path $cfgDir "config.example.json") -Force
-            Write-Host "Pulled config.example.json"
-        }
-    }
-} else {
-    if (-not (Test-GmeAdministrator)) {
-        Write-Error "Deploying to '$InstallDir' requires an elevated Administrator PowerShell session."
+}
+
+if ($ExportConfig) {
+    $cfgSrc = Join-Path $env:USERPROFILE ".config\gaming-mode\config.json"
+    if (-not (Test-Path -LiteralPath $cfgSrc)) {
+        Write-Error "No live config found at $cfgSrc"
         exit 1
     }
-    Copy-GmeDaemonFiles -SourceDir $daemonDir -InstallDir $InstallDir
-    if ($RestartDaemon) {
-        $schtasks = Join-Path ([Environment]::SystemDirectory) "schtasks.exe"
-        & $schtasks /End /TN "\$($script:GmeTaskName)" 2>$null
-        Start-Sleep -Seconds 1
-        & $schtasks /Run /TN "\$($script:GmeTaskName)"
-        Write-Host "Restarted \$($script:GmeTaskName)"
-    }
+    $cfg = Get-Content -LiteralPath $cfgSrc -Raw -Encoding UTF8 | ConvertFrom-Json
+    Clear-GmeSecrets $cfg
+    $out = Join-Path $repoRoot "config\config.local.json"
+    $cfg | ConvertTo-Json -Depth 32 | Set-Content -LiteralPath $out -Encoding UTF8
+    Write-Host "Exported scrubbed config to $out (git-ignored; it still contains your device names and profiles)"
+    exit 0
+}
+
+if (-not $InstallDir) { $InstallDir = Get-GmeDefaultInstallDir }
+$InstallDir = [IO.Path]::GetFullPath($InstallDir)
+
+if (-not (Test-GmeAdministrator)) {
+    Write-Error "Deploying to '$InstallDir' requires an elevated Administrator PowerShell session."
+    exit 1
+}
+Copy-GmeDaemonFiles -SourceDir $daemonDir -InstallDir $InstallDir
+if ($RestartDaemon) {
+    $schtasks = Join-Path ([Environment]::SystemDirectory) "schtasks.exe"
+    & $schtasks /End /TN "\$($script:GmeTaskName)" 2>$null
+    Start-Sleep -Seconds 1
+    & $schtasks /Run /TN "\$($script:GmeTaskName)"
+    Write-Host "Restarted \$($script:GmeTaskName)"
 }

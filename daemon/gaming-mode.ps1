@@ -38,10 +38,12 @@ AI / MCP Endpoints (embedded in daemon on 127.0.0.1:18440):
 }
 
 if ($first -in @("ui", "settings", "app", "open")) {
+    # Beside this script (installed copy), this checkout's own build (script run from daemon\),
+    # then the default install directory. No developer-specific paths.
     $candidates = @(
-        (Join-Path $env:USERPROFILE "Projects\game-mode-extreme\publish\GameModeExtreme.exe"),
         (Join-Path $PSScriptRoot "GameModeExtreme.exe"),
-        (Join-Path $env:LOCALAPPDATA "Programs\GameModeExtreme\GameModeExtreme.exe")
+        (Join-Path (Split-Path -Parent $PSScriptRoot) "publish\GameModeExtreme.exe"),
+        (Join-Path $env:ProgramFiles "GameModeExtreme\GameModeExtreme.exe")
     )
     $exe = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
     if ($exe) {

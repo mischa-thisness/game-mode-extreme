@@ -9,6 +9,11 @@ All notable changes to **Game Mode Extreme** are documented in this file.
 - The daemon resolves its helpers from its own directory (`daemon/gme_paths.py`), calls Windows tools and `nvml.dll` by absolute path, runs PowerShell helpers with a system-only `PSModulePath`/`PATH` and a private `TEMP`, and no longer runs the SpaceWin `quit` command elevated.
 - **Link-safe writes in user-owned folders (`daemon/gme_safe_io.py`):** the elevated daemon no longer follows junctions, symbolic links or hard links when it writes `config.json`, the state file, `watcher.log`, the live checkpoint, session reports and the Steam metadata cache, or when it prunes old sessions. A config or state directory that is itself a junction/symlink (or sits on a `subst`/mapped drive) is now refused instead of written through.
 
+### Changed
+- **`scripts/sync-daemon.ps1` is deploy-only:** `-Direction pull` and `-IncludeConfig` are gone, so installed files and the live `config.json` can no longer overwrite tracked files (`config/config.example.json` in particular). `-ExportConfig` writes a copy with tokens/secrets blanked to the git-ignored `config/config.local.json`.
+- **Development mode:** `scripts/dev-run.ps1` runs the watcher straight from the checkout (helpers are resolved beside the Python modules), so no copy step or second source of truth is needed.
+- `gaming-mode ui` looks for `GameModeExtreme.exe` beside the script, in the checkout's `publish\` folder and in the install directory; the hard-coded developer path is removed.
+
 ## [v3.2.0] — 2026-11-30
 
 ### Added

@@ -73,7 +73,9 @@ if ($existingTask) {
 }
 
 Write-Host "==> Deploying daemon scripts to $InstallDir" -ForegroundColor Cyan
-& (Join-Path $PSScriptRoot "sync-daemon.ps1") -Direction deploy -InstallDir $InstallDir
+$global:LASTEXITCODE = 0
+& (Join-Path $PSScriptRoot "sync-daemon.ps1") -InstallDir $InstallDir
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 if (-not (Test-Path $cfgFile)) {
     New-Item -ItemType Directory -Force -Path $cfgDir | Out-Null

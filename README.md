@@ -244,7 +244,8 @@ game-mode-extreme/
 │   └── config.example.json         # Complete safe default ~/.config/gaming-mode/config.json template
 ├── scripts/
 │   ├── install.ps1                 # Elevated installer: admin-only deploy, stock config, WPF build & task registration
-│   ├── sync-daemon.ps1             # Sync daemon scripts between repo and %ProgramFiles%\GameModeExtreme
+│   ├── sync-daemon.ps1             # One-way deploy of daemon\ to %ProgramFiles%\GameModeExtreme (+ scrubbed config export)
+│   ├── dev-run.ps1                 # Development mode: run the watcher straight from the checkout
 │   └── GmeInstall.Common.ps1       # Shared installer helpers (file list, admin-only ACL check, Python lookup)
 ├── tests/                          # Stdlib unittest checks (python -m unittest discover -s tests)
 ├── .github/workflows/ci.yml        # Windows .NET 8 zero-warning build, Python syntax, --self-test & PII audit
@@ -319,9 +320,16 @@ python mcp\game_mode_extreme_mcp.py --self-test
 # Trusted-path and link-safe file I/O checks for the elevated daemon (stdlib unittest, temp dirs only)
 python -m unittest discover -s tests
 
-# Sync daemon scripts between repo (daemon\) and the installed copy (%ProgramFiles%\GameModeExtreme)
-.\scripts\sync-daemon.ps1 -Direction pull                  # installed -> repo (daemon scripts only)
-.\scripts\sync-daemon.ps1 -Direction deploy -RestartDaemon # repo -> installed & restart \LegionGamingModeWatcher (Administrator PowerShell)
+# The repo is the only source of truth: never edit the installed copy.
+# Deploy daemon\ to the installed copy (%ProgramFiles%\GameModeExtreme) and restart the task (Administrator PowerShell)
+.\scripts\sync-daemon.ps1 -RestartDaemon
+
+# Development mode (Administrator PowerShell): stop the installed task and run the watcher straight from
+# this checkout in the foreground -- no copy step. Ctrl+C stops it and restarts the installed task.
+.\scripts\dev-run.ps1
+
+# Optional: copy your live config.json, with tokens/secrets blanked, to the git-ignored config\config.local.json
+.\scripts\sync-daemon.ps1 -ExportConfig
 ```
 
 ---
