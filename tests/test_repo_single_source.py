@@ -34,7 +34,7 @@ class SyncScriptTests(unittest.TestCase):
 class PathTests(unittest.TestCase):
     def test_cli_has_no_developer_specific_exe_path(self):
         code = _code(REPO / "daemon" / "gaming-mode.ps1")
-        self.assertNotIn("Projects\game-mode-extreme", code)
+        self.assertNotIn("Projects\\game-mode-extreme", code)
         self.assertIn('Join-Path $PSScriptRoot "GameModeExtreme.exe"', code)
 
     def test_mcp_script_prefers_the_checkout_over_an_installed_copy(self):

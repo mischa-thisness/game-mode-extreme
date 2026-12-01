@@ -81,7 +81,7 @@ class DaemonSourceTests(unittest.TestCase):
                 self.assertIsNone(self.BARE_TOOL.search(line), f"{src.name}:{lineno}: {line.strip()}")
 
     def test_no_code_is_resolved_from_the_user_bin_directory(self):
-        pat = re.compile(r"""["']\.local["']\s*/\s*["']bin["']|\.local[\/]+bin""")
+        pat = re.compile(r"""["']\.local["']\s*/\s*["']bin["']|\.local[\\/]+bin""")
         for src in DAEMON_SOURCES:
             for lineno, line in enumerate(src.read_text(encoding="utf-8").splitlines(), 1):
                 self.assertIsNone(pat.search(line), f"{src.name}:{lineno}: {line.strip()}")
