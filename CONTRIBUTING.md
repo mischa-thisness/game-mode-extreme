@@ -29,11 +29,12 @@ python -m unittest discover -s tests
 ## Coding & Safety Standards
 
 1. **Zero External Python Dependencies:** Keep `daemon/*.py` and `mcp/*.py` strictly on Python 3.9+ stdlib so installation stays instant and self-contained.
-2. **Never Hardcode Personal Data:** Do not commit personal hostnames, LAN/Tailscale IPs, device serial numbers, emails, tokens, or `C:\Users\<name>` paths. Always derive runtime paths from `%USERPROFILE%` / `Path.home()` and externalize user settings to `~/.config/gaming-mode/config.json`.
-3. **Preserve Hardware Safety Ceilings:** Keep `gpu_oc_enabled: false`, `custom_power_limits_enabled: false`, `lock_vram_p0: false`, and `agent.agent_allow_oc: false` as defaults in `config/config.example.json` and code defaults.
-4. **PowerShell 5.1 Compatibility:** Avoid unescaped non-ASCII punctuation in `.ps1` files without UTF-8 BOM so Windows PowerShell 5.1 parses them cleanly.
-5. **Nothing User-Writable Runs Elevated:** The daemon runs as administrator. Resolve helper scripts and Windows tools through `daemon/gme_paths.py` (install directory and absolute System32 paths), never through `PATH`, `%USERPROFILE%` or a bare executable name, and start anything that lives in the user profile with `launch_unelevated`. Write, rename or delete files in the user-owned config/state directories only through `daemon/gme_safe_io.py`, which never follows junctions or symbolic links.
-6. **Non-Destructive Testing:** Tests must run inside isolated temporary directories (`GME_CONFIG_DIR`, `GME_STATE_DIR`, `GME_SKIP_PIPE=1`, `GME_SKIP_HARDWARE=1`) without mutating live system state or hardware.
+2. **Never Commit Live Config or Secrets:** `config/config.example.json` must keep an empty `agent_remote_token` and `agent_allow_oc: false`; CI asserts this, scans every file for token/key patterns and runs gitleaks on the pushed commits. Use `scripts\sync-daemon.ps1 -ExportConfig` if you need a (scrubbed, git-ignored) copy of your own config next to the repo.
+3. **Never Hardcode Personal Data:** Do not commit personal hostnames, LAN/Tailscale IPs, device serial numbers, emails, tokens, or `C:\Users\<name>` paths. Always derive runtime paths from `%USERPROFILE%` / `Path.home()` and externalize user settings to `~/.config/gaming-mode/config.json`.
+4. **Preserve Hardware Safety Ceilings:** Keep `gpu_oc_enabled: false`, `custom_power_limits_enabled: false`, `lock_vram_p0: false`, and `agent.agent_allow_oc: false` as defaults in `config/config.example.json` and code defaults.
+5. **PowerShell 5.1 Compatibility:** Avoid unescaped non-ASCII punctuation in `.ps1` files without UTF-8 BOM so Windows PowerShell 5.1 parses them cleanly.
+6. **Nothing User-Writable Runs Elevated:** The daemon runs as administrator. Resolve helper scripts and Windows tools through `daemon/gme_paths.py` (install directory and absolute System32 paths), never through `PATH`, `%USERPROFILE%` or a bare executable name, and start anything that lives in the user profile with `launch_unelevated`. Write, rename or delete files in the user-owned config/state directories only through `daemon/gme_safe_io.py`, which never follows junctions or symbolic links.
+7. **Non-Destructive Testing:** Tests must run inside isolated temporary directories (`GME_CONFIG_DIR`, `GME_STATE_DIR`, `GME_SKIP_PIPE=1`, `GME_SKIP_HARDWARE=1`) without mutating live system state or hardware.
 
 ## License
 

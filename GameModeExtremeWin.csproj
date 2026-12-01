@@ -13,4 +13,9 @@
     <Version>3.2.0</Version>
     <Product>Game Mode Extreme — Native Windows 11 Gaming Lockdown Control Center</Product>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <!-- Keep the build machine's absolute paths (and with them the Windows account name) out of the
+         shipped exe and its PDB reference. -->
+    <PathMap>$(MSBuildProjectDirectory)=/_/</PathMap>
+  </PropertyGroup>
 </Project>

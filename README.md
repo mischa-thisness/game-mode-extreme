@@ -248,7 +248,8 @@ game-mode-extreme/
 │   ├── dev-run.ps1                 # Development mode: run the watcher straight from the checkout
 │   └── GmeInstall.Common.ps1       # Shared installer helpers (file list, admin-only ACL check, Python lookup)
 ├── tests/                          # Stdlib unittest checks (python -m unittest discover -s tests)
-├── .github/workflows/ci.yml        # Windows .NET 8 zero-warning build, Python syntax, --self-test & PII audit
+├── .github/workflows/ci.yml        # Windows .NET 8 zero-warning build, Python syntax, tests, --self-test, PII/secret audit & gitleaks
+├── .gitleaks.toml                  # Gitleaks configuration (default rules + self-test fixture allowlist)
 ├── llms.txt                        # Machine-readable AI discovery index
 ├── AGENTS.md                       # Developer & coding-agent workspace context
 ├── SECURITY.md                     # Threat model & vulnerability reporting policy

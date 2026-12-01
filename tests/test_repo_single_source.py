@@ -54,5 +54,22 @@ class ExampleConfigTests(unittest.TestCase):
         self.assertEqual(agent["agent_mcp_host"], "127.0.0.1")
 
 
+class SecretHygieneTests(unittest.TestCase):
+    def test_ci_scans_for_secrets_and_checks_the_example_config(self):
+        ci = (REPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        self.assertIn("gitleaks/gitleaks-action", ci)
+        self.assertIn("non-empty agent_remote_token", ci)
+        self.assertIn("must ship an empty agent_remote_token", ci)
+        # The inline audit sits inside a double-quoted pwsh string.
+        m = re.search(r'python -c "\n(.*?)\n\s*"', ci, re.S)
+        self.assertIsNotNone(m)
+        for ch in ('"', "$", "`"):
+            self.assertNotIn(ch, m.group(1))
+
+    def test_release_builds_do_not_embed_local_paths(self):
+        csproj = (REPO / "GameModeExtremeWin.csproj").read_text(encoding="utf-8-sig")
+        self.assertIn("<PathMap>$(MSBuildProjectDirectory)=/_/</PathMap>", csproj)
+
+
 if __name__ == "__main__":
     unittest.main()

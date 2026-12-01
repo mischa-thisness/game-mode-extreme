@@ -1,0 +1,10 @@
+# Gitleaks configuration (https://github.com/gitleaks/gitleaks). Used by the secret-scan job in
+# .github/workflows/ci.yml and by a local `gitleaks git` / `gitleaks dir` run.
+title = "Game Mode Extreme"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Fixture value used by the isolated self-test; it only ever protects a throw-away loopback server"
+regexes = ['''test-secret-token-12345''']
