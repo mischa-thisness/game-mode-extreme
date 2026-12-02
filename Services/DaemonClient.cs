@@ -493,7 +493,8 @@ public static class DaemonClient
         return text;
     }
 
-    public static async Task<(bool Ok, string Output)> RunAgyAnalysisAsync(string prompt)
+    /// <summary>Asks the agy CLI to analyse the brief at <paramref name="briefPath"/> (written by BuildAntigravityBrief).</summary>
+    public static async Task<(bool Ok, string Output)> RunAgyAnalysisAsync(string briefPath)
     {
         return await Task.Run(() =>
         {
@@ -505,7 +506,7 @@ public static class DaemonClient
                 var psi = new ProcessStartInfo
                 {
                     FileName = agyExe,
-                    Arguments = $"--prompt \"Read {GamingModeConfig.BriefPath} and return a concise, concrete hardware & per-game tuning recommendation for {Environment.MachineName} (do not edit files yet, just give the exact bulleted plan with numbers).\"",
+                    Arguments = $"--prompt \"Read {briefPath} and return a concise, concrete hardware & per-game tuning recommendation for {Environment.MachineName} (do not edit files yet, just give the exact bulleted plan with numbers).\"",
                     UseShellExecute = false,
                     RedirectStandardOutput = true,
                     RedirectStandardError = true,
@@ -513,9 +514,19 @@ public static class DaemonClient
                 };
                 using var p = Process.Start(psi);
                 if (p == null) return (false, "Failed to start agy.exe");
-                string stdout = p.StandardOutput.ReadToEnd();
-                string stderr = p.StandardError.ReadToEnd();
-                p.WaitForExit(60000);
+                // Drain both pipes concurrently: reading one to the end first can deadlock when the child fills
+                // the other, and it would also keep the 60 s timeout below from ever taking effect.
+                var stdoutTask = p.StandardOutput.ReadToEndAsync();
+                var stderrTask = p.StandardError.ReadToEndAsync();
+                if (!p.WaitForExit(60000))
+                {
+                    try { p.Kill(entireProcessTree: true); } catch { }
+                    return (false, "agy.exe did not finish within 60 s and was stopped.");
+                }
+                if (!Task.WaitAll(new Task[] { stdoutTask, stderrTask }, 5000))
+                    return (false, "agy.exe exited but its output could not be read.");
+                string stdout = stdoutTask.Result;
+                string stderr = stderrTask.Result;
                 if (p.ExitCode == 0 && !string.IsNullOrWhiteSpace(stdout))
                     return (true, stdout.Trim());
                 return (false, string.IsNullOrWhiteSpace(stderr) ? stdout : stderr.Trim());

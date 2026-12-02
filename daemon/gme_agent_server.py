@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import copy
 import ctypes
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
@@ -27,7 +27,6 @@ import os
 from pathlib import Path
 import queue
 import re
-import socket
 import sys
 import threading
 import time

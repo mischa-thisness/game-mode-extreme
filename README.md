@@ -234,6 +234,7 @@ game-mode-extreme/
 │   ├── gaming_audio_helper.ps1     # COM IMMDeviceEnumerator / IPolicyConfig multi-role audio helper
 │   ├── gme_paths.py                # Trusted install-dir / System32 paths for everything the daemon executes
 │   ├── gme_safe_io.py              # Junction/symlink-safe writes into the user-owned config & state folders
+│   ├── gme_win32.py                # Shared Win32 ctypes bindings (one typed prototype per function)
 │   └── gaming-mode.ps1 / .cmd      # Zero-UAC Named Pipe CLI wrapper
 ├── mcp/
 │   ├── game_mode_extreme_mcp.py    # Universal zero-dep Python 3.12+ stdio & --http MCP server + --self-test

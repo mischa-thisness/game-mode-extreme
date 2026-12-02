@@ -21,11 +21,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gme_paths
 import gme_safe_io as safe_io
+import gme_win32 as win32
 import gaming_auto_classifier as auto_clf
 
 USERPROFILE = Path(os.environ.get("USERPROFILE") or str(Path.home()))
 SESSIONS_DIR = USERPROFILE / ".local" / "state" / "gaming-mode" / "sessions"
-BRIEF_FILE = USERPROFILE / ".local" / "state" / "gaming-mode" / "latest_ai_brief.md"
 LIVE_CHECKPOINT_FILE = USERPROFILE / ".local" / "state" / "gaming-mode" / "active_live_session.json"
 HW_HELPER_PS1 = gme_paths.HW_HELPER_PS1
 LLT_EXE = r"C:\Program Files\LenovoLegionToolkit\llt.exe"
@@ -33,7 +33,6 @@ LLT_EXE = r"C:\Program Files\LenovoLegionToolkit\llt.exe"
 CREATE_NO_WINDOW = 0x08000000
 BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
 HIGH_PRIORITY_CLASS = 0x00000080
-NORMAL_PRIORITY_CLASS = 0x00000020
 PROCESS_SET_INFORMATION = 0x0200
 
 PRESENTMON_CANDIDATES = [
@@ -133,16 +132,11 @@ try:
 except OSError:
     pass
 
-kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
-ntdll = ctypes.WinDLL("ntdll", use_last_error=True)
+# Shared DLL instances and common prototypes (OpenProcess, token privileges, NtSet/QuerySystemInformation).
+kernel32 = win32.kernel32
+advapi32 = win32.advapi32
+ntdll = win32.ntdll
 
-kernel32.GetCurrentProcess.argtypes = []
-kernel32.GetCurrentProcess.restype = wintypes.HANDLE
-kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-kernel32.OpenProcess.restype = wintypes.HANDLE
-kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-kernel32.CloseHandle.restype = wintypes.BOOL
 kernel32.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
 kernel32.SetPriorityClass.restype = wintypes.BOOL
 kernel32.SetProcessAffinityMask.argtypes = [wintypes.HANDLE, ctypes.c_size_t]
@@ -154,31 +148,9 @@ kernel32.GetSystemTimes.restype = wintypes.BOOL
 kernel32.GlobalMemoryStatusEx.argtypes = [ctypes.c_void_p]
 kernel32.GlobalMemoryStatusEx.restype = wintypes.BOOL
 
-advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
-advapi32.OpenProcessToken.restype = wintypes.BOOL
-
-ntdll.NtQuerySystemInformation.argtypes = [wintypes.INT, ctypes.c_void_p, wintypes.ULONG, ctypes.POINTER(wintypes.ULONG)]
-ntdll.NtQuerySystemInformation.restype = ctypes.c_long
-
-
-class LUID_HW(ctypes.Structure):
-    _fields_ = [("LowPart", wintypes.DWORD), ("HighPart", wintypes.LONG)]
-
-
-class LUID_AND_ATTR_HW(ctypes.Structure):
-    _fields_ = [("Luid", LUID_HW), ("Attributes", wintypes.DWORD)]
-
-
-class TOKEN_PRIVS_HW(ctypes.Structure):
-    _fields_ = [("PrivilegeCount", wintypes.DWORD), ("Privileges", LUID_AND_ATTR_HW * 1)]
-
-
-advapi32.LookupPrivilegeValueW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.POINTER(LUID_HW)]
-advapi32.LookupPrivilegeValueW.restype = wintypes.BOOL
-advapi32.AdjustTokenPrivileges.argtypes = [
-    wintypes.HANDLE, wintypes.BOOL, ctypes.POINTER(TOKEN_PRIVS_HW), wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p
-]
-advapi32.AdjustTokenPrivileges.restype = wintypes.BOOL
+LUID_HW = win32.LUID
+LUID_AND_ATTR_HW = win32.LUID_AND_ATTRIBUTES
+TOKEN_PRIVS_HW = win32.TOKEN_PRIVILEGES
 
 
 class MEMORYSTATUSEX(ctypes.Structure):
@@ -486,10 +458,6 @@ class NvmlMonitor:
             nv.nvmlDeviceSetMemoryLockedClocks.restype = ctypes.c_int
             nv.nvmlDeviceResetMemoryLockedClocks.argtypes = [ctypes.c_void_p]
             nv.nvmlDeviceResetMemoryLockedClocks.restype = ctypes.c_int
-            nv.nvmlDeviceSetGpuLockedClocks.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint]
-            nv.nvmlDeviceSetGpuLockedClocks.restype = ctypes.c_int
-            nv.nvmlDeviceResetGpuLockedClocks.argtypes = [ctypes.c_void_p]
-            nv.nvmlDeviceResetGpuLockedClocks.restype = ctypes.c_int
             nv.nvmlDeviceGetMemoryInfo.argtypes = [ctypes.c_void_p, ctypes.POINTER(_NvmlMemInfo)]
             nv.nvmlDeviceGetMemoryInfo.restype = ctypes.c_int
             if hasattr(nv, "nvmlDeviceGetMemoryInfo_v2"):
@@ -643,25 +611,6 @@ class NvmlMonitor:
             return {"ok": False, "error": "nvml unavailable"}
         try:
             rc = self._nvml.nvmlDeviceResetMemoryLockedClocks(self._handle)
-            return {"ok": rc == 0, "rc": int(rc)}
-        except Exception as e:
-            return {"ok": False, "error": str(e)}
-
-    def set_gpu_max_clock(self, max_mhz: int) -> dict:
-        if not self._ok:
-            return {"ok": False, "error": "nvml unavailable"}
-        try:
-            safe_max = max(1800, min(3090, int(max_mhz)))
-            rc = self._nvml.nvmlDeviceSetGpuLockedClocks(self._handle, 0, safe_max)
-            return {"ok": rc == 0, "max_mhz": safe_max, "rc": int(rc)}
-        except Exception as e:
-            return {"ok": False, "error": str(e)}
-
-    def reset_gpu_max_clock(self) -> dict:
-        if not self._ok:
-            return {"ok": False, "error": "nvml unavailable"}
-        try:
-            rc = self._nvml.nvmlDeviceResetGpuLockedClocks(self._handle)
             return {"ok": rc == 0, "rc": int(rc)}
         except Exception as e:
             return {"ok": False, "error": str(e)}

@@ -1206,8 +1206,8 @@ public partial class MainWindow : Window
         TxtAiOutput.Text = "Generating telemetry brief & querying Gemini via agy CLI (this takes ~10–25s)...";
         try
         {
-            var brief = DaemonClient.BuildAntigravityBrief(_cfg, _lastTelemetry, _selectedSession);
-            var (ok, output) = await DaemonClient.RunAgyAnalysisAsync(brief);
+            DaemonClient.BuildAntigravityBrief(_cfg, _lastTelemetry, _selectedSession);  // writes BriefPath
+            var (ok, output) = await DaemonClient.RunAgyAnalysisAsync(GamingModeConfig.BriefPath);
             TxtAiOutput.Text = ok ? output : $"agy CLI note: {output}\n\nTip: Click 'Copy Telemetry Brief & Open Antigravity' to analyze directly in the Antigravity app.";
         }
         finally { BtnRunAgy.IsEnabled = true; }

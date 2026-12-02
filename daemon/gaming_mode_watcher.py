@@ -44,6 +44,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gme_paths
 import gme_safe_io as safe_io
+import gme_win32 as win32
 import gaming_telemetry_hw as hw
 import gaming_auto_classifier as auto_clf
 _AGENT_IMPORT_ERROR = ""
@@ -204,20 +205,12 @@ DEFAULT_CONFIG = {
     "profiles": {},
 }
 
-# Win32 DLL bindings
-kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-user32 = ctypes.WinDLL("user32", use_last_error=True)
-advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+# Win32 DLL bindings (shared instances and common prototypes live in gme_win32)
+kernel32 = win32.kernel32
+user32 = win32.user32
+advapi32 = win32.advapi32
 iphlpapi = ctypes.WinDLL("iphlpapi", use_last_error=True)
 
-kernel32.GetCurrentProcess.argtypes = []
-kernel32.GetCurrentProcess.restype = wintypes.HANDLE
-kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-kernel32.OpenProcess.restype = wintypes.HANDLE
-kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-kernel32.CloseHandle.restype = wintypes.BOOL
-kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
-kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
 kernel32.QueryFullProcessImageNameW.argtypes = [
     wintypes.HANDLE,
     wintypes.DWORD,
@@ -255,8 +248,6 @@ user32.SendMessageTimeoutW.restype = ctypes.c_size_t
 user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 user32.PostMessageW.restype = wintypes.BOOL
 
-advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
-advapi32.OpenProcessToken.restype = wintypes.BOOL
 advapi32.DuplicateTokenEx.argtypes = [
     wintypes.HANDLE,
     wintypes.DWORD,
@@ -373,19 +364,7 @@ PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 
 
-class PROCESSENTRY32W(ctypes.Structure):
-    _fields_ = [
-        ("dwSize", wintypes.DWORD),
-        ("cntUsage", wintypes.DWORD),
-        ("th32ProcessID", wintypes.DWORD),
-        ("th32DefaultHeapID", ctypes.c_void_p),
-        ("th32ModuleID", wintypes.DWORD),
-        ("cntThreads", wintypes.DWORD),
-        ("th32ParentProcessID", wintypes.DWORD),
-        ("pcPriClassBase", wintypes.LONG),
-        ("dwFlags", wintypes.DWORD),
-        ("szExeFile", ctypes.c_wchar * 260),
-    ]
+PROCESSENTRY32W = win32.PROCESSENTRY32W
 
 
 def snapshot_processes() -> dict:
@@ -459,29 +438,9 @@ SecurityImpersonation = 2
 TokenPrimary = 1
 
 
-class LUID_PRIV(ctypes.Structure):
-    _fields_ = [("LowPart", wintypes.DWORD), ("HighPart", wintypes.LONG)]
-
-
-class LUID_AND_ATTRIBUTES(ctypes.Structure):
-    _fields_ = [("Luid", LUID_PRIV), ("Attributes", wintypes.DWORD)]
-
-
-class TOKEN_PRIVILEGES(ctypes.Structure):
-    _fields_ = [("PrivilegeCount", wintypes.DWORD), ("Privileges", LUID_AND_ATTRIBUTES * 1)]
-
-
-advapi32.LookupPrivilegeValueW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.POINTER(LUID_PRIV)]
-advapi32.LookupPrivilegeValueW.restype = wintypes.BOOL
-advapi32.AdjustTokenPrivileges.argtypes = [
-    wintypes.HANDLE,
-    wintypes.BOOL,
-    ctypes.POINTER(TOKEN_PRIVILEGES),
-    wintypes.DWORD,
-    ctypes.c_void_p,
-    ctypes.c_void_p,
-]
-advapi32.AdjustTokenPrivileges.restype = wintypes.BOOL
+LUID_PRIV = win32.LUID
+LUID_AND_ATTRIBUTES = win32.LUID_AND_ATTRIBUTES
+TOKEN_PRIVILEGES = win32.TOKEN_PRIVILEGES
 
 
 def _enable_current_privilege(priv_name: str):
@@ -1195,11 +1154,6 @@ def detect_active_games_detailed(procs: dict, cfg: dict) -> tuple:
     return sorted(games), game_paths
 
 
-def detect_active_games(procs: dict, cfg: dict) -> list:
-    games, _ = detect_active_games_detailed(procs, cfg)
-    return games
-
-
 # ---------------------------------------------------------------------------
 # Service, Scheduled Task, Window & App Control Helpers
 # ---------------------------------------------------------------------------
@@ -1210,7 +1164,7 @@ WM_ENDSESSION = 0x0016
 ENDSESSION_CLOSEAPP = 0x00000001
 SMTO_ABORTIFHUNG = 0x0002
 
-WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+WNDENUMPROC = win32.WNDENUMPROC
 
 
 def enum_windows_for_pids(target_pids: set, visible_only: bool = True, class_filter: str = None) -> list:
@@ -1753,7 +1707,6 @@ class GamingModeEngine:
         nv_before = self.nvml.sample()
 
         has_ext = any(d["is_external"] for d in displays)
-        has_int = any(d["is_internal"] for d in displays)
 
         prior_power = get_power_mode()
         exit_node = get_current_exit_node() if act.get("pause_tailscale_exit_node", True) else ""
@@ -2426,7 +2379,6 @@ class GamingModeEngine:
                 apollo_s, apollo_r = is_apollo_actively_streaming(procs, displays)
                 audio = inspect_audio_endpoints(self.cfg)
                 has_ext = any(d["is_external"] for d in displays)
-                has_int = any(d["is_internal"] for d in displays)
                 cur_power = get_power_mode()
                 cur_en = get_current_exit_node()
 
@@ -2957,7 +2909,7 @@ def run_ipc_server(engine: GamingModeEngine):
 
 def main():
     try:
-        mutex = kernel32.CreateMutexW(None, False, MUTEX_NAME)
+        _mutex = kernel32.CreateMutexW(None, False, MUTEX_NAME)  # held for the process lifetime
         if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
             return
 
