@@ -290,14 +290,20 @@ iphlpapi.GetExtendedTcpTable.argtypes = [
 ]
 iphlpapi.GetExtendedTcpTable.restype = wintypes.DWORD
 
-# These directories belong to the user while this process runs elevated: every write below goes
-# through gme_safe_io, which refuses junctions / symbolic links instead of following them.
-for _user_dir in (LOG_DIR, CONFIG_DIR):
-    try:
-        safe_io.ensure_dir(_user_dir)
-    except OSError:
-        pass
 _log_lock = threading.Lock()
+
+
+def ensure_user_dirs():
+    """Creates the log and config folders. Called from main(), never at import, so importing this module
+    (tests, the agent server's self-test) does not touch the user profile.
+
+    These directories belong to the user while this process runs elevated: every write goes through
+    gme_safe_io, which refuses junctions / symbolic links instead of following them."""
+    for user_dir in (LOG_DIR, CONFIG_DIR):
+        try:
+            safe_io.ensure_dir(user_dir)
+        except OSError:
+            pass
 
 
 def log(msg: str):
@@ -3480,6 +3486,7 @@ def run_ipc_server(engine: GamingModeEngine):
 
 def main():
     try:
+        ensure_user_dirs()
         _mutex = kernel32.CreateMutexW(None, False, MUTEX_NAME)  # held for the process lifetime
         if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
             return

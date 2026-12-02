@@ -128,11 +128,6 @@ LIGHT_MULTITASK_TUNING = {
     "pin_launchers_to_ecores": False,
 }
 
-try:
-    safe_io.ensure_dir(SESSIONS_DIR)  # user-owned directory: never created through a junction / symlink
-except OSError:
-    pass
-
 # Shared DLL instances and common prototypes (OpenProcess, token privileges, NtSet/QuerySystemInformation).
 kernel32 = win32.kernel32
 advapi32 = win32.advapi32
@@ -1955,6 +1950,11 @@ class SessionFlightRecorder:
 
     def start(self, meta: dict, resume_if_recent: bool = False, record_fps_etw: bool = True, target_exes: set = None):
         self.stop_and_save(discard=True)
+        try:
+            # Created here rather than at import: the live checkpoint and the reports are written below it.
+            safe_io.ensure_dir(SESSIONS_DIR)  # user-owned directory: never created through a junction / symlink
+        except OSError:
+            pass
         with self._lock:
             self._meta = dict(meta)
             self._meta["started_at"] = datetime.now().isoformat()
