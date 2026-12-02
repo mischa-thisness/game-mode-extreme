@@ -1434,6 +1434,11 @@ def _unrestored_exit_node(raw_state: dict) -> str:
     return str(unrestored["snapshot"].get("exit_node") or "")
 
 
+def _raise(message: str):
+    """Raises from inside a lambda restore step, so a step that reports failure is kept for retry."""
+    raise RuntimeError(message)
+
+
 def _cleared_snapshot_value(value):
     """The 'nothing to restore' value of a snapshot entry, keeping its JSON type."""
     if isinstance(value, bool):
@@ -1677,9 +1682,13 @@ def restore_from_snapshot(snap: dict, cfg: dict, *, nvml=None, persist=None, aft
     # EC limits go back while the session's God Mode is still active (the power mode is restored below).
     step(("ec_limits_written", "prior_ec_limits"), "ec-limits", lambda: restore_ec_limits(snap))
     step(("fan_fullspeed_set",), "fan-auto", lambda: restore_fan_fullspeed(snap))
-    step(("win_key_prior",), "win-key", lambda: hw.set_llt_feature("win-key", snap["win_key_prior"]) or True)
-    step(("touchpad_prior",), "touchpad",
-         lambda: hw.set_llt_feature("touchpad-lock", snap["touchpad_prior"]) or True)
+    def llt_feature(name: str, value: str):
+        # set_llt_feature reports failure instead of raising (for example while Legion Toolkit is still
+        # starting during reboot recovery); keep the step for a retry instead of dropping it.
+        return lambda: hw.set_llt_feature(name, value) or _raise(f"llt feature set {name} {value} failed")
+
+    step(("win_key_prior",), "win-key", llt_feature("win-key", snap.get("win_key_prior")))
+    step(("touchpad_prior",), "touchpad", llt_feature("touchpad-lock", snap.get("touchpad_prior")))
 
     def _restore_affinity():
         topo = hw.get_core_topology()
@@ -1715,6 +1724,9 @@ def restore_from_snapshot(snap: dict, cfg: dict, *, nvml=None, persist=None, aft
         prior_power = snap.get("prior_power_mode", "")
         if act.get("restore_power_mode", True) and prior_power != get_power_mode():
             set_power_mode(prior_power)
+            # set_power_mode reports nothing; read it back so an unready Legion Toolkit is retried.
+            if get_power_mode() != prior_power:
+                raise RuntimeError(f"power mode is not {prior_power!r} after llt set")
             return f"power({prior_power})"
         return None
 
@@ -2635,11 +2647,19 @@ class GamingModeEngine:
                 self._notify_state_change()
                 return failed
             # Give up rather than retrying forever, but keep a record of what is still outstanding.
+            # An exit node an earlier give-up left pending is carried over, so this record cannot erase it.
+            left = dict(snap)
+            failed_steps = list(failed)
+            prev_en = _unrestored_exit_node(self.state)
+            if prev_en and not left.get("exit_node"):
+                left["exit_node"] = prev_en
+                if "vpn" not in failed_steps:
+                    failed_steps.append("vpn")
             self.state["unrestored"] = {
                 "at": datetime.now().isoformat(),
                 "reason": reason,
-                "failed_steps": list(failed),
-                "snapshot": dict(snap),
+                "failed_steps": failed_steps,
+                "snapshot": left,
             }
             log(
                 f"ERROR {mode_tag}: giving up after {attempts} attempts; NOT restored=[{', '.join(failed)}] "

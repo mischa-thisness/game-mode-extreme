@@ -80,6 +80,13 @@ class _EngineTestBase(unittest.TestCase):
                 return result
             return fn
 
+        self.power = "extreme"
+
+        def set_power(mode):
+            rec("power")(mode)
+            if "power_ignored" not in self.failing:
+                self.power = mode
+
         def run_hidden(cmd, timeout=15, env=None):
             self.calls.append("run_hidden:" + " ".join(str(c) for c in cmd[1:3]))
             if "run_hidden_none" in self.failing and "/Query" in cmd:
@@ -92,8 +99,8 @@ class _EngineTestBase(unittest.TestCase):
             mock.patch.object(w, "log", lambda msg: self.logs.append(msg)),
             mock.patch.object(w, "set_display_extend", rec("display")),
             mock.patch.object(w, "restore_audio_endpoints", rec("audio")),
-            mock.patch.object(w, "get_power_mode", lambda: "extreme"),
-            mock.patch.object(w, "set_power_mode", rec("power")),
+            mock.patch.object(w, "get_power_mode", lambda: self.power),
+            mock.patch.object(w, "set_power_mode", set_power),
             mock.patch.object(w, "run_hidden", run_hidden),
             mock.patch.object(w, "start_service", rec("service")),
             mock.patch.object(w, "start_scheduled_task", rec("task")),
@@ -228,6 +235,33 @@ class ExitLockdownTests(_EngineTestBase):
         self.assertFalse(self.eng.state["active"])
         self.assertTrue(any("NOT restored" in t for t in self.toasts))
         self.assertEqual(w._unrestored_exit_node(self.persisted()), "exit-node-placeholder")
+
+    def test_later_give_up_keeps_an_earlier_pending_exit_node(self):
+        # A second session that also gives up (on another step) must not erase the exit node still pending.
+        self.eng.state["unrestored"] = {"failed_steps": ["vpn"], "snapshot": {"exit_node": "exit-node-placeholder"}}
+        self.eng.state["snapshot"] = {"display_switched_external": True, "prior_display_ccd": {"paths": []}}
+        self.failing = {"display"}
+        for _ in range(w.MAX_RESTORE_ATTEMPTS):
+            self.eng._exit_lockdown("test")
+        state = self.persisted()
+        self.assertFalse(state["active"])
+        self.assertEqual(w._unrestored_exit_node(state), "exit-node-placeholder")
+        self.assertEqual(state["unrestored"]["failed_steps"], ["displays", "vpn"])
+
+    def test_llt_reporting_failure_is_kept_for_retry(self):
+        # set_llt_feature() returns False (Legion Toolkit not running yet) rather than raising.
+        self.eng.state["snapshot"].update({"win_key_prior": "off", "touchpad_prior": "off"})
+        with mock.patch.object(w.hw, "set_llt_feature", lambda name, value: False):
+            failed = self.eng._exit_lockdown("test")
+        self.assertEqual(failed, ["win-key", "touchpad"])
+        snap = self.persisted()["snapshot"]
+        self.assertEqual((snap["win_key_prior"], snap["touchpad_prior"]), ("off", "off"))
+
+    def test_power_mode_not_taking_effect_is_kept_for_retry(self):
+        self.failing = {"power_ignored"}
+        failed = self.eng._exit_lockdown("test")
+        self.assertEqual(failed, ["power"])
+        self.assertEqual(self.persisted()["snapshot"]["prior_power_mode"], "balance")
 
     def test_startup_reapplies_an_unrestored_exit_node(self):
         state = self.eng._default_state()
@@ -492,11 +526,12 @@ class EcTuningPriorValueTests(unittest.TestCase):
 
     def test_exit_writes_prior_ec_values_back_before_the_power_mode(self):
         order = []
+        power = ["godmode"]
         snap = {"ec_limits_written": True, "prior_ec_limits": {"cpu_pl2": 140, "gpu_ctgp": 95},
                 "fan_fullspeed_set": True, "prior_power_mode": "balance"}
         with mock.patch.object(w.hw, "restore_wmi_limits", lambda prior: order.append(("ec", prior)) or {"ok": True}), \
-                mock.patch.object(w, "get_power_mode", lambda: "godmode"), \
-                mock.patch.object(w, "set_power_mode", lambda m: order.append(("power", m))):
+                mock.patch.object(w, "get_power_mode", lambda: power[0]), \
+                mock.patch.object(w, "set_power_mode", lambda m: order.append(("power", m)) or power.__setitem__(0, m)):
             restored, failed = w.restore_from_snapshot(snap, {"actions": {}})
         self.assertEqual(failed, [])
         self.assertEqual(order, [("ec", {"cpu_pl2": 140, "gpu_ctgp": 95}), ("power", "balance")])
