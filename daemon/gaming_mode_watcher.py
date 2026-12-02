@@ -356,7 +356,8 @@ def run_hidden(cmd, timeout=15, env=None):
             text=True,
             timeout=timeout,
             creationflags=CREATE_NO_WINDOW,
-            env=env,
+            # Never hand the user's own environment to an elevated child (see gme_paths.elevated_child_env).
+            env=env if env is not None else gme_paths.elevated_child_env(),
         )
     except Exception as e:
         log(f"WARN cmd failed {cmd}: {e}")

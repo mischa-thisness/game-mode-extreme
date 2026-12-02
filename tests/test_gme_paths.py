@@ -8,6 +8,7 @@ import re
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parent.parent
 DAEMON = REPO / "daemon"
@@ -60,6 +61,42 @@ class TrustedPathTests(unittest.TestCase):
                 self.assertFalse(os.path.normcase(entry).startswith(home), f"{var}: {entry}")
         # System module directory first: Windows PowerShell then keeps the list as given.
         self.assertEqual(Path(env["PSModulePath"].split(os.pathsep)[0]), gme_paths.POWERSHELL_DIR / "Modules")
+
+    def test_elevated_children_do_not_inherit_user_overrides(self):
+        planted = {
+            "COR_ENABLE_PROFILING": "1",
+            "COR_PROFILER": "{00000000-0000-0000-0000-000000000000}",
+            "COR_PROFILER_PATH": r"C:\placeholder\profiler.dll",
+            "CORECLR_PROFILER_PATH": r"C:\placeholder\profiler.dll",
+            "DOTNET_STARTUP_HOOKS": r"C:\placeholder\hook.dll",
+            "COMPlus_EnableDiagnostics": "1",
+            "SystemRoot": r"C:\placeholder\win",
+            "windir": r"C:\placeholder\win",
+            "ComSpec": r"C:\placeholder\cmd.exe",
+            "ProgramFiles": r"C:\placeholder\pf",
+            "PSModulePath": r"C:\placeholder\modules",
+            "PATH": r"C:\placeholder\bin",
+        }
+        with mock.patch.dict(os.environ, planted):
+            for env in (gme_paths.elevated_child_env(), gme_paths.powershell_child_env()):
+                keys = {k.upper() for k in env}
+                for name in ("COR_ENABLE_PROFILING", "COR_PROFILER", "COR_PROFILER_PATH",
+                             "CORECLR_PROFILER_PATH", "DOTNET_STARTUP_HOOKS", "COMPLUS_ENABLEDIAGNOSTICS"):
+                    self.assertNotIn(name, keys)
+                for value in env.values():
+                    self.assertNotIn("placeholder", value)
+                self.assertEqual(Path(env["SystemRoot"]), gme_paths.WINDOWS_DIR)
+                self.assertEqual(env["ComSpec"], gme_paths.CMD_EXE)
+        self.assertNotIn("PSModulePath", gme_paths.elevated_child_env())
+
+    def test_every_elevated_child_gets_the_pinned_environment(self):
+        text = (DAEMON / "gaming_mode_watcher.py").read_text(encoding="utf-8")
+        self.assertIn("env=env if env is not None else gme_paths.elevated_child_env()", text)
+        text = (DAEMON / "gaming_telemetry_hw.py").read_text(encoding="utf-8")
+        self.assertIn("env = gme_paths.elevated_child_env()", text)
+        self.assertEqual(text.count("subprocess.Popen("), text.count("env=gme_paths.elevated_child_env(),"))
+        text = (DAEMON / "gaming_auto_classifier.py").read_text(encoding="utf-8")
+        self.assertEqual(text.count("subprocess.Popen("), text.count("env=gme_paths.powershell_child_env(),"))
 
     def test_nvml_is_only_loaded_from_trusted_directories(self):
         for cand in gme_paths.nvml_dll_candidates():
@@ -118,6 +155,14 @@ class InstallerSourceTests(unittest.TestCase):
         self.assertLess(body.index("Copy-Item -LiteralPath $src -Destination $dst -Force"),
                         body.index('Assert-GmeAdminOnlyPath -Path $dst -What "Deployed file"'))
         self.assertIn("Assert-GmeAdminOnlyPath -Path $tmp", body)
+
+    def test_acl_check_covers_inherited_rights_and_the_interpreter_tree(self):
+        text = (REPO / "scripts" / "GmeInstall.Common.ps1").read_text(encoding="utf-8")
+        # Inherit-only write grants reach files created later (pyc caches, Add-Type output): never skip them.
+        self.assertNotIn("PropagationFlags]::InheritOnly) { continue }", text)
+        body = text[text.index("function Resolve-GmePython"):text.index("function Copy-GmeDaemonFiles")]
+        for part in ('"python3*.dll"', '"DLLs"', '"Lib"', '"Lib\\site-packages"'):
+            self.assertIn(part, body)
 
 
 if __name__ == "__main__":

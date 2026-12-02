@@ -115,23 +115,68 @@ def _private_temp_dir() -> Optional[Path]:
     return tmp if tmp.is_dir() else None
 
 
+# Per-user values an elevated child may legitimately read (identity, profile and data folders).
+# Everything else the logged-on user can set in HKCU\Environment is dropped, because the elevated
+# child would honour it: COR_PROFILER / CORECLR_PROFILER / DOTNET_STARTUP_HOOKS / COMPlus_* load a
+# DLL or assembly into any .NET process (Windows PowerShell, llt.exe), PSModulePath shadows modules,
+# and SystemRoot / windir / ComSpec / ProgramFiles can be redefined per user.
+_CHILD_ENV_PASSTHROUGH = (
+    "USERNAME", "USERDOMAIN", "USERDNSDOMAIN", "COMPUTERNAME", "LOGONSERVER", "SESSIONNAME",
+    "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP",
+    "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "PROCESSOR_IDENTIFIER", "PROCESSOR_LEVEL",
+    "PROCESSOR_REVISION", "OS",
+)
+_CSIDL_COMMON_APPDATA = 0x0023
+_CSIDL_PROGRAM_FILES_COMMON = 0x002B
+_CSIDL_PROGRAM_FILES_COMMONX86 = 0x002C
+
+
+def elevated_child_env() -> Dict[str, str]:
+    """Environment for every process the elevated daemon starts with its own (admin) token.
+
+    Built from an allow-list rather than a copy of os.environ; system locations come from the Win32
+    API, not from variables the user controls."""
+    env: Dict[str, str] = {}
+    for name in _CHILD_ENV_PASSTHROUGH:
+        val = os.environ.get(name)
+        if val:
+            env[name] = val
+    program_data = str(_shell_folder(_CSIDL_COMMON_APPDATA, r"C:\ProgramData"))
+    env.update({
+        "SystemRoot": str(WINDOWS_DIR),
+        "windir": str(WINDOWS_DIR),
+        "SystemDrive": WINDOWS_DIR.drive or "C:",
+        "ComSpec": CMD_EXE,
+        "PATHEXT": ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC",
+        "ProgramData": program_data,
+        "ALLUSERSPROFILE": program_data,
+        "ProgramFiles": str(PROGRAM_FILES),
+        "ProgramW6432": str(PROGRAM_FILES),
+        "ProgramFiles(x86)": str(PROGRAM_FILES_X86),
+        "CommonProgramFiles": str(_shell_folder(_CSIDL_PROGRAM_FILES_COMMON, r"C:\Program Files\Common Files")),
+        "CommonProgramW6432": str(_shell_folder(_CSIDL_PROGRAM_FILES_COMMON, r"C:\Program Files\Common Files")),
+        "CommonProgramFiles(x86)": str(
+            _shell_folder(_CSIDL_PROGRAM_FILES_COMMONX86, r"C:\Program Files (x86)\Common Files")
+        ),
+        "PATH": os.pathsep.join([str(SYSTEM32), str(WINDOWS_DIR), str(SYSTEM32 / "Wbem"), str(POWERSHELL_DIR)]),
+    })
+    tmp = _private_temp_dir()
+    if tmp is not None:
+        env["TEMP"] = str(tmp)
+        env["TMP"] = str(tmp)
+    return env
+
+
 def powershell_child_env() -> Dict[str, str]:
     """Environment for elevated PowerShell helper processes.
 
     Windows PowerShell keeps a process-level PSModulePath that differs from the machine default, so
     listing the system directory first drops the per-user Documents\\WindowsPowerShell\\Modules entry
     that module auto-loading would otherwise search first."""
-    env = dict(os.environ)
+    env = elevated_child_env()
     env["PSModulePath"] = os.pathsep.join(
         [str(POWERSHELL_DIR / "Modules"), str(PROGRAM_FILES / "WindowsPowerShell" / "Modules")]
     )
-    env["PATH"] = os.pathsep.join(
-        [str(SYSTEM32), str(WINDOWS_DIR), str(SYSTEM32 / "Wbem"), str(POWERSHELL_DIR)]
-    )
-    tmp = _private_temp_dir()
-    if tmp is not None:
-        env["TEMP"] = str(tmp)
-        env["TMP"] = str(tmp)
     return env
 
 

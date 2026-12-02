@@ -75,7 +75,8 @@ function Get-GmeAclProblems {
         }
         foreach ($ace in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
             if ($ace.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
-            if ($ace.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) { continue }
+            # Inherit-only entries count too: they are copied onto every file created here later
+            # (__pycache__\*.pyc, the helpers' Add-Type output in tmp\), which the elevated process loads.
             $sid = $ace.IdentityReference.Value
             if ($script:GmeTrustedSids -contains $sid) { continue }
             if (([int]$ace.FileSystemRights -band $script:GmeWriteMask) -ne 0) {
@@ -174,7 +175,20 @@ function Resolve-GmePython {
             $w = Join-Path (Split-Path -Parent $full) "pythonw.exe"
             if (Test-Path -LiteralPath $w -PathType Leaf) { $full = $w }
         }
-        $problems = Get-GmeAclProblems -Path $full
+        $problems = @(Get-GmeAclProblems -Path $full)
+        # The interpreter also loads its DLL, the standard library and site-packages (.pth files run at
+        # startup even with -I), so those must be admin-only as well, not just pythonw.exe and its folder.
+        $pyDir = Split-Path -Parent $full
+        $extra = @(Get-ChildItem -LiteralPath $pyDir -Filter "python3*.dll" -File -Force -ErrorAction SilentlyContinue |
+            ForEach-Object { $_.FullName })
+        foreach ($sub in @("DLLs", "Lib", "Lib\site-packages")) {
+            $p = Join-Path $pyDir $sub
+            if (Test-Path -LiteralPath $p -PathType Container) { $extra += $p }
+        }
+        foreach ($p in $extra) {
+            if ($problems.Count -gt 0) { break }
+            $problems = @(Get-GmeAclProblems -Path $p)
+        }
         if ($problems.Count -gt 0) {
             $rejected.Add("$full ($($problems[0]))")
             continue

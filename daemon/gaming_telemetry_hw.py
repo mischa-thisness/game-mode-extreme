@@ -212,6 +212,8 @@ class SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION(ctypes.Structure):
 
 def _run_hidden(cmd, timeout=12, env=None):
     try:
+        if env is None:
+            env = gme_paths.elevated_child_env()  # never the user's own environment in an elevated child
         return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, creationflags=CREATE_NO_WINDOW, env=env)
     except Exception:
         return None
@@ -1045,6 +1047,7 @@ class PresentMonCollector:
                 text=True,
                 bufsize=1,
                 creationflags=CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS,
+                env=gme_paths.elevated_child_env(),
             )
             topo = get_core_topology()
             if topo.get("e_mask") and self._proc.pid:

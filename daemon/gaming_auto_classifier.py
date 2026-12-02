@@ -772,6 +772,8 @@ def send_windows_toast(title: str, body: str, launch_unelevated_fn=None) -> bool
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             creationflags=CREATE_NO_WINDOW,
+            # Elevated fallback: pinned PSModulePath / PATH, no per-user .NET or PowerShell overrides.
+            env=gme_paths.powershell_child_env(),
         )
         return True
     except Exception:
