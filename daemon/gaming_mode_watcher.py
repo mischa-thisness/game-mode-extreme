@@ -42,6 +42,7 @@ from pathlib import Path
 # and the per-user site-packages off sys.path. Sibling modules are imported from the daemon's own
 # install directory only.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import gme_config_patch as cfg_patch
 import gme_paths
 import gme_safe_io as safe_io
 import gme_win32 as win32
@@ -305,16 +306,26 @@ def log(msg: str):
             pass
 
 
+def _default_config() -> dict:
+    return json.loads(json.dumps(DEFAULT_CONFIG))
+
+
+def _merge_with_defaults(raw: dict) -> dict:
+    cfg = _default_config()
+    for k, v in raw.items():
+        if isinstance(v, dict) and isinstance(cfg.get(k), dict):
+            cfg[k].update(v)
+        else:
+            cfg[k] = v
+    return cfg
+
+
 def load_config() -> dict:
-    cfg = json.loads(json.dumps(DEFAULT_CONFIG))
+    cfg = _default_config()
     if CONFIG_FILE.exists():
         try:
             raw = json.loads(CONFIG_FILE.read_text(encoding="utf-8-sig"))
-            for k, v in raw.items():
-                if isinstance(v, dict) and isinstance(cfg.get(k), dict):
-                    cfg[k].update(v)
-                else:
-                    cfg[k] = v
+            cfg = _merge_with_defaults(raw)
         except Exception as e:
             log(f"WARN invalid config.json, using defaults: {e}")
     else:
@@ -325,14 +336,21 @@ def load_config() -> dict:
     return cfg
 
 
-def save_config_atomic(cfg: dict) -> bool:
+def patch_config_file(ops) -> "dict | None":
+    """Write only `ops` into config.json as it is on disk now and return the merged result.
+
+    Other writers (Control Center, agents, hand edits) keep whatever they changed elsewhere in the
+    file. Returns None when the file is unreadable (it is then left untouched) or cannot be written.
+    """
     try:
-        safe_io.ensure_dir(CONFIG_DIR)
-        safe_io.write_text_atomic(CONFIG_FILE, json.dumps(cfg, indent=2, ensure_ascii=False) + "\n")
-        return True
+        raw = cfg_patch.patch_file(CONFIG_FILE, ops, seed=_default_config)
+    except cfg_patch.ConfigUnreadableError as e:
+        log(f"WARN not saving config.json because it cannot be parsed (fix or delete it): {e}")
+        return None
     except Exception as e:
         log(f"WARN failed to save config.json: {e}")
-        return False
+        return None
+    return _merge_with_defaults(raw)
 
 
 def get_boot_epoch() -> int:
@@ -1921,6 +1939,9 @@ class GamingModeEngine:
 
         updated = []
         with self.lock:
+            # Decide against the file as it is now, so a profile the user or an agent saved since the last
+            # reload is seen (and its ownership guard honoured) instead of being overwritten.
+            self._refresh_cfg_from_disk()
             profs = self.cfg.setdefault("profiles", {})
             dirty = False
             for g in candidates:
@@ -1955,7 +1976,7 @@ class GamingModeEngine:
                     })
 
             if dirty:
-                save_config_atomic(self.cfg)
+                self.persist_config_changes([("set", ("profiles", u["key"]), profs[u["key"]]) for u in updated])
                 summary = ", ".join(f"{u['name']} -> {u['archetype']} (L{u['layer']})" for u in updated)
                 log(f"AUTO-CLASSIFY SCAN: updated {len(updated)} profile(s): {summary}")
 
@@ -1973,14 +1994,14 @@ class GamingModeEngine:
         pkey = report.get("profile_key") or ""
         if not pkey:
             return
-        cur_prof = (self.cfg.get("profiles") or {}).get(pkey)
-        ev = auto_clf.evaluate_session_telemetry(report, cur_prof, self.cfg)
-        if not ev:
-            return
-
-        profs = self.cfg.setdefault("profiles", {})
-        profs[pkey] = ev["profile"]
-        save_config_atomic(self.cfg)
+        with self.lock:
+            # Re-read first: a hand edit or agent change made since the last reload must not be reverted.
+            self._refresh_cfg_from_disk()
+            cur_prof = (self.cfg.get("profiles") or {}).get(pkey)
+            ev = auto_clf.evaluate_session_telemetry(report, cur_prof, self.cfg)
+            if not ev:
+                return
+            self.persist_config_changes([("set", ("profiles", pkey), ev["profile"])])
 
         if ev.get("changed"):
             log(
@@ -2168,6 +2189,36 @@ class GamingModeEngine:
             log("Reloaded config.json")
             return {"ok": True, "config_path": str(CONFIG_FILE)}
 
+    def _refresh_cfg_from_disk(self) -> None:
+        """Adopt config.json as it is on disk (hand edits, UI and agent saves) before a read-modify-write.
+
+        An unreadable file keeps the in-memory config; it is never overwritten from here.
+        """
+        try:
+            raw = cfg_patch.read_document(CONFIG_FILE)
+        except Exception as e:
+            log(f"WARN config.json could not be re-read; keeping the loaded config: {e}")
+            return
+        if raw is not None:
+            with self.lock:
+                self.cfg = _merge_with_defaults(raw)
+
+    def persist_config_changes(self, ops) -> bool:
+        """Persist only `ops` (see gme_config_patch) and adopt the merged config that is now on disk.
+
+        This is the single write path for the daemon and the embedded agent server: it never rewrites
+        the whole file from memory, so concurrent edits by the Control Center, the CLI, agents or the
+        user's editor survive. If the file cannot be written the change is still applied in memory.
+        """
+        ops = list(ops)
+        with self.lock:
+            merged = patch_config_file(ops)
+            if merged is None:
+                cfg_patch.apply(self.cfg, ops)
+                return False
+            self.cfg = merged
+            return True
+
     def _enter_lockdown(
         self,
         games: list,
@@ -2223,7 +2274,8 @@ class GamingModeEngine:
             profs = self.cfg.setdefault("profiles", {})
             if ag_key not in profs:
                 profs[ag_key] = auto_gen["profile"]
-                save_config_atomic(self.cfg)
+                # setdefault: a profile for this game saved on disk meanwhile (UI, agent) wins over Day-1.
+                self.persist_config_changes([("setdefault", ("profiles", ag_key), auto_gen["profile"])])
                 log(
                     f"AUTO-CLASSIFY DAY-1 (L{auto_gen['layer']}): game={resolved['game_name']!r} "
                     f"-> {auto_gen['archetype']} ({auto_gen['reason']})"

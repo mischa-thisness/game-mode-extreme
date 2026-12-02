@@ -39,6 +39,7 @@ if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
 import gaming_auto_classifier as auto_clf
+import gme_config_patch as cfg_patch
 import gme_safe_io as safe_io
 
 try:
@@ -300,6 +301,28 @@ def save_config_file(cfg: Dict[str, Any]) -> bool:
         return True
     except Exception:
         return False
+
+
+def patch_config_file(ops: List[Any]) -> bool:
+    """Write only `ops` into config.json as it is on disk now (see gme_config_patch); False on failure.
+
+    An unreadable config.json is left untouched rather than replaced.
+    """
+    try:
+        cfg_patch.patch_file(get_config_file(), ops, seed=_default_config_dict)
+        return True
+    except Exception:
+        return False
+
+
+class _ConfigSnapshot(dict):
+    """A config copy handed to a tool; `baseline` is the config it was copied from.
+
+    _save_cfg diffs the edited copy against its baseline and persists only those changes, so a profile
+    the auto-classifier or the Control Center wrote in the meantime is not overwritten.
+    """
+
+    baseline: Optional[Dict[str, Any]] = None
 
 
 def get_agent_cfg(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -809,17 +832,30 @@ class GmeAgentController:
     def _load_cfg(self) -> Dict[str, Any]:
         if self.engine is not None:
             with self.engine.lock:
-                return copy.deepcopy(self.engine.cfg)
-        return load_config_file()
+                base = copy.deepcopy(self.engine.cfg)
+        else:
+            base = load_config_file()
+        snap = _ConfigSnapshot(copy.deepcopy(base))
+        snap.baseline = base
+        return snap
 
     def _save_cfg(self, cfg: Dict[str, Any], reload_watcher: bool = True) -> bool:
+        # Persist only what the tool changed relative to the config it loaded (a field patch), never the
+        # whole in-memory copy, so concurrent writers (classifier, Control Center, hand edits) keep theirs.
+        base = getattr(cfg, "baseline", None)
         if self.engine is not None:
             with self.engine.lock:
-                self.engine.cfg = copy.deepcopy(cfg)
-                ok = save_config_file(self.engine.cfg)
+                ops = cfg_patch.diff(base if isinstance(base, dict) else self.engine.cfg, dict(cfg))
+                persist = getattr(self.engine, "persist_config_changes", None)
+                if callable(persist):
+                    ok = bool(persist(ops))
+                else:
+                    cfg_patch.apply(self.engine.cfg, ops)
+                    ok = patch_config_file(ops)
             self._emit_status_event("config_updated")
             return ok
-        ok = save_config_file(cfg)
+        ops = cfg_patch.diff(base if isinstance(base, dict) else load_config_file(), dict(cfg))
+        ok = patch_config_file(ops)
         if ok and reload_watcher:
             send_named_pipe_command("reload", timeout_ms=1500)
         self._emit_status_event("config_updated")
@@ -1258,7 +1294,7 @@ class GmeAgentController:
                     "ok": False,
                     "error": "agent_oc_disabled",
                     "message": "Agent OC/EC hardware mutations are blocked by default (agent_allow_oc=false).",
-                    "hint": "To opt in, manually set \"agent\": { \"agent_allow_oc\": true } in ~/.config/gaming-mode/config.json and pass confirm=true.",
+                    "hint": "To opt in, manually set \"agent\": { \"agent_allow_oc\": true } in ~/.config/gaming-mode/config.json, run 'gaming-mode reload' (or gme_mode action=reload_watcher), then pass confirm=true.",
                 }
             if not confirm:
                 return False, {}, {
@@ -1829,7 +1865,7 @@ class GmeAgentController:
                 "ok": False,
                 "error": "agent_oc_disabled",
                 "message": "GPU OC and Lenovo EC power-limit mutations are disabled by default (agent_allow_oc=false).",
-                "hint": "To allow AI-assisted OC updates, manually edit ~/.config/gaming-mode/config.json and set \"agent\": { \"agent_allow_oc\": true }, then call gme_oc_profile with confirm=true.",
+                "hint": "To allow AI-assisted OC updates, manually edit ~/.config/gaming-mode/config.json and set \"agent\": { \"agent_allow_oc\": true }, run 'gaming-mode reload' (or gme_mode action=reload_watcher), then call gme_oc_profile with confirm=true.",
             }
 
         confirm = bool(args.get("confirm", False))
@@ -2510,7 +2546,7 @@ class _GmeRequestHandler(BaseHTTPRequestHandler):
                 {
                     "ok": False,
                     "error": "agent_mcp_disabled",
-                    "hint": "Set agent.agent_mcp_enabled=true in ~/.config/gaming-mode/config.json to re-enable MCP/REST.",
+                    "hint": "Set agent.agent_mcp_enabled=true in ~/.config/gaming-mode/config.json and run 'gaming-mode reload' to re-enable MCP/REST.",
                 },
             )
             return False

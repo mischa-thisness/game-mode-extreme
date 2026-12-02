@@ -11,6 +11,7 @@ $script:GmeMinPython = [version]"3.12"
 
 # Every file the daemon needs at runtime. All of them are deployed into one admin-only directory.
 $script:GmeDaemonFiles = @(
+    "gme_config_patch.py",
     "gme_paths.py",
     "gme_safe_io.py",
     "gme_win32.py",

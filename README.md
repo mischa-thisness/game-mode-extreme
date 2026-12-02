@@ -232,6 +232,7 @@ game-mode-extreme/
 │   ├── gaming_telemetry_hw.py      # NVML, NtQuerySystemInformation P/E/DPC, PresentMon ETW & wevtutil audit
 │   ├── gaming_hw_helper.ps1        # Lenovo EC WMI power/fan helper + NVAPI SetClockBoostTable VF voltage cap
 │   ├── gaming_audio_helper.ps1     # COM IMMDeviceEnumerator / IPolicyConfig multi-role audio helper
+│   ├── gme_config_patch.py         # Field-level config.json updates shared by every writer (no stale whole-file saves)
 │   ├── gme_paths.py                # Trusted install-dir / System32 paths for everything the daemon executes
 │   ├── gme_safe_io.py              # Junction/symlink-safe writes into the user-owned config & state folders
 │   ├── gme_win32.py                # Shared Win32 ctypes bindings (one typed prototype per function)
@@ -339,6 +340,8 @@ python -m unittest discover -s tests
 ## Configuration
 
 All user settings live outside the repo at `%USERPROFILE%\.config\gaming-mode\config.json` (complete template in [config/config.example.json](config/config.example.json)).
+
+After editing the file by hand, run `gaming-mode reload` so the running daemon picks the change up. Every writer (daemon, Control Center, CLI, MCP agents) saves only the fields it changed into the file as it is on disk at that moment, so a hand edit is never overwritten by another component's stale copy; a `config.json` that is not valid JSON is never overwritten, saves are refused until it is fixed or deleted.
 
 ### AI Agent & MCP Settings (`"agent"` block)
 ```json
