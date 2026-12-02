@@ -1,0 +1,221 @@
+"""Crash-safe lockdown exit (ENG-V3 / COR-1).
+
+Stdlib unittest only (also collected by pytest). The watcher is imported with USERPROFILE and LOCALAPPDATA
+pointed at a temporary folder, the state file is redirected there too, and every function that would touch
+the machine (display, audio, power, services, scheduled tasks, Tailscale, hardware) is replaced by a fake.
+Nothing here starts the daemon or changes the real system.
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+
+REPO = Path(__file__).resolve().parent.parent
+DAEMON = REPO / "daemon"
+sys.path.insert(0, str(DAEMON))
+
+_TMP = tempfile.TemporaryDirectory(prefix="gme-exit-test-")
+_saved_env = {k: os.environ.get(k) for k in ("USERPROFILE", "LOCALAPPDATA")}
+os.environ["USERPROFILE"] = _TMP.name
+os.environ["LOCALAPPDATA"] = str(Path(_TMP.name) / "AppData" / "Local")
+try:
+    import gaming_mode_watcher as w  # noqa: E402
+    import gaming_telemetry_hw as hw  # noqa: E402
+finally:
+    for _k, _v in _saved_env.items():
+        if _v is None:
+            os.environ.pop(_k, None)
+        else:
+            os.environ[_k] = _v
+
+
+def tearDownModule():
+    _TMP.cleanup()
+
+
+def _ok(cmd=None):
+    return subprocess.CompletedProcess(cmd or [], 0, "", "")
+
+
+def _full_snapshot():
+    return {
+        "game_name": "Test Game",
+        "multitask_mode": False,
+        "prior_power_mode": "balance",
+        "exit_node": "exit-node-placeholder",
+        "display_switched_external": True,
+        "prior_display_ccd": {"paths": []},
+        "audio_switched_headphones": True,
+        "prior_audio": {"default_render": {"role0": {"name": "Speakers"}}},
+        "fan_fullspeed_set": True,
+        "gpu_oc_applied": True,
+        "apollo_stopped": True,
+        "warpkm_stopped": True,
+        "spacewin_stopped": True,
+        "raycast_stopped": True,
+        "antigravity_stopped": True,
+    }
+
+
+class ExitLockdownTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(dir=_TMP.name))
+        self.ts_exe = self.tmp / "tailscale.exe"
+        self.ts_exe.write_text("", encoding="utf-8")
+        self.calls = []
+        self.logs = []
+        self.failing = set()
+
+        def rec(name, result=True):
+            def fn(*args, **kwargs):
+                self.calls.append(name)
+                if name in self.failing:
+                    raise OSError(f"simulated {name} failure")
+                return result
+            return fn
+
+        def run_hidden(cmd, timeout=15, env=None):
+            self.calls.append("run_hidden:" + " ".join(str(c) for c in cmd[1:3]))
+            if "run_hidden_none" in self.failing and "/Query" in cmd:
+                return None
+            return _ok(cmd)
+
+        patches = [
+            mock.patch.object(w, "STATE_FILE", self.tmp / "state.json"),
+            mock.patch.object(w, "TS_EXE", str(self.ts_exe)),
+            mock.patch.object(w, "log", lambda msg: self.logs.append(msg)),
+            mock.patch.object(w, "set_display_extend", rec("display")),
+            mock.patch.object(w, "restore_audio_endpoints", rec("audio")),
+            mock.patch.object(w, "get_power_mode", lambda: "extreme"),
+            mock.patch.object(w, "set_power_mode", rec("power")),
+            mock.patch.object(w, "run_hidden", run_hidden),
+            mock.patch.object(w, "start_service", rec("service")),
+            mock.patch.object(w, "start_scheduled_task", rec("task")),
+            mock.patch.object(w, "launch_unelevated", rec("launch")),
+            mock.patch.object(w.hw, "set_gpu_oc", rec("gpu_oc", {"ok": True})),
+            mock.patch.object(w.hw, "set_fan_fullspeed", rec("fan", {"ok": True})),
+            mock.patch.object(w.hw, "set_llt_feature", rec("llt")),
+            mock.patch.object(w.hw, "get_core_topology", lambda: {}),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+        eng = w.GamingModeEngine.__new__(w.GamingModeEngine)
+        eng.lock = threading.RLock()
+        eng.cfg = {"actions": {"restore_all_on_exit": True, "restore_power_mode": True}, "telemetry": {}}
+        eng.boot_epoch = 1
+        eng.manual_suppressed = False
+        eng.on_state_change = None
+        eng.nvml = mock.Mock()
+        eng.recorder = mock.Mock()
+        eng.recorder.stop_and_save.return_value = ""
+        eng.state = eng._default_state()
+        eng.state.update({"active": True, "source": "auto", "trigger_games": ["exe:test.exe"],
+                          "snapshot": _full_snapshot()})
+        self.eng = eng
+
+    def persisted(self):
+        return json.loads((self.tmp / "state.json").read_text(encoding="utf-8"))
+
+    def test_full_restore_clears_state(self):
+        failed = self.eng._exit_lockdown("test")
+        self.assertEqual(failed, [])
+        self.assertFalse(self.eng.state["active"])
+        self.assertEqual(self.eng.state["snapshot"], {})
+        self.assertFalse(self.persisted()["active"])
+        for name in ("display", "audio", "power", "gpu_oc", "fan", "service", "task"):
+            self.assertIn(name, self.calls)
+        self.assertIn("run_hidden:set --exit-node=exit-node-placeholder", self.calls)
+
+    def test_failing_step_does_not_abandon_the_rest_and_is_kept_for_retry(self):
+        self.failing = {"display"}
+        failed = self.eng._exit_lockdown("test")
+        self.assertEqual(failed, ["displays"])
+        # Every later step still ran.
+        for name in ("audio", "power", "service", "task"):
+            self.assertIn(name, self.calls)
+        # Only the failed step is still outstanding, on disk as well as in memory.
+        snap = self.persisted()["snapshot"]
+        self.assertTrue(self.persisted()["active"])
+        self.assertTrue(snap["display_switched_external"])
+        self.assertEqual(snap["prior_display_ccd"], {"paths": []})
+        for key in ("audio_switched_headphones", "prior_power_mode", "exit_node", "apollo_stopped",
+                    "warpkm_stopped", "spacewin_stopped", "antigravity_stopped"):
+            self.assertFalse(snap[key], key)
+        self.assertEqual(self.persisted()["restore_attempts"], 1)
+
+        # The retry restores only what is outstanding and then releases the lockdown.
+        self.failing = set()
+        self.calls.clear()
+        self.assertEqual(self.eng._exit_lockdown("retry"), [])
+        self.assertEqual(self.calls, ["display"])
+        self.assertFalse(self.persisted()["active"])
+        self.assertNotIn("restore_attempts", self.persisted())
+
+    def test_gives_up_after_max_attempts_and_records_the_remainder(self):
+        self.failing = {"display"}
+        for _ in range(w.MAX_RESTORE_ATTEMPTS - 1):
+            self.eng._exit_lockdown("test")
+            self.assertTrue(self.eng.state["active"])
+        self.eng._exit_lockdown("test")
+        state = self.persisted()
+        self.assertFalse(state["active"])
+        self.assertEqual(state["unrestored"]["failed_steps"], ["displays"])
+        self.assertTrue(state["unrestored"]["snapshot"]["display_switched_external"])
+
+    def test_telemetry_save_failure_never_blocks_exit(self):
+        self.eng.recorder.stop_and_save.side_effect = OSError("disk full")
+        self.assertEqual(self.eng._exit_lockdown("test"), [])
+        self.assertFalse(self.persisted()["active"])
+        self.assertTrue(any("telemetry report" in m for m in self.logs))
+        # Sampling stops before anything is restored.
+        self.eng.recorder.stop_sampling.assert_called_once()
+
+    def test_schtasks_query_returning_none_is_handled(self):
+        self.failing = {"run_hidden_none"}
+        self.assertEqual(self.eng._exit_lockdown("test"), [])
+        self.assertFalse(self.eng.state["active"])
+
+    def test_failed_exit_node_restore_is_retried(self):
+        with mock.patch.object(w, "run_hidden", lambda cmd, timeout=15, env=None: None):
+            failed = self.eng._exit_lockdown("test")
+        self.assertIn("vpn", failed)
+        self.assertEqual(self.persisted()["snapshot"]["exit_node"], "exit-node-placeholder")
+
+    def test_off_command_reports_incomplete_restore(self):
+        self.failing = {"display"}
+        with mock.patch.object(w, "snapshot_processes", lambda: {}), \
+                mock.patch.object(w, "detect_active_games_detailed", lambda procs, cfg: ([], {})):
+            res = self.eng.handle_command("off")
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["state"], "restoring")
+        self.assertEqual(res["failed_steps"], ["displays"])
+
+
+class RecorderSaveTests(unittest.TestCase):
+    def test_samples_are_dropped_even_when_the_save_fails(self):
+        rec = hw.SessionFlightRecorder.__new__(hw.SessionFlightRecorder)
+        rec._lock = threading.RLock()
+        rec._stop_ev = threading.Event()
+        rec._thread = None
+        rec._interval = 1.0
+        rec._pm = mock.Mock()
+        rec._samples = [{"t": float(i)} for i in range(10)]
+        with mock.patch.object(hw, "LIVE_CHECKPOINT_FILE", Path(_TMP.name) / "live.json"), \
+                mock.patch.object(rec, "save_checkpoint", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                rec.stop_and_save(max_saved=5)
+        self.assertEqual(rec._samples, [])
+        rec._pm.stop.assert_called_once()
+        # A second exit attempt has nothing left to save, so it cannot fail or write again.
+        self.assertEqual(rec.stop_and_save(max_saved=5), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

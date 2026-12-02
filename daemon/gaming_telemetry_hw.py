@@ -1990,12 +1990,18 @@ class SessionFlightRecorder:
                 pass
         return str(out_path)
 
-    def stop_and_save(self, max_saved: int = 40, discard: bool = False) -> str:
+    def stop_sampling(self):
+        """Stops the sampling thread but keeps the samples for a later stop_and_save()."""
         self._stop_ev.set()
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=3.0)
         self._thread = None
+
+    def stop_and_save(self, max_saved: int = 40, discard: bool = False) -> str:
+        self.stop_sampling()
         # Save BEFORE wiping PresentMon buckets, then stop PresentMon cleanly!
+        # The samples are dropped after every attempt, successful or not, so a failing save is never
+        # retried on each caller tick (which would keep writing new session files and pruning history).
         try:
             with self._lock:
                 samples = list(self._samples)
@@ -2012,6 +2018,8 @@ class SessionFlightRecorder:
                 return ""  # ignore accidental 2-second blips
             return self.save_checkpoint(max_saved=max_saved)
         finally:
+            with self._lock:
+                self._samples = []
             self._pm.stop()
 
 

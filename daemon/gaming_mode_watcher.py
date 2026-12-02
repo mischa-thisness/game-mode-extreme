@@ -1391,6 +1391,34 @@ def get_current_exit_node() -> str:
 # Game-Only Full Lockdown Engine (OFF <-> LOCKDOWN)
 # ---------------------------------------------------------------------------
 
+# Exit retries a failed restore step on each later attempt (tick / 'off'); after this many attempts the
+# remainder is recorded under state['unrestored'] and the lockdown is released anyway.
+MAX_RESTORE_ATTEMPTS = 5
+
+# Snapshot keys restored only when actions.restore_all_on_exit is on (services, tray tools, desktop apps).
+APP_RESTORE_KEYS = (
+    "apollo_stopped", "wsearch_stopped", "warpkm_stopped", "beam_stopped", "keysight_stopped",
+    "desklux_stopped", "pixelwin_stopped", "hex_stopped", "powertoys_stopped", "spacewin_stopped",
+    "raycast_stopped", "onepassword_stopped", "beeper_stopped", "chrome_stopped",
+    "chrome_had_visible_windows", "peermesh_stopped", "antigravity_stopped",
+)
+
+
+def _cleared_snapshot_value(value):
+    """The 'nothing to restore' value of a snapshot entry, keeping its JSON type."""
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, (int, float)):
+        return 0
+    if isinstance(value, str):
+        return ""
+    if isinstance(value, list):
+        return []
+    if isinstance(value, dict):
+        return {}
+    return None
+
+
 class GamingModeEngine:
     def __init__(self):
         self.lock = threading.RLock()
@@ -1807,6 +1835,7 @@ class GamingModeEngine:
         if tun.get("fan_full_speed", False):
             if hw.set_fan_fullspeed(True).get("ok"):
                 rec["fan_fullspeed_set"] = True
+                self._save_state()
 
         if tun.get("gpu_oc_enabled", False):
             core_off = int(tun.get("gpu_core_offset_mhz", 0))
@@ -1818,6 +1847,7 @@ class GamingModeEngine:
                     rec["gpu_oc_applied"] = True
                     rec["prior_gpu_core_mhz"] = 0
                     rec["prior_gpu_mem_mhz"] = 0
+                    self._save_state()
                     log(
                         f"GPU OC applied: core={res_oc.get('applied_core_mhz')} MHz, "
                         f"mem={res_oc.get('applied_mem_mhz')} MHz, "
@@ -1828,17 +1858,20 @@ class GamingModeEngine:
             res_p0 = self.nvml.lock_memory_p0()
             if res_p0.get("ok"):
                 rec["vram_p0_locked"] = True
+                self._save_state()
                 log(f"GDDR7 P0 memory clock locked at {res_p0.get('locked_mhz')} MHz base (+OC)")
 
         if tun.get("lock_win_key", False):
             prior_wk = hw.get_llt_feature("win-key")
             if prior_wk and prior_wk != "on":
                 rec["win_key_prior"] = prior_wk
+                self._save_state()
                 hw.set_llt_feature("win-key", "on")
         if tun.get("lock_touchpad", False):
             prior_tp = hw.get_llt_feature("touchpad-lock")
             if prior_tp and prior_tp != "on":
                 rec["touchpad_prior"] = prior_tp
+                self._save_state()
                 hw.set_llt_feature("touchpad-lock", "on")
 
         if exit_node and os.path.exists(TS_EXE):
@@ -1852,6 +1885,7 @@ class GamingModeEngine:
             elif has_ext and has_non_ext:
                 rec["prior_display_ccd"] = capture_display_config_snapshot()
                 rec["display_switched_external"] = set_display_external_only()
+                self._save_state()
             else:
                 log(f"Display guard: skipping switch (has_ext={has_ext}, has_non_ext={has_non_ext})")
 
@@ -1860,6 +1894,7 @@ class GamingModeEngine:
             run_hidden([gme_paths.SCHTASKS_EXE, "/End", "/TN", r"\Hex-Elevated"], timeout=6)
             run_hidden([gme_paths.TASKKILL_EXE, "/F", "/IM", "hex.exe"], timeout=6)
             rec["hex_stopped"] = True
+            self._save_state()
 
         # 4. ApolloService (guarded against active Artemis/SudoVDA stream)
         if act.get("stop_apollo", True):
@@ -1867,27 +1902,33 @@ class GamingModeEngine:
                 log(f"Apollo guard: keeping ApolloService alive ({apollo_reason})")
             elif is_service_running("ApolloService"):
                 rec["apollo_stopped"] = stop_service("ApolloService")
+                self._save_state()
                 if pids_by_name(snapshot_processes(), {"sunshine.exe"}):
                     run_hidden([gme_paths.TASKKILL_EXE, "/F", "/IM", "sunshine.exe"], timeout=6)
 
         # 5. Elevated Tray Tools (via schtasks /End to suppress RestartOnFailure)
         if act.get("stop_warpkm", True):
             rec["warpkm_stopped"] = stop_scheduled_task_and_exes(r"\WarpKM-Peer", {"warpkmwin.exe"}, procs)
+            self._save_state()
 
         if act.get("stop_keysight", True):
             rec["keysight_stopped"] = stop_scheduled_task_and_exes(r"\KeySightWin-Tray", {"keysightwin.exe"}, procs)
+            self._save_state()
 
         if act.get("stop_desklux", True):
             rec["desklux_stopped"] = stop_scheduled_task_and_exes(r"\DeskLuxWin-Tray", {"deskluxwin.exe"}, procs)
+            self._save_state()
 
         if act.get("stop_pixelwin", True):
             rec["pixelwin_stopped"] = stop_scheduled_task_and_exes(r"\PixelWin-Tray", {"pixelwin.exe"}, procs)
+            self._save_state()
 
         if not is_multitask and pids_by_name(procs, {"gamemodeextreme.exe"}):
             run_hidden([gme_paths.TASKKILL_EXE, "/F", "/IM", "GameModeExtreme.exe"], timeout=5)
 
         if act.get("stop_beam", True):
             rec["beam_stopped"] = stop_scheduled_task_and_exes(r"\BeamWin-Tray", {"beamwin.exe"}, procs)
+            self._save_state()
 
         # 5b. Switch default audio output + input to headphone jack (guarded against Apollo remote streaming)
         if act.get("switch_audio_to_headphones", True):
@@ -1908,6 +1949,7 @@ class GamingModeEngine:
                         rec["audio_switched_headphones"] = True
                         rec["audio_target_output"] = t_out.get("name", "") if sw.get("out_ok") else ""
                         rec["audio_target_input"] = t_in.get("name", "") if sw.get("in_ok") else ""
+                        self._save_state()
                         log(f"Audio switched -> out={rec['audio_target_output']!r}, in={rec['audio_target_input']!r}")
                 else:
                     log("Audio guard: headphone jack output/mic not currently plugged in (ACTIVE); leaving audio unchanged")
@@ -1918,6 +1960,7 @@ class GamingModeEngine:
             if pt_exes:
                 run_hidden([gme_paths.SCHTASKS_EXE, "/End", "/TN", rf"\PowerToys\Autorun for {USERNAME}"], timeout=6)
                 rec["powertoys_stopped"] = kill_process_tree_by_names(pt_exes, procs)
+                self._save_state()
 
         if act.get("stop_spacewin", True):
             if pids_by_name(procs, {"spacewin-daemon.exe", "spacewin.exe"}) or is_scheduled_task_running(r"\SpaceWin-Tray"):
@@ -1927,39 +1970,47 @@ class GamingModeEngine:
                     time.sleep(0.3)
                 stop_scheduled_task_and_exes(r"\SpaceWin-Tray", {"spacewin-daemon.exe", "spacewin.exe"}, snapshot_processes())
                 rec["spacewin_stopped"] = True
+                self._save_state()
 
         if act.get("stop_raycast", True):
             if pids_by_name(procs, {"raycast.exe", "raycast.uiaccess.exe"}):
                 run_hidden([gme_paths.SCHTASKS_EXE, "/End", "/TN", r"\Raycast\Raycast Open at Login"], timeout=6)
                 rec["raycast_stopped"] = kill_process_tree_by_names({"raycast.exe", "raycast.uiaccess.exe"}, procs)
+                self._save_state()
 
         if act.get("stop_1password", True):
             op_exes = {"1password.exe", "1password-browsersupport.exe", "1password-crash-handler.exe"}
             if pids_by_name(procs, op_exes):
                 rec["onepassword_stopped"] = kill_process_tree_by_names(op_exes, procs)
+                self._save_state()
 
         if act.get("stop_beeper", True):
             if pids_by_name(procs, {"beeper.exe"}):
                 rec["beeper_stopped"] = kill_process_tree_by_names(
                     {"beeper.exe"}, procs, graceful_close=True, wait_sec=2.5
                 )
+                self._save_state()
 
         if act.get("stop_chrome", True):
             c_res = stop_chrome_gracefully(procs)
             rec["chrome_stopped"] = c_res["was_running"]
             rec["chrome_had_visible_windows"] = c_res["had_visible_windows"]
+            self._save_state()
 
         # 7. Background Noise & Services
         if act.get("stop_wsearch", True) and is_service_running("WSearch"):
             rec["wsearch_stopped"] = stop_service("WSearch")
+            self._save_state()
 
         if act.get("stop_adb", True) and pids_by_name(procs, {"adb.exe"}):
             run_hidden([gme_paths.TASKKILL_EXE, "/F", "/IM", "adb.exe"], timeout=6)
             rec["adb_stopped"] = True
+            self._save_state()
 
         if act.get("stop_cross_device", True) and pids_by_name(procs, {"crossdeviceresume.exe"}):
             run_hidden([gme_paths.TASKKILL_EXE, "/F", "/IM", "CrossDeviceResume.exe"], timeout=6)
             rec["cross_device_stopped"] = True
+            self._save_state()
 
         # 8. Antigravity Ecosystem LAST
         if act.get("stop_antigravity", True):
@@ -1968,11 +2019,13 @@ class GamingModeEngine:
             if is_scheduled_task_running(r"\AntigravityPeerMesh"):
                 run_hidden([gme_paths.SCHTASKS_EXE, "/End", "/TN", r"\AntigravityPeerMesh"], timeout=8)
                 rec["peermesh_stopped"] = True
+                self._save_state()
             procs_now = snapshot_processes()
             if pids_by_name(procs_now, {"antigravity.exe"}):
                 rec["antigravity_stopped"] = kill_process_tree_by_names(
                     {"antigravity.exe"}, procs_now, graceful_close=True, wait_sec=2.5
                 )
+                self._save_state()
 
         # 9. CPU & RAM Optimizations (Arrow Lake E-core launcher offload + Game High Priority + 1-shot Standby RAM purge)
         procs_after = snapshot_processes()
@@ -1981,6 +2034,7 @@ class GamingModeEngine:
             launcher_pids = list(pids_by_name(procs_after, {"steam.exe", "steamwebhelper.exe", "epicgameslauncher.exe", "epicwebhelper.exe"}))
             if launcher_pids:
                 rec["ecore_pinned_pids"] = hw.pin_pids_to_mask(launcher_pids, topo["e_mask"])
+                self._save_state()
 
         if tun.get("boost_game_priority", True):
             game_exes = {g.split(":", 1)[-1].lower() for g in games if g.startswith(("path:", "exe:"))}
@@ -2060,158 +2114,265 @@ class GamingModeEngine:
             except Exception:
                 pass
 
-    def _exit_lockdown(self, reason: str):
-        if not self.state.get("active"):
-            return
+    def _restore_step(self, snap: dict, keys: tuple, label: str, fn, restored: list, failed: list):
+        """Runs one restore step in isolation.
 
-        saved = dict(self.state.get("snapshot") or {})
+        On success the step's snapshot keys are cleared and the state is persisted at once, so a crash
+        or a later failing step never loses track of what is still outstanding. On an exception the
+        keys stay in the snapshot and the next exit attempt (tick, 'off') retries the step.
+        fn returns the text for the restored=[...] log (a str), True to use label, or a falsy value
+        when there was nothing to restore.
+        """
+        try:
+            done = fn()
+        except Exception as e:
+            log(f"ERROR restore step {label!r} failed: {e!r} (kept in the snapshot for retry)")
+            failed.append(label)
+            return
+        for k in keys:
+            snap[k] = _cleared_snapshot_value(snap.get(k))
+        self._save_state()
+        if done:
+            restored.append(done if isinstance(done, str) else label)
+
+    def _save_session_report(self):
+        """Writes the session report and runs Layer 3; any failure is logged and never blocks exit."""
+        max_sess = int((self.cfg.get("telemetry") or {}).get("max_saved_sessions", 40))
+        try:
+            saved_report = self.recorder.stop_and_save(max_saved=max_sess, discard=False)
+        except Exception as e:
+            log(f"ERROR saving the game session telemetry report: {e!r}")
+            return
+        if saved_report:
+            log(f"Saved game session telemetry report: {saved_report}")
+            try:
+                self._run_layer3_telemetry_refine(saved_report)
+            except Exception as e:
+                log(f"WARN Layer 3 telemetry refinement failed: {e!r}")
+
+    def _exit_lockdown(self, reason: str) -> list:
+        """Restores everything recorded in the persisted snapshot.
+
+        Every step is isolated and removed from the snapshot only once it succeeded; `active` is cleared
+        only when nothing is outstanding (or after MAX_RESTORE_ATTEMPTS, when the remainder is kept in
+        state['unrestored']). Returns the labels of the steps that failed in this attempt.
+        """
+        if not self.state.get("active"):
+            return []
+
+        snap = self.state.get("snapshot")
+        if not isinstance(snap, dict):
+            snap = {}
+        self.state["snapshot"] = snap
         act = self.cfg.get("actions", {})
         restore = bool(act.get("restore_all_on_exit", True))
 
-        # 0. Stop Telemetry Flight Recorder & persist session JSON report (+ Layer 3 telemetry auto-refinement)
-        max_sess = int((self.cfg.get("telemetry") or {}).get("max_saved_sessions", 40))
-        saved_report = self.recorder.stop_and_save(max_saved=max_sess, discard=False)
-        if saved_report:
-            log(f"Saved game session telemetry report: {saved_report}")
-            self._run_layer3_telemetry_refine(saved_report)
+        # 0. Stop sampling first so the session report covers the game rather than the restore. The report
+        #    itself (and Layer 3) is written after the restore and can never block it.
+        try:
+            self.recorder.stop_sampling()
+        except Exception as e:
+            log(f"WARN stopping the session flight recorder failed: {e!r}")
+
+        restored = []
+        failed = []
+
+        def step(keys: tuple, label: str, fn):
+            if snap.get(keys[0]):
+                self._restore_step(snap, keys, label, fn, restored, failed)
+
+        def task(name: str):
+            return lambda: start_scheduled_task(name) or True
+
+        # 0b. Restore Hardware Tuning (VRAM P0 Lock, GPU OC, Fan Full-Speed, Win-Key/Touchpad, Launcher E-Core Affinity)
+        step(("vram_p0_locked",), "vram-p0-reset", lambda: self.nvml.reset_memory_lock() or True)
+        step(("gpu_oc_applied", "prior_gpu_core_mhz", "prior_gpu_mem_mhz"), "gpu-oc(0/0)",
+             lambda: hw.set_gpu_oc(0, 0, 0) or True)
+        step(("fan_fullspeed_set",), "fan-auto", lambda: hw.set_fan_fullspeed(False) or True)
+        step(("win_key_prior",), "win-key", lambda: hw.set_llt_feature("win-key", snap["win_key_prior"]) or True)
+        step(("touchpad_prior",), "touchpad",
+             lambda: hw.set_llt_feature("touchpad-lock", snap["touchpad_prior"]) or True)
+
+        def _restore_affinity():
+            topo = hw.get_core_topology()
+            if not topo.get("all_mask"):
+                return None
+            hw.pin_pids_to_mask(snap.get("ecore_pinned_pids") or [], topo["all_mask"])
+            return True
+
+        step(("ecore_pinned_pids",), "cpu-affinity", _restore_affinity)
+
+        # 1. Restore Dual/Multi Display Layout & Prior Audio Endpoints FIRST (before BeamWin/WarpKM start)
+        step(("display_switched_external", "prior_display_ccd"), "displays",
+             lambda: set_display_extend(snap.get("prior_display_ccd")) or True)
+
+        def _restore_audio():
+            prior_audio = snap.get("prior_audio")
+            if not prior_audio or not restore_audio_endpoints(prior_audio):
+                return None
+            prev_out = ((prior_audio.get("default_render") or {}).get("role0") or {}).get("name", "prior")
+            return f"audio({prev_out})"
+
+        step(("audio_switched_headphones", "prior_audio", "audio_target_output", "audio_target_input"),
+             "audio", _restore_audio)
+
+        # 2. Power Mode & Tailscale Exit Node
+        def _restore_power():
+            prior_power = snap.get("prior_power_mode", "")
+            if act.get("restore_power_mode", True) and prior_power != get_power_mode():
+                set_power_mode(prior_power)
+                return f"power({prior_power})"
+            return None
+
+        step(("prior_power_mode",), "power", _restore_power)
+
+        def _restore_exit_node():
+            exit_node = snap.get("exit_node", "")
+            if not os.path.exists(TS_EXE):
+                return None
+            res = run_hidden([TS_EXE, "set", f"--exit-node={exit_node}"], timeout=12)
+            if res is None or res.returncode != 0:
+                raise RuntimeError(f"tailscale set --exit-node failed (rc={getattr(res, 'returncode', None)})")
+            return f"vpn({exit_node})"
+
+        step(("exit_node",), "vpn", _restore_exit_node)
+
+        if restore:
+            # 3. Windows Services
+            step(("apollo_stopped",), "apollo", lambda: start_service("ApolloService") or True)
+            step(("wsearch_stopped",), "wsearch", lambda: start_service("WSearch") or True)
+
+            # 4. Elevated Tray Tools via Scheduled Tasks
+            step(("warpkm_stopped",), "warpkm", task(r"\WarpKM-Peer"))
+            step(("beam_stopped",), "beamwin", task(r"\BeamWin-Tray"))
+            step(("keysight_stopped",), "keysight", task(r"\KeySightWin-Tray"))
+            step(("desklux_stopped",), "desklux", task(r"\DeskLuxWin-Tray"))
+            step(("pixelwin_stopped",), "pixelwin", task(r"\PixelWin-Tray"))
+            step(("hex_stopped",), "hex", task(r"\Hex-Elevated"))
+
+            # 5. Desktop Productivity Apps (Medium Integrity)
+            step(("powertoys_stopped",), "powertoys", task(rf"\PowerToys\Autorun for {USERNAME}"))
+
+            def _restore_spacewin():
+                rc_task = run_hidden([gme_paths.SCHTASKS_EXE, "/Query", "/TN", r"\SpaceWin-Tray"], timeout=5)
+                if rc_task and rc_task.returncode == 0:
+                    start_scheduled_task(r"\SpaceWin-Tray")
+                elif os.path.exists(SPACEWIN_DAEMON_EXE):
+                    launch_unelevated(SPACEWIN_DAEMON_EXE, f'"{SPACEWIN_DAEMON_EXE}"')
+                return True
+
+            step(("spacewin_stopped",), "spacewin", _restore_spacewin)
+            step(("raycast_stopped",), "raycast", task(r"\Raycast\Raycast Open at Login"))
+
+            def _restore_1password():
+                if not os.path.exists(ONEPASSWORD_EXE):
+                    return None
+                launch_unelevated(gme_paths.CMD_EXE, f'cmd.exe /c start "" "{ONEPASSWORD_EXE}" --silent', hide_window=True)
+                return True
+
+            step(("onepassword_stopped",), "1password", _restore_1password)
+
+            def _restore_beeper():
+                if not os.path.exists(BEEPER_EXE):
+                    return None
+                launch_unelevated(
+                    gme_paths.CMD_EXE,
+                    f'cmd.exe /c start "" "{BEEPER_EXE}"',
+                    cwd=os.path.dirname(BEEPER_EXE),
+                    hide_window=True,
+                )
+                return True
+
+            step(("beeper_stopped",), "beeper", _restore_beeper)
+
+            def _restore_chrome():
+                if not os.path.exists(CHROME_EXE):
+                    return None
+                if snap.get("chrome_had_visible_windows"):
+                    launch_unelevated(CHROME_EXE, f'"{CHROME_EXE}" --restore-last-session')
+                    return "chrome(session)"
+                launch_unelevated(CHROME_EXE, f'"{CHROME_EXE}" --no-startup-window /prefetch:5')
+                return "chrome(bg)"
+
+            step(("chrome_stopped", "chrome_had_visible_windows"), "chrome", _restore_chrome)
+
+            # 6. Antigravity Ecosystem (PeerMesh + Antigravity silent to tray via \Antigravity-Tray)
+            step(("peermesh_stopped",), "peermesh", task(r"\AntigravityPeerMesh"))
+
+            def _restore_antigravity():
+                rc_ag = run_hidden([gme_paths.SCHTASKS_EXE, "/Query", "/TN", r"\Antigravity-Tray"], timeout=5)
+                if rc_ag and rc_ag.returncode == 0:
+                    start_scheduled_task(r"\Antigravity-Tray")
+                    return "antigravity(tray)"
+                if os.path.exists(ANTIGRAVITY_EXE):
+                    launch_unelevated(ANTIGRAVITY_EXE, f'"{ANTIGRAVITY_EXE}"', cwd=os.path.dirname(ANTIGRAVITY_EXE))
+                    return "antigravity"
+                return None
+
+            step(("antigravity_stopped",), "antigravity", _restore_antigravity)
+        else:
+            # restore_all_on_exit is off: the stopped apps stay stopped by choice, nothing is outstanding.
+            for k in APP_RESTORE_KEYS:
+                if snap.get(k):
+                    snap[k] = _cleared_snapshot_value(snap[k])
+            self._save_state()
+
+        self._save_session_report()
+
+        was_multitask = bool(snap.get("multitask_mode", False))
+        mode_tag = "LIGHT MULTITASK OFF" if was_multitask else "GAMING LOCKDOWN OFF"
+        if failed:
+            attempts = int(self.state.get("restore_attempts", 0) or 0) + 1
+            if attempts < MAX_RESTORE_ATTEMPTS:
+                self.state["restore_attempts"] = attempts
+                self._save_state()
+                log(
+                    f"WARN {mode_tag} incomplete ({reason}), attempt {attempts}/{MAX_RESTORE_ATTEMPTS} | "
+                    f"restored=[{', '.join(restored)}] | failed=[{', '.join(failed)}] -- kept active for retry"
+                )
+                self._notify_state_change()
+                return failed
+            # Give up rather than retrying forever, but keep a record of what is still outstanding.
+            self.state["unrestored"] = {
+                "at": datetime.now().isoformat(),
+                "reason": reason,
+                "failed_steps": list(failed),
+                "snapshot": dict(snap),
+            }
+            log(
+                f"ERROR {mode_tag}: giving up after {attempts} attempts; NOT restored=[{', '.join(failed)}] "
+                f"(recorded under 'unrestored' in {STATE_FILE})"
+            )
 
         self.state["active"] = False
         self.state["source"] = ""
         self.state["trigger_games"] = []
         self.state["snapshot"] = {}
+        self.state.pop("restore_attempts", None)
         self._save_state()
 
-        restored = []
-
-        # 0b. Restore Hardware Tuning (VRAM P0 Lock, GPU OC, Fan Full-Speed, Win-Key/Touchpad, Launcher E-Core Affinity)
-        if saved.get("vram_p0_locked"):
-            self.nvml.reset_memory_lock()
-            restored.append("vram-p0-reset")
-        if saved.get("gpu_oc_applied"):
-            hw.set_gpu_oc(0, 0, 0)
-            restored.append("gpu-oc(0/0)")
-        if saved.get("fan_fullspeed_set"):
-            hw.set_fan_fullspeed(False)
-            restored.append("fan-auto")
-        if saved.get("win_key_prior"):
-            hw.set_llt_feature("win-key", saved["win_key_prior"])
-            restored.append("win-key")
-        if saved.get("touchpad_prior"):
-            hw.set_llt_feature("touchpad-lock", saved["touchpad_prior"])
-            restored.append("touchpad")
-        ecore_pids = saved.get("ecore_pinned_pids") or []
-        if ecore_pids:
-            topo = hw.get_core_topology()
-            if topo.get("all_mask"):
-                hw.pin_pids_to_mask(ecore_pids, topo["all_mask"])
-                restored.append("cpu-affinity")
-
-        # 1. Restore Dual/Multi Display Layout & Prior Audio Endpoints FIRST (before BeamWin/WarpKM start)
-        if saved.get("display_switched_external"):
-            set_display_extend(saved.get("prior_display_ccd"))
-            restored.append("displays")
-
-        if saved.get("audio_switched_headphones") and saved.get("prior_audio"):
-            if restore_audio_endpoints(saved["prior_audio"]):
-                prev_out = ((saved["prior_audio"].get("default_render") or {}).get("role0") or {}).get("name", "prior")
-                restored.append(f"audio({prev_out})")
-
-        # 2. Power Mode & Tailscale Exit Node
-        prior_power = saved.get("prior_power_mode", "")
-        if act.get("restore_power_mode", True) and prior_power and prior_power != get_power_mode():
-            set_power_mode(prior_power)
-            restored.append(f"power({prior_power})")
-
-        exit_node = saved.get("exit_node", "")
-        if exit_node and os.path.exists(TS_EXE):
-            run_hidden([TS_EXE, "set", f"--exit-node={exit_node}"], timeout=12)
-            restored.append(f"vpn({exit_node})")
-
-        if restore:
-            # 3. Windows Services
-            if saved.get("apollo_stopped"):
-                start_service("ApolloService")
-                restored.append("apollo")
-            if saved.get("wsearch_stopped"):
-                start_service("WSearch")
-                restored.append("wsearch")
-
-            # 4. Elevated Tray Tools via Scheduled Tasks
-            if saved.get("warpkm_stopped"):
-                start_scheduled_task(r"\WarpKM-Peer")
-                restored.append("warpkm")
-            if saved.get("beam_stopped"):
-                start_scheduled_task(r"\BeamWin-Tray")
-                restored.append("beamwin")
-            if saved.get("keysight_stopped"):
-                start_scheduled_task(r"\KeySightWin-Tray")
-                restored.append("keysight")
-            if saved.get("desklux_stopped"):
-                start_scheduled_task(r"\DeskLuxWin-Tray")
-                restored.append("desklux")
-            if saved.get("pixelwin_stopped"):
-                start_scheduled_task(r"\PixelWin-Tray")
-                restored.append("pixelwin")
-            if saved.get("hex_stopped"):
-                start_scheduled_task(r"\Hex-Elevated")
-                restored.append("hex")
-
-            # 5. Desktop Productivity Apps (Medium Integrity)
-            if saved.get("powertoys_stopped"):
-                start_scheduled_task(rf"\PowerToys\Autorun for {USERNAME}")
-                restored.append("powertoys")
-            if saved.get("spacewin_stopped"):
-                rc_task = run_hidden([gme_paths.SCHTASKS_EXE, "/Query", "/TN", r"\SpaceWin-Tray"], timeout=5)
-                if rc_task.returncode == 0:
-                    start_scheduled_task(r"\SpaceWin-Tray")
-                elif os.path.exists(SPACEWIN_DAEMON_EXE):
-                    launch_unelevated(SPACEWIN_DAEMON_EXE, f'"{SPACEWIN_DAEMON_EXE}"')
-                restored.append("spacewin")
-            if saved.get("raycast_stopped"):
-                start_scheduled_task(r"\Raycast\Raycast Open at Login")
-                restored.append("raycast")
-            if saved.get("onepassword_stopped") and os.path.exists(ONEPASSWORD_EXE):
-                cmd_exe = gme_paths.CMD_EXE
-                launch_unelevated(cmd_exe, f'cmd.exe /c start "" "{ONEPASSWORD_EXE}" --silent', hide_window=True)
-                restored.append("1password")
-            if saved.get("beeper_stopped") and os.path.exists(BEEPER_EXE):
-                cmd_exe = gme_paths.CMD_EXE
-                launch_unelevated(
-                    cmd_exe,
-                    f'cmd.exe /c start "" "{BEEPER_EXE}"',
-                    cwd=os.path.dirname(BEEPER_EXE),
-                    hide_window=True,
-                )
-                restored.append("beeper")
-            if saved.get("chrome_stopped") and os.path.exists(CHROME_EXE):
-                if saved.get("chrome_had_visible_windows"):
-                    launch_unelevated(CHROME_EXE, f'"{CHROME_EXE}" --restore-last-session')
-                    restored.append("chrome(session)")
-                else:
-                    launch_unelevated(CHROME_EXE, f'"{CHROME_EXE}" --no-startup-window /prefetch:5')
-                    restored.append("chrome(bg)")
-
-            # 6. Antigravity Ecosystem (PeerMesh + Antigravity silent to tray via \Antigravity-Tray)
-            if saved.get("peermesh_stopped"):
-                start_scheduled_task(r"\AntigravityPeerMesh")
-                restored.append("peermesh")
-            if saved.get("antigravity_stopped"):
-                rc_ag = run_hidden([gme_paths.SCHTASKS_EXE, "/Query", "/TN", r"\Antigravity-Tray"], timeout=5)
-                if rc_ag and rc_ag.returncode == 0:
-                    start_scheduled_task(r"\Antigravity-Tray")
-                    restored.append("antigravity(tray)")
-                elif os.path.exists(ANTIGRAVITY_EXE):
-                    launch_unelevated(ANTIGRAVITY_EXE, f'"{ANTIGRAVITY_EXE}"', cwd=os.path.dirname(ANTIGRAVITY_EXE))
-                    restored.append("antigravity")
-
-        was_multitask = bool(saved.get("multitask_mode", False))
-        mode_tag = "LIGHT MULTITASK OFF" if was_multitask else "GAMING LOCKDOWN OFF"
         log(f"{mode_tag} ({reason}) | restored=[{', '.join(restored)}]")
+        self._notify_state_change()
+        return failed
+
+    def _notify_state_change(self):
         if self.on_state_change:
             try:
                 self.on_state_change("mode_changed")
             except Exception:
                 pass
+
+    def _restore_incomplete_response(self, failed: list) -> dict:
+        still_active = bool(self.state.get("active"))
+        return {
+            "ok": False,
+            "state": "restoring" if still_active else "off",
+            "failed_steps": list(failed),
+            "error": (
+                f"Restore incomplete, not restored: {', '.join(failed)}. "
+                + ("Run 'off' again to retry." if still_active else "Gave up retrying; see watcher.log.")
+            ),
+        }
 
     def _delayed_lockdown(self, games: list, source: str, delay_sec: float, game_paths: dict = None, force_full_lockdown: bool = False):
         time.sleep(delay_sec)
@@ -2254,6 +2415,8 @@ class GamingModeEngine:
                     "apollo_streaming": apollo_s,
                     "apollo_status": apollo_r,
                     "snapshot": snap,
+                    "restore_attempts": int(self.state.get("restore_attempts", 0) or 0),
+                    "unrestored": self.state.get("unrestored") or {},
                     "uptime_sec": round(time.monotonic() - self.started_at, 1),
                 }
 
@@ -2539,16 +2702,19 @@ class GamingModeEngine:
 
             if cmd in ("off", "restore"):
                 self.manual_suppressed = bool(games)
-                if is_active:
-                    self._exit_lockdown("manual restore")
+                failed = self._exit_lockdown("manual restore") if is_active else []
                 self._save_state()
+                if failed:
+                    return self._restore_incomplete_response(failed)
                 return {"ok": True, "state": "off", "message": "Gaming Mode OFF -- Full Desktop Restored"}
 
             if cmd == "toggle":
                 if is_active:
                     self.manual_suppressed = bool(games)
-                    self._exit_lockdown("manual toggle off")
+                    failed = self._exit_lockdown("manual toggle off")
                     self._save_state()
+                    if failed:
+                        return self._restore_incomplete_response(failed)
                     return {"ok": True, "state": "off", "message": "Gaming Mode OFF -- Full Desktop Restored"}
                 else:
                     self.manual_suppressed = False
