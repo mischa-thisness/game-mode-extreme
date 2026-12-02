@@ -1,4 +1,4 @@
-"""Crash-safe lockdown exit (ENG-V3 / COR-1).
+"""Crash-safe lockdown exit (ENG-V3 / COR-1) and reboot recovery (COR-4).
 
 Stdlib unittest only (also collected by pytest). The watcher is imported with USERPROFILE and LOCALAPPDATA
 pointed at a temporary folder, the state file is redirected there too, and every function that would touch
@@ -62,7 +62,7 @@ def _full_snapshot():
     }
 
 
-class ExitLockdownTests(unittest.TestCase):
+class _EngineTestBase(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(dir=_TMP.name))
         self.ts_exe = self.tmp / "tailscale.exe"
@@ -99,6 +99,8 @@ class ExitLockdownTests(unittest.TestCase):
             mock.patch.object(w, "start_scheduled_task", rec("task")),
             mock.patch.object(w, "launch_unelevated", rec("launch")),
             mock.patch.object(w, "notify_vpn_change", lambda title, body: self.toasts.append(title)),
+            mock.patch.object(w, "notify_recovery", lambda title, body: self.toasts.append(title)),
+            mock.patch.object(w, "BOOT_RECOVERY_RETRY_DELAY_SEC", 0.0),
             mock.patch.object(w, "get_current_exit_node", lambda: ""),
             mock.patch.object(w.hw, "set_gpu_oc", rec("gpu_oc", {"ok": True})),
             mock.patch.object(w.hw, "set_fan_fullspeed", rec("fan", {"ok": True})),
@@ -113,6 +115,7 @@ class ExitLockdownTests(unittest.TestCase):
         eng.lock = threading.RLock()
         eng.cfg = {"actions": {"restore_all_on_exit": True, "restore_power_mode": True}, "telemetry": {}}
         eng.boot_epoch = 1
+        eng.boot_id = 7
         eng.manual_suppressed = False
         eng.on_state_change = None
         eng.nvml = mock.Mock()
@@ -125,6 +128,9 @@ class ExitLockdownTests(unittest.TestCase):
 
     def persisted(self):
         return json.loads((self.tmp / "state.json").read_text(encoding="utf-8"))
+
+
+class ExitLockdownTests(_EngineTestBase):
 
     def test_full_restore_clears_state(self):
         failed = self.eng._exit_lockdown("test")
@@ -230,6 +236,115 @@ class ExitLockdownTests(unittest.TestCase):
         with mock.patch.object(w, "get_current_exit_node", lambda: "other-node-placeholder"):
             self.eng._load_or_recover_state()
         self.assertNotIn("run_hidden:set --exit-node=exit-node-placeholder", self.calls)
+
+
+class RebootRecoveryTests(_EngineTestBase):
+    def write_state(self, **changes):
+        state = self.eng._default_state()
+        state.update({"active": True, "source": "auto", "trigger_games": ["exe:test.exe"]})
+        snap = _full_snapshot()
+        snap.update({"win_key_prior": "on", "touchpad_prior": "off", "vram_p0_locked": True,
+                     "ecore_pinned_pids": [1234], "prior_gpu_core_mhz": 150})
+        state["snapshot"] = snap
+        state.update(changes)
+        (self.tmp / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        return state
+
+    def test_reboot_restores_every_setting_that_survives_a_reboot(self):
+        self.write_state(boot_id=6)
+        loaded = self.eng._load_or_recover_state()
+        self.assertFalse(loaded["active"])
+        for name in ("display", "audio", "power", "fan", "llt"):
+            self.assertIn(name, self.calls)
+        self.assertEqual(self.calls.count("llt"), 2)  # Win key and touchpad lock
+        self.assertIn("run_hidden:set --exit-node=exit-node-placeholder", self.calls)
+        # What the reboot already reset is not "restored": no GPU OC reset, no service/app relaunch.
+        for name in ("gpu_oc", "service", "task", "launch"):
+            self.assertNotIn(name, self.calls)
+        self.eng.nvml.reset_memory_lock.assert_not_called()
+        state = self.persisted()
+        self.assertFalse(state["active"])
+        self.assertEqual(state["snapshot"], {})
+        self.assertNotIn("recovery_pending", state)
+        self.assertNotIn("unrestored", state)
+        self.assertEqual(state["boot_id"], 7)
+        self.assertTrue(any("restored after restart" in t for t in self.toasts))
+
+    def test_failing_step_is_retried_then_recorded_and_announced(self):
+        self.write_state(boot_id=6)
+        self.failing = {"audio"}
+        self.eng._load_or_recover_state()
+        self.assertEqual(self.calls.count("audio"), w.BOOT_RECOVERY_ATTEMPTS)
+        self.assertEqual(self.calls.count("display"), 1)  # successful steps are not repeated
+        state = self.persisted()
+        self.assertFalse(state["active"])
+        self.assertNotIn("recovery_pending", state)
+        self.assertEqual(state["unrestored"]["failed_steps"], ["audio"])
+        self.assertEqual(state["unrestored"]["reason"], "reboot recovery")
+        self.assertTrue(state["unrestored"]["snapshot"]["audio_switched_headphones"])
+        self.assertFalse(state["unrestored"]["snapshot"]["prior_power_mode"])
+        self.assertTrue(any("NOT fully restored" in t for t in self.toasts))
+
+    def test_reboot_keeps_an_exit_node_the_user_set_since(self):
+        self.write_state(boot_id=6)
+        with mock.patch.object(w, "get_current_exit_node", lambda: "other-node-placeholder"):
+            self.eng._load_or_recover_state()
+        self.assertNotIn("run_hidden:set --exit-node=exit-node-placeholder", self.calls)
+        self.assertIn("audio", self.calls)
+
+    def test_clock_change_in_the_same_boot_is_not_a_reboot(self):
+        self.write_state(boot_id=7, boot_epoch=1 + 86400)
+        loaded = self.eng._load_or_recover_state()
+        self.assertTrue(loaded["active"])
+        self.assertEqual(self.calls, [])
+
+    def test_state_without_boot_id_falls_back_to_the_boot_epoch(self):
+        state = self.write_state(boot_epoch=1 + 3600)
+        state.pop("boot_id")
+        (self.tmp / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        loaded = self.eng._load_or_recover_state()
+        self.assertFalse(loaded["active"])
+        self.assertIn("audio", self.calls)
+
+    def test_inactive_state_after_reboot_restores_nothing(self):
+        self.write_state(boot_id=6, active=False, snapshot={})
+        self.eng._load_or_recover_state()
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.toasts, [])
+
+    def test_recovery_interrupted_by_a_crash_resumes_at_next_start(self):
+        self.write_state(boot_id=7, active=False, snapshot={},
+                         recovery_pending={"since": "x", "snapshot": {"audio_switched_headphones": True,
+                                                                       "prior_audio": {"default_render": {}}}})
+        self.eng._load_or_recover_state()
+        self.assertEqual(self.calls, ["audio"])
+        self.assertNotIn("recovery_pending", self.persisted())
+
+
+class RestoreFromSnapshotTests(_EngineTestBase):
+    def test_works_without_an_engine(self):
+        snap = _full_snapshot()
+        snap["vram_p0_locked"] = True
+        nvml = mock.Mock()
+        saves = []
+        with mock.patch.object(w.hw, "NvmlMonitor", lambda: nvml):
+            restored, failed = w.restore_from_snapshot(snap, {"actions": {}}, persist=lambda: saves.append(1))
+        self.assertEqual(failed, [])
+        nvml.reset_memory_lock.assert_called_once()
+        self.assertIn("audio(Speakers)", restored)
+        self.assertTrue(saves)
+        for key in ("exit_node", "display_switched_external", "audio_switched_headphones", "prior_power_mode",
+                    "vram_p0_locked", "apollo_stopped"):
+            self.assertFalse(snap[key], key)
+
+    def test_is_new_boot(self):
+        self.assertTrue(w.is_new_boot({"boot_id": 6, "boot_epoch": 100}, 7, 100))
+        self.assertFalse(w.is_new_boot({"boot_id": 7, "boot_epoch": 100}, 7, 100 + 86400))
+        self.assertTrue(w.is_new_boot({"boot_epoch": 100}, 7, 100 + 600))
+        self.assertFalse(w.is_new_boot({"boot_epoch": 100}, 7, 160))
+        self.assertTrue(w.is_new_boot({"boot_id": 6, "boot_epoch": 100}, 0, 100 + 600))
+        self.assertFalse(w.is_new_boot({"boot_id": "bad"}, 7, 100))
+        self.assertGreaterEqual(w.get_boot_id(), 0)
 
 
 class ExitNodeDefaultTests(unittest.TestCase):

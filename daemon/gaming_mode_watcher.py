@@ -336,8 +336,45 @@ def save_config_atomic(cfg: dict) -> bool:
 
 
 def get_boot_epoch() -> int:
+    """Wall-clock boot time (now minus GetTickCount64). Shifts with clock corrections; fallback only."""
     uptime_sec = kernel32.GetTickCount64() / 1000.0
     return int((time.time() - uptime_sec) // 60) * 60
+
+
+_BOOT_ID_KEY = r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters"
+
+
+def get_boot_id() -> int:
+    """Windows' boot counter (BootId, incremented on every boot); 0 when it cannot be read.
+
+    Unlike get_boot_epoch it does not move when the wall clock is corrected, so a time sync is never
+    mistaken for a reboot.
+    """
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _BOOT_ID_KEY) as key:
+            value, value_type = winreg.QueryValueEx(key, "BootId")
+        return int(value) if value_type == winreg.REG_DWORD else 0
+    except (OSError, ValueError, TypeError):
+        return 0
+
+
+def is_new_boot(raw_state: dict, boot_id: int, boot_epoch: int) -> bool:
+    """True when the saved state was written during an earlier Windows boot.
+
+    Compares boot IDs when both sides have one; state files written before boot IDs were recorded (or a
+    machine where BootId cannot be read) fall back to the wall-clock boot epoch with a 180 s tolerance.
+    """
+    try:
+        saved_id = int(raw_state.get("boot_id") or 0)
+    except (TypeError, ValueError):
+        saved_id = 0
+    if saved_id and boot_id:
+        return saved_id != boot_id
+    try:
+        saved_epoch = int(raw_state.get("boot_epoch") or 0)
+    except (TypeError, ValueError):
+        saved_epoch = 0
+    return bool(saved_epoch and abs(saved_epoch - boot_epoch) > 180)
 
 
 def run_hidden(cmd, timeout=15, env=None):
@@ -1326,6 +1363,17 @@ def notify_vpn_change(title: str, body: str):
         log(f"WARN VPN toast failed: {e!r}")
 
 
+def notify_recovery(title: str, body: str):
+    """Logs and toasts the outcome of a restore the user did not start (reboot or crash recovery)."""
+    log(f"Recovery: {title} -- {body}")
+    try:
+        threading.Thread(
+            target=auto_clf.send_windows_toast, args=(title, body, launch_unelevated), daemon=True
+        ).start()
+    except Exception as e:
+        log(f"WARN recovery toast failed: {e!r}")
+
+
 def set_exit_node(exit_node: str) -> bool:
     """`tailscale set --exit-node=<exit_node>` ("" clears it). True only when tailscale reported success."""
     if not os.path.exists(TS_EXE):
@@ -1401,11 +1449,216 @@ def _cleared_snapshot_value(value):
     return None
 
 
+# Snapshot entries a reboot undoes by itself: the NVML memory-clock lock and NVAPI GPU offsets reset with
+# the driver, pinned PIDs no longer exist, and the stopped services and tray apps come back through their
+# own startup entries. After a reboot they are cleared without action, because "restoring" them would
+# overwrite settings re-applied at boot or start apps a second time.
+REBOOT_RESETS_KEYS = (
+    "vram_p0_locked", "gpu_oc_applied", "prior_gpu_core_mhz", "prior_gpu_mem_mhz", "ecore_pinned_pids",
+) + APP_RESTORE_KEYS
+
+# Reboot recovery runs at daemon start, when audio, display and Legion Toolkit may still be coming up:
+# failed steps are retried this many times in total, this far apart, before they are recorded as unrestored.
+BOOT_RECOVERY_ATTEMPTS = 3
+BOOT_RECOVERY_RETRY_DELAY_SEC = 10.0
+
+
+def restore_from_snapshot(snap: dict, cfg: dict, *, nvml=None, persist=None, after_reboot: bool = False) -> tuple:
+    """Undoes everything recorded in a lockdown snapshot. Returns (restored_labels, failed_labels).
+
+    Needs no engine: `snap` is modified in place, `persist` (optional) is called after every change so a
+    crash never loses track of what is outstanding, and `nvml` is created on demand when a VRAM lock has
+    to be reset. Every step is isolated; a step's keys are cleared only once it succeeded, so failed
+    steps stay in `snap` for a retry. With after_reboot=True, the entries a reboot already reset
+    (REBOOT_RESETS_KEYS) are cleared without action and an exit node the user has set since is kept.
+    """
+    act = (cfg or {}).get("actions", {}) or {}
+    restore_apps = bool(act.get("restore_all_on_exit", True)) and not after_reboot
+    save = persist or (lambda: None)
+    restored = []
+    failed = []
+
+    if after_reboot:
+        reset = [k for k in REBOOT_RESETS_KEYS if snap.get(k)]
+        for k in reset:
+            snap[k] = _cleared_snapshot_value(snap[k])
+        if reset:
+            save()
+            log(f"Reboot recovery: not restoring entries the reboot already reset: {', '.join(reset)}")
+
+    def step(keys: tuple, label: str, fn):
+        """fn returns the text for the restored=[...] log (a str), True to use label, or a falsy value
+        when there was nothing to restore."""
+        if not snap.get(keys[0]):
+            return
+        try:
+            done = fn()
+        except Exception as e:
+            log(f"ERROR restore step {label!r} failed: {e!r} (kept in the snapshot for retry)")
+            failed.append(label)
+            return
+        for k in keys:
+            snap[k] = _cleared_snapshot_value(snap.get(k))
+        save()
+        if done:
+            restored.append(done if isinstance(done, str) else label)
+
+    def task(name: str):
+        return lambda: start_scheduled_task(name) or True
+
+    # 0a. VPN egress first: the exit node is the one item whose loss exposes the user's real IP.
+    def _restore_exit_node():
+        exit_node = snap.get("exit_node", "")
+        if not os.path.exists(TS_EXE):
+            return None
+        if after_reboot:
+            current = get_current_exit_node()
+            if current:
+                log(f"Reboot recovery: Tailscale already uses exit node {current!r}; not replacing it with {exit_node!r}")
+                return f"vpn(kept {current})"
+        if not set_exit_node(exit_node):
+            raise RuntimeError(f"tailscale set --exit-node={exit_node} failed")
+        notify_vpn_change("Game Mode Extreme: VPN exit node restored", f"Traffic uses the exit node {exit_node} again.")
+        return f"vpn({exit_node})"
+
+    step(("exit_node",), "vpn", _restore_exit_node)
+
+    # 0b. Restore Hardware Tuning (VRAM P0 Lock, GPU OC, Fan Full-Speed, Win-Key/Touchpad, Launcher E-Core Affinity)
+    step(("vram_p0_locked",), "vram-p0-reset", lambda: (nvml or hw.NvmlMonitor()).reset_memory_lock() or True)
+    step(("gpu_oc_applied", "prior_gpu_core_mhz", "prior_gpu_mem_mhz"), "gpu-oc(0/0)",
+         lambda: hw.set_gpu_oc(0, 0, 0) or True)
+    step(("fan_fullspeed_set",), "fan-auto", lambda: hw.set_fan_fullspeed(False) or True)
+    step(("win_key_prior",), "win-key", lambda: hw.set_llt_feature("win-key", snap["win_key_prior"]) or True)
+    step(("touchpad_prior",), "touchpad",
+         lambda: hw.set_llt_feature("touchpad-lock", snap["touchpad_prior"]) or True)
+
+    def _restore_affinity():
+        topo = hw.get_core_topology()
+        if not topo.get("all_mask"):
+            return None
+        hw.pin_pids_to_mask(snap.get("ecore_pinned_pids") or [], topo["all_mask"])
+        return True
+
+    step(("ecore_pinned_pids",), "cpu-affinity", _restore_affinity)
+
+    # 1. Restore Dual/Multi Display Layout & Prior Audio Endpoints FIRST (before BeamWin/WarpKM start).
+    #    set_display_extend falls back to SDC_TOPOLOGY_EXTEND when the saved CCD paths no longer apply
+    #    (adapter LUIDs change across reboots).
+    step(("display_switched_external", "prior_display_ccd"), "displays",
+         lambda: set_display_extend(snap.get("prior_display_ccd")) or True)
+
+    def _restore_audio():
+        prior_audio = snap.get("prior_audio")
+        if not prior_audio or not restore_audio_endpoints(prior_audio):
+            return None
+        prev_out = ((prior_audio.get("default_render") or {}).get("role0") or {}).get("name", "prior")
+        return f"audio({prev_out})"
+
+    step(("audio_switched_headphones", "prior_audio", "audio_target_output", "audio_target_input"),
+         "audio", _restore_audio)
+
+    # 2. Power Mode
+    def _restore_power():
+        prior_power = snap.get("prior_power_mode", "")
+        if act.get("restore_power_mode", True) and prior_power != get_power_mode():
+            set_power_mode(prior_power)
+            return f"power({prior_power})"
+        return None
+
+    step(("prior_power_mode",), "power", _restore_power)
+
+    if restore_apps:
+        # 3. Windows Services
+        step(("apollo_stopped",), "apollo", lambda: start_service("ApolloService") or True)
+        step(("wsearch_stopped",), "wsearch", lambda: start_service("WSearch") or True)
+
+        # 4. Elevated Tray Tools via Scheduled Tasks
+        step(("warpkm_stopped",), "warpkm", task(r"\WarpKM-Peer"))
+        step(("beam_stopped",), "beamwin", task(r"\BeamWin-Tray"))
+        step(("keysight_stopped",), "keysight", task(r"\KeySightWin-Tray"))
+        step(("desklux_stopped",), "desklux", task(r"\DeskLuxWin-Tray"))
+        step(("pixelwin_stopped",), "pixelwin", task(r"\PixelWin-Tray"))
+        step(("hex_stopped",), "hex", task(r"\Hex-Elevated"))
+
+        # 5. Desktop Productivity Apps (Medium Integrity)
+        step(("powertoys_stopped",), "powertoys", task(rf"\PowerToys\Autorun for {USERNAME}"))
+
+        def _restore_spacewin():
+            rc_task = run_hidden([gme_paths.SCHTASKS_EXE, "/Query", "/TN", r"\SpaceWin-Tray"], timeout=5)
+            if rc_task and rc_task.returncode == 0:
+                start_scheduled_task(r"\SpaceWin-Tray")
+            elif os.path.exists(SPACEWIN_DAEMON_EXE):
+                launch_unelevated(SPACEWIN_DAEMON_EXE, f'"{SPACEWIN_DAEMON_EXE}"')
+            return True
+
+        step(("spacewin_stopped",), "spacewin", _restore_spacewin)
+        step(("raycast_stopped",), "raycast", task(r"\Raycast\Raycast Open at Login"))
+
+        def _restore_1password():
+            if not os.path.exists(ONEPASSWORD_EXE):
+                return None
+            launch_unelevated(gme_paths.CMD_EXE, f'cmd.exe /c start "" "{ONEPASSWORD_EXE}" --silent', hide_window=True)
+            return True
+
+        step(("onepassword_stopped",), "1password", _restore_1password)
+
+        def _restore_beeper():
+            if not os.path.exists(BEEPER_EXE):
+                return None
+            launch_unelevated(
+                gme_paths.CMD_EXE,
+                f'cmd.exe /c start "" "{BEEPER_EXE}"',
+                cwd=os.path.dirname(BEEPER_EXE),
+                hide_window=True,
+            )
+            return True
+
+        step(("beeper_stopped",), "beeper", _restore_beeper)
+
+        def _restore_chrome():
+            if not os.path.exists(CHROME_EXE):
+                return None
+            if snap.get("chrome_had_visible_windows"):
+                launch_unelevated(CHROME_EXE, f'"{CHROME_EXE}" --restore-last-session')
+                return "chrome(session)"
+            launch_unelevated(CHROME_EXE, f'"{CHROME_EXE}" --no-startup-window /prefetch:5')
+            return "chrome(bg)"
+
+        step(("chrome_stopped", "chrome_had_visible_windows"), "chrome", _restore_chrome)
+
+        # 6. Antigravity Ecosystem (PeerMesh + Antigravity silent to tray via \Antigravity-Tray)
+        step(("peermesh_stopped",), "peermesh", task(r"\AntigravityPeerMesh"))
+
+        def _restore_antigravity():
+            rc_ag = run_hidden([gme_paths.SCHTASKS_EXE, "/Query", "/TN", r"\Antigravity-Tray"], timeout=5)
+            if rc_ag and rc_ag.returncode == 0:
+                start_scheduled_task(r"\Antigravity-Tray")
+                return "antigravity(tray)"
+            if os.path.exists(ANTIGRAVITY_EXE):
+                launch_unelevated(ANTIGRAVITY_EXE, f'"{ANTIGRAVITY_EXE}"', cwd=os.path.dirname(ANTIGRAVITY_EXE))
+                return "antigravity"
+            return None
+
+        step(("antigravity_stopped",), "antigravity", _restore_antigravity)
+    else:
+        # restore_all_on_exit is off (or a reboot restarted them): nothing is outstanding for the apps.
+        cleared = False
+        for k in APP_RESTORE_KEYS:
+            if snap.get(k):
+                snap[k] = _cleared_snapshot_value(snap[k])
+                cleared = True
+        if cleared:
+            save()
+
+    return restored, failed
+
+
 class GamingModeEngine:
     def __init__(self):
         self.lock = threading.RLock()
         self.cfg = load_config()
         self.boot_epoch = get_boot_epoch()
+        self.boot_id = get_boot_id()
         self.started_at = time.monotonic()
         self.manual_suppressed = False
         self.last_seen_game_ts = 0.0
@@ -1591,6 +1844,7 @@ class GamingModeEngine:
             "active": False,
             "source": "",  # auto | manual
             "boot_epoch": self.boot_epoch,
+            "boot_id": self.boot_id,
             "manual_suppressed": False,
             "trigger_games": [],
             "snapshot": {},
@@ -1599,6 +1853,7 @@ class GamingModeEngine:
 
     def _save_state(self):
         self.state["boot_epoch"] = self.boot_epoch
+        self.state["boot_id"] = self.boot_id
         self.state["manual_suppressed"] = self.manual_suppressed
         self.state["updated_at"] = datetime.now().isoformat()
         try:
@@ -1624,6 +1879,80 @@ class GamingModeEngine:
         )
         return False
 
+    def _recover_after_reboot(self, raw: dict, rebooted: bool) -> dict:
+        """Restores what a lockdown left changed when Windows restarted (shutdown, crash or BSOD) mid-session.
+
+        Audio defaults, power mode, Win-key/touchpad locks, fan full speed, the display topology and the
+        exit node survive a reboot, so they are restored from the saved snapshot; what the reboot reset
+        itself is cleared (REBOOT_RESETS_KEYS). Progress is persisted under 'recovery_pending' after every
+        step, so a daemon crash during recovery resumes it at the next start. Steps that still fail after
+        BOOT_RECOVERY_ATTEMPTS are recorded under 'unrestored' and announced.
+        """
+        pending = raw.get("recovery_pending")
+        if isinstance(pending, dict) and isinstance(pending.get("snapshot"), dict):
+            snap = dict(pending["snapshot"])
+        elif raw.get("active") and isinstance(raw.get("snapshot"), dict):
+            snap = dict(raw["snapshot"])
+        else:
+            snap = {}
+        if not snap.get("exit_node"):
+            unrestored_en = _unrestored_exit_node(raw)
+            if unrestored_en:
+                snap["exit_node"] = unrestored_en
+
+        if rebooted:
+            log(
+                f"Detected fresh Windows boot (saved boot_id={raw.get('boot_id')} boot_epoch={raw.get('boot_epoch')}; "
+                f"now boot_id={self.boot_id} boot_epoch={self.boot_epoch}); restoring what the last session left changed."
+            )
+        else:
+            log("Resuming a reboot recovery that was interrupted.")
+
+        st = self._default_state()
+        self.state = st
+        if not snap:
+            self._save_state()
+            return st
+        st["recovery_pending"] = {"since": datetime.now().isoformat(), "snapshot": snap}
+        self._save_state()
+
+        restored = []
+        failed = []
+        for attempt in range(1, BOOT_RECOVERY_ATTEMPTS + 1):
+            done, failed = restore_from_snapshot(
+                snap, self.cfg, nvml=self.nvml, persist=self._save_state, after_reboot=True
+            )
+            restored += done
+            if not failed or attempt == BOOT_RECOVERY_ATTEMPTS:
+                break
+            log(f"WARN reboot recovery attempt {attempt}/{BOOT_RECOVERY_ATTEMPTS} failed=[{', '.join(failed)}]; retrying")
+            time.sleep(BOOT_RECOVERY_RETRY_DELAY_SEC)
+
+        st.pop("recovery_pending", None)
+        if failed:
+            st["unrestored"] = {
+                "at": datetime.now().isoformat(),
+                "reason": "reboot recovery",
+                "failed_steps": list(failed),
+                "snapshot": dict(snap),
+            }
+        self._save_state()
+
+        if failed:
+            log(f"ERROR reboot recovery: restored=[{', '.join(restored)}] | NOT restored=[{', '.join(failed)}]")
+            notify_recovery(
+                "Game Mode Extreme: settings NOT fully restored after restart",
+                f"Windows restarted during gaming mode. Restored: {', '.join(restored) or 'nothing'}. "
+                f"Not restored: {', '.join(failed)}; change these back by hand (details in watcher.log).",
+            )
+        elif restored:
+            log(f"Reboot recovery complete | restored=[{', '.join(restored)}]")
+            notify_recovery(
+                "Game Mode Extreme: settings restored after restart",
+                f"Windows restarted during gaming mode. Restored: {', '.join(restored)}.",
+            )
+        return st
+
     def _load_or_recover_state(self) -> dict:
         if not STATE_FILE.exists():
             return self._default_state()
@@ -1648,17 +1977,10 @@ class GamingModeEngine:
             self._save_state()
             return st
 
-        # Reboot recovery: if saved boot_epoch differs by > 180s, clear stale state & restore VPN
-        saved_boot = int(raw.get("boot_epoch") or 0)
-        if saved_boot and abs(saved_boot - self.boot_epoch) > 180:
-            log(f"Detected fresh Windows boot (saved_boot={saved_boot} != cur={self.boot_epoch}); clearing stale state.")
-            saved_en = (raw.get("snapshot") or {}).get("exit_node", "") or _unrestored_exit_node(raw)
-            if saved_en:
-                self._reapply_exit_node(saved_en, "post-reboot recovery")
-            st = self._default_state()
-            self.state = st
-            self._save_state()
-            return st
+        # Reboot recovery (also resumes a recovery that a daemon crash interrupted in this boot)
+        rebooted = is_new_boot(raw, self.boot_id, self.boot_epoch)
+        if rebooted or isinstance(raw.get("recovery_pending"), dict):
+            return self._recover_after_reboot(raw, rebooted)
 
         # Preserve active lockdown state if daemon restarted mid-lockdown
         if raw.get("mode") == "game_only_lockdown":
@@ -2125,27 +2447,6 @@ class GamingModeEngine:
             except Exception:
                 pass
 
-    def _restore_step(self, snap: dict, keys: tuple, label: str, fn, restored: list, failed: list):
-        """Runs one restore step in isolation.
-
-        On success the step's snapshot keys are cleared and the state is persisted at once, so a crash
-        or a later failing step never loses track of what is still outstanding. On an exception the
-        keys stay in the snapshot and the next exit attempt (tick, 'off') retries the step.
-        fn returns the text for the restored=[...] log (a str), True to use label, or a falsy value
-        when there was nothing to restore.
-        """
-        try:
-            done = fn()
-        except Exception as e:
-            log(f"ERROR restore step {label!r} failed: {e!r} (kept in the snapshot for retry)")
-            failed.append(label)
-            return
-        for k in keys:
-            snap[k] = _cleared_snapshot_value(snap.get(k))
-        self._save_state()
-        if done:
-            restored.append(done if isinstance(done, str) else label)
-
     def _save_session_report(self):
         """Writes the session report and runs Layer 3; any failure is logged and never blocks exit."""
         max_sess = int((self.cfg.get("telemetry") or {}).get("max_saved_sessions", 40))
@@ -2175,8 +2476,6 @@ class GamingModeEngine:
         if not isinstance(snap, dict):
             snap = {}
         self.state["snapshot"] = snap
-        act = self.cfg.get("actions", {})
-        restore = bool(act.get("restore_all_on_exit", True))
 
         # 0. Stop sampling first so the session report covers the game rather than the restore. The report
         #    itself (and Layer 3) is written after the restore and can never block it.
@@ -2185,149 +2484,7 @@ class GamingModeEngine:
         except Exception as e:
             log(f"WARN stopping the session flight recorder failed: {e!r}")
 
-        restored = []
-        failed = []
-
-        def step(keys: tuple, label: str, fn):
-            if snap.get(keys[0]):
-                self._restore_step(snap, keys, label, fn, restored, failed)
-
-        def task(name: str):
-            return lambda: start_scheduled_task(name) or True
-
-        # 0a. VPN egress first: the exit node is the one item whose loss exposes the user's real IP.
-        def _restore_exit_node():
-            exit_node = snap.get("exit_node", "")
-            if not os.path.exists(TS_EXE):
-                return None
-            if not set_exit_node(exit_node):
-                raise RuntimeError(f"tailscale set --exit-node={exit_node} failed")
-            notify_vpn_change("Game Mode Extreme: VPN exit node restored", f"Traffic uses the exit node {exit_node} again.")
-            return f"vpn({exit_node})"
-
-        step(("exit_node",), "vpn", _restore_exit_node)
-
-        # 0b. Restore Hardware Tuning (VRAM P0 Lock, GPU OC, Fan Full-Speed, Win-Key/Touchpad, Launcher E-Core Affinity)
-        step(("vram_p0_locked",), "vram-p0-reset", lambda: self.nvml.reset_memory_lock() or True)
-        step(("gpu_oc_applied", "prior_gpu_core_mhz", "prior_gpu_mem_mhz"), "gpu-oc(0/0)",
-             lambda: hw.set_gpu_oc(0, 0, 0) or True)
-        step(("fan_fullspeed_set",), "fan-auto", lambda: hw.set_fan_fullspeed(False) or True)
-        step(("win_key_prior",), "win-key", lambda: hw.set_llt_feature("win-key", snap["win_key_prior"]) or True)
-        step(("touchpad_prior",), "touchpad",
-             lambda: hw.set_llt_feature("touchpad-lock", snap["touchpad_prior"]) or True)
-
-        def _restore_affinity():
-            topo = hw.get_core_topology()
-            if not topo.get("all_mask"):
-                return None
-            hw.pin_pids_to_mask(snap.get("ecore_pinned_pids") or [], topo["all_mask"])
-            return True
-
-        step(("ecore_pinned_pids",), "cpu-affinity", _restore_affinity)
-
-        # 1. Restore Dual/Multi Display Layout & Prior Audio Endpoints FIRST (before BeamWin/WarpKM start)
-        step(("display_switched_external", "prior_display_ccd"), "displays",
-             lambda: set_display_extend(snap.get("prior_display_ccd")) or True)
-
-        def _restore_audio():
-            prior_audio = snap.get("prior_audio")
-            if not prior_audio or not restore_audio_endpoints(prior_audio):
-                return None
-            prev_out = ((prior_audio.get("default_render") or {}).get("role0") or {}).get("name", "prior")
-            return f"audio({prev_out})"
-
-        step(("audio_switched_headphones", "prior_audio", "audio_target_output", "audio_target_input"),
-             "audio", _restore_audio)
-
-        # 2. Power Mode
-        def _restore_power():
-            prior_power = snap.get("prior_power_mode", "")
-            if act.get("restore_power_mode", True) and prior_power != get_power_mode():
-                set_power_mode(prior_power)
-                return f"power({prior_power})"
-            return None
-
-        step(("prior_power_mode",), "power", _restore_power)
-
-        if restore:
-            # 3. Windows Services
-            step(("apollo_stopped",), "apollo", lambda: start_service("ApolloService") or True)
-            step(("wsearch_stopped",), "wsearch", lambda: start_service("WSearch") or True)
-
-            # 4. Elevated Tray Tools via Scheduled Tasks
-            step(("warpkm_stopped",), "warpkm", task(r"\WarpKM-Peer"))
-            step(("beam_stopped",), "beamwin", task(r"\BeamWin-Tray"))
-            step(("keysight_stopped",), "keysight", task(r"\KeySightWin-Tray"))
-            step(("desklux_stopped",), "desklux", task(r"\DeskLuxWin-Tray"))
-            step(("pixelwin_stopped",), "pixelwin", task(r"\PixelWin-Tray"))
-            step(("hex_stopped",), "hex", task(r"\Hex-Elevated"))
-
-            # 5. Desktop Productivity Apps (Medium Integrity)
-            step(("powertoys_stopped",), "powertoys", task(rf"\PowerToys\Autorun for {USERNAME}"))
-
-            def _restore_spacewin():
-                rc_task = run_hidden([gme_paths.SCHTASKS_EXE, "/Query", "/TN", r"\SpaceWin-Tray"], timeout=5)
-                if rc_task and rc_task.returncode == 0:
-                    start_scheduled_task(r"\SpaceWin-Tray")
-                elif os.path.exists(SPACEWIN_DAEMON_EXE):
-                    launch_unelevated(SPACEWIN_DAEMON_EXE, f'"{SPACEWIN_DAEMON_EXE}"')
-                return True
-
-            step(("spacewin_stopped",), "spacewin", _restore_spacewin)
-            step(("raycast_stopped",), "raycast", task(r"\Raycast\Raycast Open at Login"))
-
-            def _restore_1password():
-                if not os.path.exists(ONEPASSWORD_EXE):
-                    return None
-                launch_unelevated(gme_paths.CMD_EXE, f'cmd.exe /c start "" "{ONEPASSWORD_EXE}" --silent', hide_window=True)
-                return True
-
-            step(("onepassword_stopped",), "1password", _restore_1password)
-
-            def _restore_beeper():
-                if not os.path.exists(BEEPER_EXE):
-                    return None
-                launch_unelevated(
-                    gme_paths.CMD_EXE,
-                    f'cmd.exe /c start "" "{BEEPER_EXE}"',
-                    cwd=os.path.dirname(BEEPER_EXE),
-                    hide_window=True,
-                )
-                return True
-
-            step(("beeper_stopped",), "beeper", _restore_beeper)
-
-            def _restore_chrome():
-                if not os.path.exists(CHROME_EXE):
-                    return None
-                if snap.get("chrome_had_visible_windows"):
-                    launch_unelevated(CHROME_EXE, f'"{CHROME_EXE}" --restore-last-session')
-                    return "chrome(session)"
-                launch_unelevated(CHROME_EXE, f'"{CHROME_EXE}" --no-startup-window /prefetch:5')
-                return "chrome(bg)"
-
-            step(("chrome_stopped", "chrome_had_visible_windows"), "chrome", _restore_chrome)
-
-            # 6. Antigravity Ecosystem (PeerMesh + Antigravity silent to tray via \Antigravity-Tray)
-            step(("peermesh_stopped",), "peermesh", task(r"\AntigravityPeerMesh"))
-
-            def _restore_antigravity():
-                rc_ag = run_hidden([gme_paths.SCHTASKS_EXE, "/Query", "/TN", r"\Antigravity-Tray"], timeout=5)
-                if rc_ag and rc_ag.returncode == 0:
-                    start_scheduled_task(r"\Antigravity-Tray")
-                    return "antigravity(tray)"
-                if os.path.exists(ANTIGRAVITY_EXE):
-                    launch_unelevated(ANTIGRAVITY_EXE, f'"{ANTIGRAVITY_EXE}"', cwd=os.path.dirname(ANTIGRAVITY_EXE))
-                    return "antigravity"
-                return None
-
-            step(("antigravity_stopped",), "antigravity", _restore_antigravity)
-        else:
-            # restore_all_on_exit is off: the stopped apps stay stopped by choice, nothing is outstanding.
-            for k in APP_RESTORE_KEYS:
-                if snap.get(k):
-                    snap[k] = _cleared_snapshot_value(snap[k])
-            self._save_state()
+        restored, failed = restore_from_snapshot(snap, self.cfg, nvml=self.nvml, persist=self._save_state)
 
         self._save_session_report()
 
