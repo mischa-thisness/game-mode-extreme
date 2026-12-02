@@ -1203,8 +1203,15 @@ def _call_hw_helper(args: list, timeout: int = 12) -> dict:
         try:
             return json.loads(r.stdout.strip().splitlines()[-1])
         except Exception as e:
-            return {"ok": False, "error": str(e)}
-    return {"ok": False, "error": (r.stderr.strip() if r else "helper timeout")}
+            return {"ok": False, "error": str(e), "indeterminate": True}
+    # Timed out, crashed or printed no result: a write may already have reached the hardware.
+    return {"ok": False, "error": (r.stderr.strip() if r else "helper timeout"), "indeterminate": True}
+
+
+def helper_write_may_have_applied(res) -> bool:
+    """False only when the helper ran to completion and reported that it did not write (ok: false).
+    A timeout or crash ('indeterminate') may have happened after the write, so it counts as applied."""
+    return not isinstance(res, dict) or bool(res.get("ok") or res.get("indeterminate"))
 
 
 def read_wmi_sensors() -> dict:
@@ -1278,7 +1285,8 @@ def set_gpu_oc(core_mhz: int, mem_mhz: int, volt_cap_mv: int = 0, vf_deltas_khz=
     ]
     if vf_deltas_khz:
         args += ["-VfDeltasKhz", ",".join(str(int(d)) for d in vf_deltas_khz)]
-    return _call_hw_helper(args, timeout=12)
+    # A cold start (Add-Type NvAPIWrapper) can be slow; a premature timeout leaves the outcome unknown.
+    return _call_hw_helper(args, timeout=20)
 
 
 def get_llt_feature(name: str) -> str:

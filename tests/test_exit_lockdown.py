@@ -517,6 +517,68 @@ class EcTuningPriorValueTests(unittest.TestCase):
         self.assertLess(block.index("if ($gpuUnlock)"), block.index("Set-Restorable gpu_ctgp 150"))
 
 
+class HelperTimeoutTests(unittest.TestCase):
+    """COR-V2: a write is recorded before the helper runs, so a timeout after the write is still undone."""
+
+    TIMEOUT = {"ok": False, "error": "helper timeout", "indeterminate": True}
+    REFUSED = {"ok": False, "error": "NvAPIWrapper.dll not found"}
+
+    def setUp(self):
+        self.snapshots = []
+        for p in (mock.patch.object(w, "log", lambda msg: None),
+                  mock.patch.object(w.hw, "get_gpu_oc", lambda with_vf_curve=False: {"ok": False}),
+                  mock.patch.object(w.hw, "read_wmi_limits", lambda: {"ok": True, "limits": {"fan_fullspeed": 0}})):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def run_gpu(self, result):
+        rec = {"gpu_oc_applied": False}
+        save = lambda: self.snapshots.append(dict(rec))  # noqa: E731
+        with mock.patch.object(w.hw, "set_gpu_oc", lambda *a, **k: result):
+            w.apply_gpu_oc({"gpu_oc_enabled": True, "gpu_core_offset_mhz": 150}, rec, save)
+        return rec
+
+    def run_fan(self, result):
+        rec = {}
+        save = lambda: self.snapshots.append(dict(rec))  # noqa: E731
+        with mock.patch.object(w.hw, "set_fan_fullspeed", lambda enabled: result):
+            w.apply_ec_tuning({"fan_full_speed": True}, rec, save)
+        return rec
+
+    def test_gpu_oc_intent_is_persisted_before_the_helper_runs(self):
+        rec = self.run_gpu({"ok": True})
+        self.assertTrue(self.snapshots[0]["gpu_oc_applied"])
+        self.assertTrue(rec["gpu_oc_applied"])
+
+    def test_gpu_oc_helper_timeout_is_still_reverted(self):
+        self.assertTrue(self.run_gpu(self.TIMEOUT)["gpu_oc_applied"])
+
+    def test_gpu_oc_definite_refusal_is_not_reverted(self):
+        self.assertFalse(self.run_gpu(self.REFUSED)["gpu_oc_applied"])
+
+    def test_fan_helper_timeout_is_still_reverted(self):
+        rec = self.run_fan(self.TIMEOUT)
+        self.assertTrue(self.snapshots[0]["fan_fullspeed_set"])
+        self.assertTrue(rec["fan_fullspeed_set"])
+
+    def test_fan_definite_failure_is_not_reverted(self):
+        self.assertFalse(self.run_fan({"ok": False, "fan_fullspeed": 0})["fan_fullspeed_set"])
+
+    def test_call_hw_helper_marks_timeouts_and_crashes_indeterminate(self):
+        with mock.patch.object(hw.os.path, "exists", lambda p: True):
+            with mock.patch.object(hw, "_run_hidden", lambda *a, **k: None):
+                self.assertTrue(hw._call_hw_helper(["-Action", "x"])["indeterminate"])
+            crashed = subprocess.CompletedProcess([], 1, "", "boom")
+            with mock.patch.object(hw, "_run_hidden", lambda *a, **k: crashed):
+                self.assertTrue(hw._call_hw_helper(["-Action", "x"])["indeterminate"])
+            refused = subprocess.CompletedProcess([], 0, '{"ok": false, "error": "no GPU"}\n', "")
+            with mock.patch.object(hw, "_run_hidden", lambda *a, **k: refused):
+                res = hw._call_hw_helper(["-Action", "x"])
+        self.assertFalse(hw.helper_write_may_have_applied(res))
+        self.assertTrue(hw.helper_write_may_have_applied(self.TIMEOUT))
+        self.assertTrue(hw.helper_write_may_have_applied({"ok": True}))
+
+
 class ExitNodeDefaultTests(unittest.TestCase):
     def test_exit_node_pause_is_opt_in_everywhere(self):
         self.assertFalse(w.DEFAULT_CONFIG["actions"]["pause_tailscale_exit_node"])

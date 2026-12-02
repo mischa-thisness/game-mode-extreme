@@ -1480,6 +1480,35 @@ def capture_prior_gpu_oc(rec: dict) -> bool:
     return True
 
 
+def apply_gpu_oc(tun: dict, rec: dict, save) -> None:
+    """Applies the profile's GPU OC after capturing the prior state. The intent is persisted before the
+    helper runs, so a helper that times out after NVAPI accepted the offsets is still reverted at exit;
+    it is cleared only when the helper ran to completion and reported that it wrote nothing."""
+    if not tun.get("gpu_oc_enabled", False):
+        return
+    core_off = int(tun.get("gpu_core_offset_mhz", 0))
+    mem_off = int(tun.get("gpu_mem_offset_mhz", 0))
+    volt_cap = int(tun.get("gpu_volt_cap_mv", 0) or 0)
+    if core_off == 0 and mem_off == 0 and volt_cap <= 0:
+        return
+    capture_prior_gpu_oc(rec)
+    rec["gpu_oc_applied"] = True
+    save()
+    res_oc = hw.set_gpu_oc(core_off, mem_off, volt_cap)
+    if res_oc.get("ok"):
+        log(
+            f"GPU OC applied: core={res_oc.get('applied_core_mhz')} MHz, "
+            f"mem={res_oc.get('applied_mem_mhz')} MHz, "
+            f"volt_cap={res_oc.get('applied_volt_cap_mv')} mV (max={res_oc.get('capped_max_mhz')} MHz)"
+        )
+    elif hw.helper_write_may_have_applied(res_oc):
+        log(f"WARNING: GPU OC outcome unknown ({res_oc.get('error')}); it will be reverted at exit")
+    else:
+        rec["gpu_oc_applied"] = False
+        save()
+        log(f"GPU OC not applied: {res_oc.get('error')}")
+
+
 def apply_ec_tuning(tun: dict, rec: dict, save) -> None:
     """Custom EC power limits and fan full speed, each only when the profile asks for it.
 
@@ -1524,9 +1553,17 @@ def apply_ec_tuning(tun: dict, rec: dict, save) -> None:
         if rec["prior_fan_fullspeed"] == 1:
             log("Fan full speed was already on; leaving it as it is")
             save()
-        elif hw.set_fan_fullspeed(True).get("ok"):
-            rec["fan_fullspeed_set"] = True
+        else:
+            rec["fan_fullspeed_set"] = True  # recorded before the write: a helper timeout is still undone
             save()
+            res = hw.set_fan_fullspeed(True)
+            if not res.get("ok"):
+                if hw.helper_write_may_have_applied(res):
+                    log(f"WARNING: fan full speed outcome unknown ({res.get('error')}); it will be switched off at exit")
+                else:
+                    rec["fan_fullspeed_set"] = False
+                    save()
+                    log(f"Fan full speed not applied: {res.get('error')}")
 
 
 def restore_ec_limits(snap: dict):
@@ -2270,21 +2307,7 @@ class GamingModeEngine:
             set_power_mode(target_power)
         apply_ec_tuning(tun, rec, self._save_state)
 
-        if tun.get("gpu_oc_enabled", False):
-            core_off = int(tun.get("gpu_core_offset_mhz", 0))
-            mem_off = int(tun.get("gpu_mem_offset_mhz", 0))
-            volt_cap = int(tun.get("gpu_volt_cap_mv", 0) or 0)
-            if core_off != 0 or mem_off != 0 or volt_cap > 0:
-                capture_prior_gpu_oc(rec)
-                res_oc = hw.set_gpu_oc(core_off, mem_off, volt_cap)
-                if res_oc.get("ok"):
-                    rec["gpu_oc_applied"] = True
-                    self._save_state()
-                    log(
-                        f"GPU OC applied: core={res_oc.get('applied_core_mhz')} MHz, "
-                        f"mem={res_oc.get('applied_mem_mhz')} MHz, "
-                        f"volt_cap={res_oc.get('applied_volt_cap_mv')} mV (max={res_oc.get('capped_max_mhz')} MHz)"
-                    )
+        apply_gpu_oc(tun, rec, self._save_state)
 
         if tun.get("lock_vram_p0", False):
             res_p0 = self.nvml.lock_memory_p0()
@@ -2918,7 +2941,8 @@ class GamingModeEngine:
                 if self.state.get("active") and isinstance(self.state.get("snapshot"), dict):
                     snap = self.state["snapshot"]
                     # Only undo at exit what this session turned on: not a fan that was already at full speed.
-                    snap["fan_fullspeed_set"] = bool(val and res.get("ok") and snap.get("prior_fan_fullspeed", -1) != 1)
+                    snap["fan_fullspeed_set"] = bool(val and hw.helper_write_may_have_applied(res)
+                                                     and snap.get("prior_fan_fullspeed", -1) != 1)
                     self._save_state()
                 log(f"Manual Fan FullSpeed={val} -> {res}")
                 return res
