@@ -70,6 +70,7 @@ class ExitLockdownTests(unittest.TestCase):
         self.calls = []
         self.logs = []
         self.failing = set()
+        self.toasts = []
 
         def rec(name, result=True):
             def fn(*args, **kwargs):
@@ -97,6 +98,8 @@ class ExitLockdownTests(unittest.TestCase):
             mock.patch.object(w, "start_service", rec("service")),
             mock.patch.object(w, "start_scheduled_task", rec("task")),
             mock.patch.object(w, "launch_unelevated", rec("launch")),
+            mock.patch.object(w, "notify_vpn_change", lambda title, body: self.toasts.append(title)),
+            mock.patch.object(w, "get_current_exit_node", lambda: ""),
             mock.patch.object(w.hw, "set_gpu_oc", rec("gpu_oc", {"ok": True})),
             mock.patch.object(w.hw, "set_fan_fullspeed", rec("fan", {"ok": True})),
             mock.patch.object(w.hw, "set_llt_feature", rec("llt")),
@@ -196,6 +199,48 @@ class ExitLockdownTests(unittest.TestCase):
         self.assertFalse(res["ok"])
         self.assertEqual(res["state"], "restoring")
         self.assertEqual(res["failed_steps"], ["displays"])
+
+
+    def test_exit_node_is_restored_first_and_announced(self):
+        self.eng._exit_lockdown("test")
+        self.assertEqual(self.calls[0], "run_hidden:set --exit-node=exit-node-placeholder")
+        self.assertTrue(any("restored" in t for t in self.toasts))
+
+    def test_give_up_on_exit_node_warns_the_user(self):
+        with mock.patch.object(w, "run_hidden", lambda cmd, timeout=15, env=None: None):
+            for _ in range(w.MAX_RESTORE_ATTEMPTS):
+                self.eng._exit_lockdown("test")
+        self.assertFalse(self.eng.state["active"])
+        self.assertTrue(any("NOT restored" in t for t in self.toasts))
+        self.assertEqual(w._unrestored_exit_node(self.persisted()), "exit-node-placeholder")
+
+    def test_startup_reapplies_an_unrestored_exit_node(self):
+        state = self.eng._default_state()
+        state["unrestored"] = {"failed_steps": ["vpn"], "snapshot": {"exit_node": "exit-node-placeholder"}}
+        (self.tmp / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        loaded = self.eng._load_or_recover_state()
+        self.assertIn("run_hidden:set --exit-node=exit-node-placeholder", self.calls)
+        self.assertEqual(loaded["unrestored"]["snapshot"]["exit_node"], "")
+        self.assertEqual(self.persisted()["unrestored"]["snapshot"]["exit_node"], "")
+
+    def test_startup_keeps_an_exit_node_the_user_set_since(self):
+        state = self.eng._default_state()
+        state["unrestored"] = {"failed_steps": ["vpn"], "snapshot": {"exit_node": "exit-node-placeholder"}}
+        (self.tmp / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        with mock.patch.object(w, "get_current_exit_node", lambda: "other-node-placeholder"):
+            self.eng._load_or_recover_state()
+        self.assertNotIn("run_hidden:set --exit-node=exit-node-placeholder", self.calls)
+
+
+class ExitNodeDefaultTests(unittest.TestCase):
+    def test_exit_node_pause_is_opt_in_everywhere(self):
+        self.assertFalse(w.DEFAULT_CONFIG["actions"]["pause_tailscale_exit_node"])
+        example = json.loads((REPO / "config" / "config.example.json").read_text(encoding="utf-8"))
+        self.assertFalse(example["actions"]["pause_tailscale_exit_node"])
+        agent_src = (DAEMON / "gme_agent_server.py").read_text(encoding="utf-8")
+        self.assertNotIn('"pause_tailscale_exit_node": True', agent_src)
+        model_src = (REPO / "Models" / "GamingModeConfig.cs").read_text(encoding="utf-8")
+        self.assertIn("PauseTailscaleExitNode { get; set; } = false;", model_src)
 
 
 class RecorderSaveTests(unittest.TestCase):

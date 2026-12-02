@@ -95,7 +95,7 @@ LIGHT_MULTITASK_ACTIONS_BASE: Dict[str, Any] = {
 FULL_LOCKDOWN_ACTIONS_DEFAULT: Dict[str, Any] = {
     "power_mode": "extreme",
     "restore_power_mode": True,
-    "pause_tailscale_exit_node": True,
+    "pause_tailscale_exit_node": False,  # opt-in: pausing it sends traffic out without the VPN
     "pause_hex": True,
     "disable_internal_display": True,
     "stop_apollo": True,

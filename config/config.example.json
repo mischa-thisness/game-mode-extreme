@@ -64,7 +64,7 @@
   "actions": {
     "power_mode": "extreme",
     "restore_power_mode": true,
-    "pause_tailscale_exit_node": true,
+    "pause_tailscale_exit_node": false,
     "pause_hex": true,
     "disable_internal_display": true,
     "stop_apollo": true,

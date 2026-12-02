@@ -829,7 +829,7 @@
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                 <StackPanel Margin="0,0,12,0">
                                     <TextBlock Text="Pause Tailscale Mullvad Exit Node" FontSize="14" FontWeight="SemiBold"/>
-                                    <TextBlock Text="Eliminates +30–80 ms WireGuard ping while keeping direct mesh alive; restores exact exit node on quit." FontSize="12" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap"/>
+                                    <TextBlock Text="Off by default. Eliminates +30–80 ms WireGuard ping, but while paused your traffic leaves without the VPN (your real IP is visible). You get a notification on every change, and the exact exit node is restored on quit." FontSize="12" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap"/>
                                 </StackPanel>
                                 <CheckBox x:Name="ChkPauseTailscale" Grid.Column="1" Style="{StaticResource Win11Toggle}" Checked="ConfigChanged" Unchecked="ConfigChanged"/>
                             </Grid>

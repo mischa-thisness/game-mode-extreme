@@ -9,7 +9,7 @@ public sealed class GamingActionsConfig
 {
     [JsonPropertyName("power_mode")] public string PowerMode { get; set; } = "extreme";
     [JsonPropertyName("restore_power_mode")] public bool RestorePowerMode { get; set; } = true;
-    [JsonPropertyName("pause_tailscale_exit_node")] public bool PauseTailscaleExitNode { get; set; } = true;
+    [JsonPropertyName("pause_tailscale_exit_node")] public bool PauseTailscaleExitNode { get; set; } = false;
     [JsonPropertyName("pause_hex")] public bool PauseHex { get; set; } = true;
     [JsonPropertyName("disable_internal_display")] public bool DisableInternalDisplay { get; set; } = true;
     [JsonPropertyName("stop_apollo")] public bool StopApollo { get; set; } = true;

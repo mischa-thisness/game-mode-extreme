@@ -145,7 +145,8 @@ DEFAULT_CONFIG = {
     "actions": {
         "power_mode": "extreme",
         "restore_power_mode": True,
-        "pause_tailscale_exit_node": True,
+        # Off by default: pausing the exit node sends traffic out without the VPN while gaming (opt-in, or per profile).
+        "pause_tailscale_exit_node": False,
         "pause_hex": True,
         "disable_internal_display": True,
         "stop_apollo": True,
@@ -1314,6 +1315,25 @@ def set_power_mode(mode: str):
         run_hidden([LLT_EXE, "feature", "set", "power-mode", mode], timeout=10)
 
 
+def notify_vpn_change(title: str, body: str):
+    """Logs and toasts every change of VPN egress, so it never changes silently."""
+    log(f"VPN egress: {title} -- {body}")
+    try:
+        threading.Thread(
+            target=auto_clf.send_windows_toast, args=(title, body, launch_unelevated), daemon=True
+        ).start()
+    except Exception as e:
+        log(f"WARN VPN toast failed: {e!r}")
+
+
+def set_exit_node(exit_node: str) -> bool:
+    """`tailscale set --exit-node=<exit_node>` ("" clears it). True only when tailscale reported success."""
+    if not os.path.exists(TS_EXE):
+        return False
+    res = run_hidden([TS_EXE, "set", f"--exit-node={exit_node}"], timeout=12)
+    return bool(res is not None and res.returncode == 0)
+
+
 def get_current_exit_node() -> str:
     if not os.path.exists(TS_EXE):
         return ""
@@ -1356,6 +1376,14 @@ APP_RESTORE_KEYS = (
     "raycast_stopped", "onepassword_stopped", "beeper_stopped", "chrome_stopped",
     "chrome_had_visible_windows", "peermesh_stopped", "antigravity_stopped",
 )
+
+
+def _unrestored_exit_node(raw_state: dict) -> str:
+    """Exit node left behind in state['unrestored'] by an exit that gave up retrying."""
+    unrestored = raw_state.get("unrestored")
+    if not isinstance(unrestored, dict) or not isinstance(unrestored.get("snapshot"), dict):
+        return ""
+    return str(unrestored["snapshot"].get("exit_node") or "")
 
 
 def _cleared_snapshot_value(value):
@@ -1578,6 +1606,24 @@ class GamingModeEngine:
         except Exception as e:
             log(f"WARN failed to write state: {e}")
 
+    def _reapply_exit_node(self, saved_en: str, why: str) -> bool:
+        """Re-applies a pending exit node unless the user has set one since. True when nothing is pending."""
+        if not os.path.exists(TS_EXE):
+            return False
+        current = get_current_exit_node()
+        if current:
+            log(f"{why}: Tailscale already uses exit node {current!r}; not replacing it with {saved_en!r}")
+            return True
+        log(f"{why}: restoring Tailscale exit node {saved_en!r}")
+        if set_exit_node(saved_en):
+            notify_vpn_change("Game Mode Extreme: VPN exit node restored", f"Traffic uses the exit node {saved_en} again.")
+            return True
+        notify_vpn_change(
+            "Game Mode Extreme: VPN exit node NOT restored",
+            f"Could not re-enable the exit node {saved_en}; set it again in Tailscale.",
+        )
+        return False
+
     def _load_or_recover_state(self) -> dict:
         if not STATE_FILE.exists():
             return self._default_state()
@@ -1606,10 +1652,9 @@ class GamingModeEngine:
         saved_boot = int(raw.get("boot_epoch") or 0)
         if saved_boot and abs(saved_boot - self.boot_epoch) > 180:
             log(f"Detected fresh Windows boot (saved_boot={saved_boot} != cur={self.boot_epoch}); clearing stale state.")
-            saved_en = (raw.get("snapshot") or {}).get("exit_node", "")
-            if saved_en and os.path.exists(TS_EXE):
-                log(f"Post-reboot recovery: restoring Tailscale exit node {saved_en!r}")
-                run_hidden([TS_EXE, "set", f"--exit-node={saved_en}"], timeout=12)
+            saved_en = (raw.get("snapshot") or {}).get("exit_node", "") or _unrestored_exit_node(raw)
+            if saved_en:
+                self._reapply_exit_node(saved_en, "post-reboot recovery")
             st = self._default_state()
             self.state = st
             self._save_state()
@@ -1617,6 +1662,12 @@ class GamingModeEngine:
 
         # Preserve active lockdown state if daemon restarted mid-lockdown
         if raw.get("mode") == "game_only_lockdown":
+            # Startup check: an exit node that an earlier exit gave up restoring is re-applied now.
+            pending_en = "" if raw.get("active") else _unrestored_exit_node(raw)
+            if pending_en and self._reapply_exit_node(pending_en, "startup check"):
+                raw["unrestored"]["snapshot"]["exit_node"] = ""
+                self.state = raw
+                self._save_state()
             return raw
 
         st = self._default_state()
@@ -1709,7 +1760,7 @@ class GamingModeEngine:
         has_ext = any(d["is_external"] for d in displays)
 
         prior_power = get_power_mode()
-        exit_node = get_current_exit_node() if act.get("pause_tailscale_exit_node", True) else ""
+        exit_node = get_current_exit_node() if act.get("pause_tailscale_exit_node", False) else ""
         hex_running = bool(pids_by_name(procs, {"hex.exe"})) if act.get("pause_hex", True) else False
 
         rec = {
@@ -1828,7 +1879,14 @@ class GamingModeEngine:
                 hw.set_llt_feature("touchpad-lock", "on")
 
         if exit_node and os.path.exists(TS_EXE):
-            run_hidden([TS_EXE, "set", "--exit-node="], timeout=10)
+            if set_exit_node(""):
+                notify_vpn_change(
+                    "Game Mode Extreme: VPN exit node paused",
+                    f"Traffic leaves without the exit node {exit_node} until gaming mode ends "
+                    "(actions.pause_tailscale_exit_node).",
+                )
+            else:
+                log(f"WARN could not pause Tailscale exit node {exit_node!r}")
 
         # 2. Display Topology: disable built-in laptop panel & idle virtual displays keeping primary external monitor only
         has_non_ext = any(d["is_internal"] or d["is_virtual"] for d in displays)
@@ -2137,6 +2195,18 @@ class GamingModeEngine:
         def task(name: str):
             return lambda: start_scheduled_task(name) or True
 
+        # 0a. VPN egress first: the exit node is the one item whose loss exposes the user's real IP.
+        def _restore_exit_node():
+            exit_node = snap.get("exit_node", "")
+            if not os.path.exists(TS_EXE):
+                return None
+            if not set_exit_node(exit_node):
+                raise RuntimeError(f"tailscale set --exit-node={exit_node} failed")
+            notify_vpn_change("Game Mode Extreme: VPN exit node restored", f"Traffic uses the exit node {exit_node} again.")
+            return f"vpn({exit_node})"
+
+        step(("exit_node",), "vpn", _restore_exit_node)
+
         # 0b. Restore Hardware Tuning (VRAM P0 Lock, GPU OC, Fan Full-Speed, Win-Key/Touchpad, Launcher E-Core Affinity)
         step(("vram_p0_locked",), "vram-p0-reset", lambda: self.nvml.reset_memory_lock() or True)
         step(("gpu_oc_applied", "prior_gpu_core_mhz", "prior_gpu_mem_mhz"), "gpu-oc(0/0)",
@@ -2169,7 +2239,7 @@ class GamingModeEngine:
         step(("audio_switched_headphones", "prior_audio", "audio_target_output", "audio_target_input"),
              "audio", _restore_audio)
 
-        # 2. Power Mode & Tailscale Exit Node
+        # 2. Power Mode
         def _restore_power():
             prior_power = snap.get("prior_power_mode", "")
             if act.get("restore_power_mode", True) and prior_power != get_power_mode():
@@ -2178,17 +2248,6 @@ class GamingModeEngine:
             return None
 
         step(("prior_power_mode",), "power", _restore_power)
-
-        def _restore_exit_node():
-            exit_node = snap.get("exit_node", "")
-            if not os.path.exists(TS_EXE):
-                return None
-            res = run_hidden([TS_EXE, "set", f"--exit-node={exit_node}"], timeout=12)
-            if res is None or res.returncode != 0:
-                raise RuntimeError(f"tailscale set --exit-node failed (rc={getattr(res, 'returncode', None)})")
-            return f"vpn({exit_node})"
-
-        step(("exit_node",), "vpn", _restore_exit_node)
 
         if restore:
             # 3. Windows Services
@@ -2296,6 +2355,12 @@ class GamingModeEngine:
                 f"ERROR {mode_tag}: giving up after {attempts} attempts; NOT restored=[{', '.join(failed)}] "
                 f"(recorded under 'unrestored' in {STATE_FILE})"
             )
+            if "vpn" in failed:
+                notify_vpn_change(
+                    "Game Mode Extreme: VPN exit node NOT restored",
+                    f"Could not re-enable the exit node {snap.get('exit_node', '')}; set it again in Tailscale. "
+                    "The daemon retries at its next start.",
+                )
 
         self.state["active"] = False
         self.state["source"] = ""
@@ -2405,7 +2470,7 @@ class GamingModeEngine:
                         would_stop.append(f"Legion Power Mode: {cur_power} -> {target_pwr} (restores {cur_power} on exit)")
                     else:
                         would_stop.append(f"Legion Power Mode: {target_pwr} (already {cur_power or target_pwr})")
-                if act.get("pause_tailscale_exit_node", True) and cur_en:
+                if act.get("pause_tailscale_exit_node", False) and cur_en:
                     would_stop.append(f"Tailscale Mullvad Exit Node ({cur_en} -> paused)")
                 if act.get("disable_internal_display", True) and has_ext and any(d["is_internal"] or d["is_virtual"] for d in displays) and not apollo_s:
                     extra_names = [d["name"] for d in displays if d["is_internal"] or d["is_virtual"]]
