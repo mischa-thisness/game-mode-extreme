@@ -1065,28 +1065,53 @@ def is_apollo_actively_streaming(procs: dict, displays: list) -> tuple:
     return False, "idle"
 
 
-def inspect_audio_endpoints(cfg: dict) -> dict:
+def audio_helper_command(*args: str) -> list:
+    """gaming_audio_helper.ps1 command line. When the install directory is admin-only, the helper may
+    cache its compiled CoreAudio wrapper there instead of compiling it on every start."""
+    cmd = gme_paths.powershell_file_command(AUDIO_HELPER_PS1, *args)
+    cache_dir = gme_paths.helper_cache_dir()
+    if cache_dir:
+        cmd.extend(["-CacheDir", cache_dir])
+    return cmd
+
+
+# Dry-run previews (UI load, every Overview save, gme_status include_dry_run) may reuse an inspect result
+# this young instead of starting the audio helper again. Lockdown entry always inspects afresh, and any
+# switch or restore through the helper clears the cache.
+AUDIO_INSPECT_CACHE_SEC = 20.0
+_audio_inspect_lock = threading.Lock()
+_audio_inspect_cache = {"key": None, "at": 0.0, "result": None}
+
+
+def _invalidate_audio_inspect_cache():
+    with _audio_inspect_lock:
+        _audio_inspect_cache.update(key=None, at=0.0, result=None)
+
+
+def inspect_audio_endpoints(cfg: dict, max_age_sec: float = 0.0) -> dict:
     act = cfg.get("actions", {})
     out_match = act.get("gaming_audio_output_match", "Headphones (Realtek(R) Audio)")
     in_match = act.get("gaming_audio_input_match", "Microphone (Realtek(R) Audio)")
     if not os.path.exists(AUDIO_HELPER_PS1):
         return {"ok": False, "error": "gaming_audio_helper.ps1 missing"}
+    key = (out_match, in_match)
+    if max_age_sec > 0:
+        with _audio_inspect_lock:
+            c = _audio_inspect_cache
+            if c["key"] == key and c["result"] is not None and (time.monotonic() - c["at"]) <= max_age_sec:
+                return json.loads(c["result"])
     r = run_hidden(
-        gme_paths.powershell_file_command(
-            AUDIO_HELPER_PS1,
-            "-Action",
-            "inspect",
-            "-OutMatch",
-            out_match,
-            "-InMatch",
-            in_match,
-        ),
+        audio_helper_command("-Action", "inspect", "-OutMatch", out_match, "-InMatch", in_match),
         timeout=10,
         env=gme_paths.powershell_child_env(),
     )
     if r and r.returncode == 0 and r.stdout.strip():
         try:
-            return json.loads(r.stdout.strip().splitlines()[-1])
+            res = json.loads(r.stdout.strip().splitlines()[-1])
+            if isinstance(res, dict) and res.get("ok"):
+                with _audio_inspect_lock:
+                    _audio_inspect_cache.update(key=key, at=time.monotonic(), result=json.dumps(res))
+            return res
         except Exception as e:
             log(f"WARN audio inspect parse failed: {e}")
     return {"ok": False, "error": (r.stderr.strip() if r else "helper failed")}
@@ -1095,12 +1120,14 @@ def inspect_audio_endpoints(cfg: dict) -> dict:
 def set_audio_endpoints(out_id: str, in_id: str) -> dict:
     if not os.path.exists(AUDIO_HELPER_PS1) or (not out_id and not in_id):
         return {"ok": False, "out_ok": False, "in_ok": False}
-    cmd = gme_paths.powershell_file_command(AUDIO_HELPER_PS1, "-Action", "set")
+    _invalidate_audio_inspect_cache()
+    cmd = audio_helper_command("-Action", "set")
     if out_id:
         cmd.extend(["-OutId", out_id])
     if in_id:
         cmd.extend(["-InId", in_id])
     r = run_hidden(cmd, timeout=10, env=gme_paths.powershell_child_env())
+    _invalidate_audio_inspect_cache()
     if r and r.returncode == 0 and r.stdout.strip():
         try:
             return json.loads(r.stdout.strip().splitlines()[-1])
@@ -1114,8 +1141,8 @@ def restore_audio_endpoints(saved_audio: dict) -> bool:
         return False
     dr = saved_audio.get("default_render") or {}
     dc = saved_audio.get("default_capture") or {}
-    cmd = gme_paths.powershell_file_command(
-        AUDIO_HELPER_PS1,
+    _invalidate_audio_inspect_cache()
+    cmd = audio_helper_command(
         "-Action",
         "restore",
         "-R0", (dr.get("role0") or {}).get("id", ""),
@@ -1126,6 +1153,7 @@ def restore_audio_endpoints(saved_audio: dict) -> bool:
         "-C2", (dc.get("role2") or {}).get("id", ""),
     )
     r = run_hidden(cmd, timeout=10, env=gme_paths.powershell_child_env())
+    _invalidate_audio_inspect_cache()
     return bool(r and r.returncode == 0)
 
 
@@ -2804,7 +2832,7 @@ class GamingModeEngine:
                 act = self.cfg.get("actions", {})
                 displays = query_active_displays()
                 apollo_s, apollo_r = is_apollo_actively_streaming(procs, displays)
-                audio = inspect_audio_endpoints(self.cfg)
+                audio = inspect_audio_endpoints(self.cfg, max_age_sec=AUDIO_INSPECT_CACHE_SEC)
                 has_ext = any(d["is_external"] for d in displays)
                 cur_power = get_power_mode()
                 cur_en = get_current_exit_node()

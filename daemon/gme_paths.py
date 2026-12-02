@@ -115,6 +115,21 @@ def _private_temp_dir() -> Optional[Path]:
     return tmp if tmp.is_dir() else None
 
 
+def helper_cache_dir() -> str:
+    """Directory where helpers may cache compiled code that the elevated daemon later loads (the
+    CoreAudio wrapper DLL). Only offered when it lies inside the protected install directory; from a
+    user-writable checkout it is empty and the helper compiles in memory as before."""
+    tmp = _private_temp_dir()
+    if tmp is None:
+        return ""
+    cache = tmp / "helper-cache"
+    try:
+        cache.mkdir(exist_ok=True)
+    except Exception:
+        return ""
+    return str(cache) if cache.is_dir() else ""
+
+
 # Per-user values an elevated child may legitimately read (identity, profile and data folders).
 # Everything else the logged-on user can set in HKCU\Environment is dropped, because the elevated
 # child would honour it: COR_PROFILER / CORECLR_PROFILER / DOTNET_STARTUP_HOOKS / COMPlus_* load a

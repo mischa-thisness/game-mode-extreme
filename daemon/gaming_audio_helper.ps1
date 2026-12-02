@@ -9,12 +9,14 @@ param(
     [string]$R2 = "",
     [string]$C0 = "",
     [string]$C1 = "",
-    [string]$C2 = ""
+    [string]$C2 = "",
+    # Admin-only directory (passed by the daemon) where the compiled CoreAudio wrapper is cached.
+    [string]$CacheDir = ""
 )
 
 $ErrorActionPreference = 'Stop'
 
-Add-Type -TypeDefinition @"
+$GamingAudioCtlSource = @"
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
@@ -248,6 +250,45 @@ public static class GamingAudioCtl
     }
 }
 "@
+
+function Import-GamingAudioCtl([string]$src, [string]$cacheDir) {
+    # Compiling the wrapper runs the C# compiler (with temp files) in every new process. With a cache
+    # directory the DLL is compiled once, named by a hash of the source so an edited wrapper is rebuilt,
+    # and loaded from there afterwards. Any cache problem falls back to the in-memory compile.
+    if ($cacheDir -and (Test-Path -LiteralPath $cacheDir -PathType Container)) {
+        $dll = $null
+        try {
+            $sha = [System.Security.Cryptography.SHA256]::Create()
+            try { $digest = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($src)) } finally { $sha.Dispose() }
+            $hash = -join ($digest | ForEach-Object { $_.ToString("x2") })
+            $dll = Join-Path $cacheDir ("GamingAudioCtl-" + $hash.Substring(0, 16) + ".dll")
+            if (-not (Test-Path -LiteralPath $dll -PathType Leaf)) {
+                $tmp = Join-Path $cacheDir ("GamingAudioCtl." + $PID + ".tmp.dll")
+                Add-Type -TypeDefinition $src -OutputAssembly $tmp -OutputType Library
+                try {
+                    Move-Item -LiteralPath $tmp -Destination $dll -ErrorAction Stop
+                } catch {
+                    # Another helper finished first; use its copy.
+                    Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+                }
+                Get-ChildItem -LiteralPath $cacheDir -Filter "GamingAudioCtl-*.dll" -ErrorAction SilentlyContinue |
+                    Where-Object { $_.FullName -ne $dll } |
+                    Remove-Item -Force -ErrorAction SilentlyContinue
+            }
+            Add-Type -Path $dll
+            return
+        } catch {
+            if ($dll -and -not ("GamingAudioCtl" -as [type])) {
+                Remove-Item -LiteralPath $dll -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+    if (-not ("GamingAudioCtl" -as [type])) {
+        Add-Type -TypeDefinition $src
+    }
+}
+
+Import-GamingAudioCtl $GamingAudioCtlSource $CacheDir
 
 function Find-TargetOutput($list, [string]$matchStr) {
     if (-not $list) { return $null }
