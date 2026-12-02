@@ -1466,6 +1466,101 @@ def get_current_exit_node() -> str:
 
 
 # ---------------------------------------------------------------------------
+# Effects: the lockdown engine's single seam to the machine
+# ---------------------------------------------------------------------------
+
+def _effect(name: str):
+    """An Effects method that calls the module-level function `name`. The function is looked up at call
+    time, so code (and tests) that replace the module function keep working unchanged."""
+    def call(self, *args, **kwargs):
+        return globals()[name](*args, **kwargs)
+    call.__name__ = name
+    call.__qualname__ = f"Effects.{name}"
+    call.__doc__ = f"Calls {name}()."
+    return call
+
+
+class Effects:
+    """Every call through which GamingModeEngine and the restore path read or change the machine.
+
+    The engine (GamingModeEngine(effects=...)) and the module-level apply / restore helpers (fx=...) call
+    these instead of the module functions, so tests can pass a recording fake (tests/gme_fakes.py) and drive
+    enter, exit, tick, commands and reboot recovery without touching processes, services, scheduled tasks,
+    displays, audio, power, the VPN or the hardware. This default implementation calls the module functions
+    exactly as before, so the daemon's behaviour does not change.
+    """
+
+    # Commands, processes and windows
+    run_hidden = _effect("run_hidden")
+    snapshot_processes = _effect("snapshot_processes")
+    kill_process_tree_by_names = _effect("kill_process_tree_by_names")
+    stop_chrome_gracefully = _effect("stop_chrome_gracefully")
+    launch_unelevated = _effect("launch_unelevated")
+    enum_windows_for_pids = _effect("enum_windows_for_pids")
+    detect_active_games_detailed = _effect("detect_active_games_detailed")
+
+    # Windows services and scheduled tasks
+    is_service_running = _effect("is_service_running")
+    stop_service = _effect("stop_service")
+    start_service = _effect("start_service")
+    is_scheduled_task_running = _effect("is_scheduled_task_running")
+    stop_scheduled_task_and_exes = _effect("stop_scheduled_task_and_exes")
+    start_scheduled_task = _effect("start_scheduled_task")
+
+    # Displays and the Apollo streaming guard
+    query_active_displays = _effect("query_active_displays")
+    capture_display_config_snapshot = _effect("capture_display_config_snapshot")
+    set_display_external_only = _effect("set_display_external_only")
+    set_display_extend = _effect("set_display_extend")
+    validate_display_isolation = _effect("validate_display_isolation")
+    is_apollo_actively_streaming = _effect("is_apollo_actively_streaming")
+
+    # Audio endpoints
+    inspect_audio_endpoints = _effect("inspect_audio_endpoints")
+    set_audio_endpoints = _effect("set_audio_endpoints")
+    restore_audio_endpoints = _effect("restore_audio_endpoints")
+
+    # Legion power mode, Tailscale exit node and user notifications
+    get_power_mode = _effect("get_power_mode")
+    set_power_mode = _effect("set_power_mode")
+    get_current_exit_node = _effect("get_current_exit_node")
+    set_exit_node = _effect("set_exit_node")
+    notify_vpn_change = _effect("notify_vpn_change")
+    notify_recovery = _effect("notify_recovery")
+
+    # Config and boot identity
+    load_config = _effect("load_config")
+    get_boot_epoch = _effect("get_boot_epoch")
+    get_boot_id = _effect("get_boot_id")
+
+    # Clock and threads
+    def monotonic(self) -> float:
+        return time.monotonic()
+
+    def wall_time(self) -> float:
+        return time.time()
+
+    def sleep(self, seconds: float) -> None:
+        time.sleep(seconds)
+
+    def spawn(self, target, *args) -> None:
+        """Runs target(*args) on a daemon thread."""
+        threading.Thread(target=target, args=args, daemon=True).start()
+
+    def window_text_length(self, hwnd) -> int:
+        return user32.GetWindowTextLengthW(hwnd)
+
+    @property
+    def hw(self):
+        """Hardware, telemetry and game-catalog calls (NVML, EC/WMI helper, GPU OC, Legion Toolkit features,
+        RAM purge, CPU affinity, profile resolution): the gaming_telemetry_hw module."""
+        return hw
+
+
+DEFAULT_EFFECTS = Effects()
+
+
+# ---------------------------------------------------------------------------
 # Game-Only Full Lockdown Engine (OFF <-> LOCKDOWN)
 # ---------------------------------------------------------------------------
 
@@ -1524,11 +1619,12 @@ GPU_OC_KEYS = ("gpu_oc_applied", "prior_gpu_core_mhz", "prior_gpu_mem_mhz", "pri
                "prior_gpu_vf_deltas_khz")
 
 
-def capture_prior_gpu_oc(rec: dict) -> bool:
+def capture_prior_gpu_oc(rec: dict, *, fx: Effects = None) -> bool:
     """Reads the live P0 core/memory offsets and VF-curve deltas into the snapshot before a per-game OC
     overwrites them, so the exit restores the user's own state (an LLT/Afterburner curve or undervolt)
     instead of stock. Returns False when they could not be read; the exit then falls back to stock."""
-    prior = hw.get_gpu_oc(with_vf_curve=True)
+    fx = fx or DEFAULT_EFFECTS
+    prior = fx.hw.get_gpu_oc(with_vf_curve=True)
     if not isinstance(prior, dict) or not prior.get("ok"):
         log(f"WARNING: could not read the current GPU OC before applying one ({(prior or {}).get('error')}); "
             "it will be reset to stock at exit")
@@ -1541,10 +1637,11 @@ def capture_prior_gpu_oc(rec: dict) -> bool:
     return True
 
 
-def apply_gpu_oc(tun: dict, rec: dict, save) -> None:
+def apply_gpu_oc(tun: dict, rec: dict, save, *, fx: Effects = None) -> None:
     """Applies the profile's GPU OC after capturing the prior state. The intent is persisted before the
     helper runs, so a helper that times out after NVAPI accepted the offsets is still reverted at exit;
     it is cleared only when the helper ran to completion and reported that it wrote nothing."""
+    fx = fx or DEFAULT_EFFECTS
     if not tun.get("gpu_oc_enabled", False):
         return
     core_off = int(tun.get("gpu_core_offset_mhz", 0))
@@ -1552,10 +1649,10 @@ def apply_gpu_oc(tun: dict, rec: dict, save) -> None:
     volt_cap = int(tun.get("gpu_volt_cap_mv", 0) or 0)
     if core_off == 0 and mem_off == 0 and volt_cap <= 0:
         return
-    capture_prior_gpu_oc(rec)
+    capture_prior_gpu_oc(rec, fx=fx)
     rec["gpu_oc_applied"] = True
     save()
-    res_oc = hw.set_gpu_oc(core_off, mem_off, volt_cap)
+    res_oc = fx.hw.set_gpu_oc(core_off, mem_off, volt_cap)
     if res_oc.get("ok"):
         log(
             f"GPU OC applied: core={res_oc.get('applied_core_mhz')} MHz, "
@@ -1570,18 +1667,19 @@ def apply_gpu_oc(tun: dict, rec: dict, save) -> None:
         log(f"GPU OC not applied: {res_oc.get('error')}")
 
 
-def apply_ec_tuning(tun: dict, rec: dict, save) -> None:
+def apply_ec_tuning(tun: dict, rec: dict, save, *, fx: Effects = None) -> None:
     """Custom EC power limits and fan full speed, each only when the profile asks for it.
 
     The current EC values are read first and stored in the snapshot (prior_ec_limits / prior_fan_fullspeed)
     so the exit puts back exactly what was there. Fan full speed alone no longer forces God Mode or writes
     any power limit. Limits are not written at all when the prior values cannot be read, because they could
     not be restored. `save` persists the snapshot."""
+    fx = fx or DEFAULT_EFFECTS
     want_limits = bool(tun.get("custom_power_limits_enabled", False))
     want_fan = bool(tun.get("fan_full_speed", False))
     if not (want_limits or want_fan):
         return
-    cur = hw.read_wmi_limits()
+    cur = fx.hw.read_wmi_limits()
     limits = cur.get("limits") if isinstance(cur, dict) and cur.get("ok") else None
     if not isinstance(limits, dict):
         limits = {}
@@ -1597,7 +1695,7 @@ def apply_ec_tuning(tun: dict, rec: dict, save) -> None:
             rec["prior_ec_limits"] = prior
             rec["ec_limits_written"] = True  # recorded before the write: a helper timeout is still undone
             save()
-            res = hw.set_wmi_custom_limits(
+            res = fx.hw.set_wmi_custom_limits(
                 pl2=tun.get("cpu_pl2_watts", 195),
                 pl1=tun.get("cpu_pl1_watts", 150),
                 cross=tun.get("cpu_cross_load_watts", 90),
@@ -1617,7 +1715,7 @@ def apply_ec_tuning(tun: dict, rec: dict, save) -> None:
         else:
             rec["fan_fullspeed_set"] = True  # recorded before the write: a helper timeout is still undone
             save()
-            res = hw.set_fan_fullspeed(True)
+            res = fx.hw.set_fan_fullspeed(True)
             if not res.get("ok"):
                 if hw.helper_write_may_have_applied(res):
                     log(f"WARNING: fan full speed outcome unknown ({res.get('error')}); it will be switched off at exit")
@@ -1627,40 +1725,43 @@ def apply_ec_tuning(tun: dict, rec: dict, save) -> None:
                     log(f"Fan full speed not applied: {res.get('error')}")
 
 
-def restore_ec_limits(snap: dict):
+def restore_ec_limits(snap: dict, *, fx: Effects = None):
     """Writes the EC values captured by apply_ec_tuning() back. Raises when the helper does not confirm."""
+    fx = fx or DEFAULT_EFFECTS
     prior = snap.get("prior_ec_limits")
     if not isinstance(prior, dict) or not prior:
         return None
-    res = hw.restore_wmi_limits(prior)
+    res = fx.hw.restore_wmi_limits(prior)
     if not isinstance(res, dict) or not res.get("ok"):
         raise RuntimeError(f"wmi-restore failed: {res}")
     return "ec-limits(prior)"
 
 
-def restore_fan_fullspeed(snap: dict) -> bool:
+def restore_fan_fullspeed(snap: dict, *, fx: Effects = None) -> bool:
     """Fan full speed is only ever switched on when it was off before, so restoring means switching it off."""
-    res = hw.set_fan_fullspeed(False)
+    fx = fx or DEFAULT_EFFECTS
+    res = fx.hw.set_fan_fullspeed(False)
     if not isinstance(res, dict) or not res.get("ok"):
         raise RuntimeError(f"fan-fullspeed 0 failed: {res}")
     return True
 
 
-def restore_gpu_oc(snap: dict) -> str:
+def restore_gpu_oc(snap: dict, *, fx: Effects = None) -> str:
     """Puts the GPU OC back to what capture_prior_gpu_oc() recorded (stock when nothing was recorded).
     Raises when the helper does not confirm, so the step stays in the snapshot for a retry."""
+    fx = fx or DEFAULT_EFFECTS
     if snap.get("prior_gpu_oc_known"):
         core = int(snap.get("prior_gpu_core_mhz") or 0)
         mem = int(snap.get("prior_gpu_mem_mhz") or 0)
         vf = snap.get("prior_gpu_vf_deltas_khz")
         vf = [int(d) for d in vf] if isinstance(vf, list) else []
-        res = hw.set_gpu_oc(core, mem, 0, vf_deltas_khz=vf or None)
+        res = fx.hw.set_gpu_oc(core, mem, 0, vf_deltas_khz=vf or None)
         label = f"gpu-oc(prior {core:+d}/{mem:+d})"
         if isinstance(res, dict) and res.get("ok") and vf and not res.get("vf_restored"):
             log("WARNING: GPU VF curve layout changed since it was captured; only the core/memory offsets "
                 "were restored")
     else:
-        res = hw.set_gpu_oc(0, 0, 0)
+        res = fx.hw.set_gpu_oc(0, 0, 0)
         label = "gpu-oc(0/0)"
     if not isinstance(res, dict) or not res.get("ok"):
         raise RuntimeError(f"gpu-oc-set failed: {(res or {}).get('error') if isinstance(res, dict) else res}")
@@ -1672,7 +1773,8 @@ BOOT_RECOVERY_ATTEMPTS = 3
 BOOT_RECOVERY_RETRY_DELAY_SEC = 10.0
 
 
-def restore_from_snapshot(snap: dict, cfg: dict, *, nvml=None, persist=None, after_reboot: bool = False) -> tuple:
+def restore_from_snapshot(snap: dict, cfg: dict, *, nvml=None, persist=None, after_reboot: bool = False,
+                          fx: Effects = None) -> tuple:
     """Undoes everything recorded in a lockdown snapshot. Returns (restored_labels, failed_labels).
 
     Needs no engine: `snap` is modified in place, `persist` (optional) is called after every change so a
@@ -1680,7 +1782,9 @@ def restore_from_snapshot(snap: dict, cfg: dict, *, nvml=None, persist=None, aft
     to be reset. Every step is isolated; a step's keys are cleared only once it succeeded, so failed
     steps stay in `snap` for a retry. With after_reboot=True, the entries a reboot already reset
     (REBOOT_RESETS_KEYS) are cleared without action and an exit node the user has set since is kept.
+    Every machine call goes through `fx` (default: DEFAULT_EFFECTS).
     """
+    fx = fx or DEFAULT_EFFECTS
     act = (cfg or {}).get("actions", {}) or {}
     restore_apps = bool(act.get("restore_all_on_exit", True)) and not after_reboot
     save = persist or (lambda: None)
@@ -1713,7 +1817,7 @@ def restore_from_snapshot(snap: dict, cfg: dict, *, nvml=None, persist=None, aft
             restored.append(done if isinstance(done, str) else label)
 
     def task(name: str):
-        return lambda: start_scheduled_task(name) or True
+        return lambda: fx.start_scheduled_task(name) or True
 
     # 0a. VPN egress first: the exit node is the one item whose loss exposes the user's real IP.
     def _restore_exit_node():
@@ -1721,36 +1825,36 @@ def restore_from_snapshot(snap: dict, cfg: dict, *, nvml=None, persist=None, aft
         if not os.path.exists(TS_EXE):
             return None
         if after_reboot:
-            current = get_current_exit_node()
+            current = fx.get_current_exit_node()
             if current:
                 log(f"Reboot recovery: Tailscale already uses exit node {current!r}; not replacing it with {exit_node!r}")
                 return f"vpn(kept {current})"
-        if not set_exit_node(exit_node):
+        if not fx.set_exit_node(exit_node):
             raise RuntimeError(f"tailscale set --exit-node={exit_node} failed")
-        notify_vpn_change("Game Mode Extreme: VPN exit node restored", f"Traffic uses the exit node {exit_node} again.")
+        fx.notify_vpn_change("Game Mode Extreme: VPN exit node restored", f"Traffic uses the exit node {exit_node} again.")
         return f"vpn({exit_node})"
 
     step(("exit_node",), "vpn", _restore_exit_node)
 
     # 0b. Restore Hardware Tuning (VRAM P0 Lock, GPU OC, Fan Full-Speed, Win-Key/Touchpad, Launcher E-Core Affinity)
-    step(("vram_p0_locked",), "vram-p0-reset", lambda: (nvml or hw.NvmlMonitor()).reset_memory_lock() or True)
-    step(GPU_OC_KEYS, "gpu-oc", lambda: restore_gpu_oc(snap))
+    step(("vram_p0_locked",), "vram-p0-reset", lambda: (nvml or fx.hw.NvmlMonitor()).reset_memory_lock() or True)
+    step(GPU_OC_KEYS, "gpu-oc", lambda: restore_gpu_oc(snap, fx=fx))
     # EC limits go back while the session's God Mode is still active (the power mode is restored below).
-    step(("ec_limits_written", "prior_ec_limits"), "ec-limits", lambda: restore_ec_limits(snap))
-    step(("fan_fullspeed_set",), "fan-auto", lambda: restore_fan_fullspeed(snap))
+    step(("ec_limits_written", "prior_ec_limits"), "ec-limits", lambda: restore_ec_limits(snap, fx=fx))
+    step(("fan_fullspeed_set",), "fan-auto", lambda: restore_fan_fullspeed(snap, fx=fx))
     def llt_feature(name: str, value: str):
         # set_llt_feature reports failure instead of raising (for example while Legion Toolkit is still
         # starting during reboot recovery); keep the step for a retry instead of dropping it.
-        return lambda: hw.set_llt_feature(name, value) or _raise(f"llt feature set {name} {value} failed")
+        return lambda: fx.hw.set_llt_feature(name, value) or _raise(f"llt feature set {name} {value} failed")
 
     step(("win_key_prior",), "win-key", llt_feature("win-key", snap.get("win_key_prior")))
     step(("touchpad_prior",), "touchpad", llt_feature("touchpad-lock", snap.get("touchpad_prior")))
 
     def _restore_affinity():
-        topo = hw.get_core_topology()
+        topo = fx.hw.get_core_topology()
         if not topo.get("all_mask"):
             return None
-        hw.pin_pids_to_mask(snap.get("ecore_pinned_pids") or [], topo["all_mask"])
+        fx.hw.pin_pids_to_mask(snap.get("ecore_pinned_pids") or [], topo["all_mask"])
         return True
 
     step(("ecore_pinned_pids",), "cpu-affinity", _restore_affinity)
@@ -1759,13 +1863,13 @@ def restore_from_snapshot(snap: dict, cfg: dict, *, nvml=None, persist=None, aft
     #    set_display_extend falls back to SDC_TOPOLOGY_EXTEND when the saved CCD paths no longer apply
     #    (adapter LUIDs change across reboots).
     step(("display_switched_external", "prior_display_ccd"), "displays",
-         lambda: set_display_extend(snap.get("prior_display_ccd")) or True)
+         lambda: fx.set_display_extend(snap.get("prior_display_ccd")) or True)
 
     def _restore_audio():
         prior_audio = snap.get("prior_audio")
         if not prior_audio:
             return None
-        if not restore_audio_endpoints(prior_audio):
+        if not fx.restore_audio_endpoints(prior_audio):
             # The helper reports failure instead of raising; keep the step for a retry (the audio service
             # may still be starting during reboot recovery).
             raise RuntimeError("audio helper did not confirm the restore")
@@ -1778,10 +1882,10 @@ def restore_from_snapshot(snap: dict, cfg: dict, *, nvml=None, persist=None, aft
     # 2. Power Mode
     def _restore_power():
         prior_power = snap.get("prior_power_mode", "")
-        if act.get("restore_power_mode", True) and prior_power != get_power_mode():
-            set_power_mode(prior_power)
+        if act.get("restore_power_mode", True) and prior_power != fx.get_power_mode():
+            fx.set_power_mode(prior_power)
             # set_power_mode reports nothing; read it back so an unready Legion Toolkit is retried.
-            if get_power_mode() != prior_power:
+            if fx.get_power_mode() != prior_power:
                 raise RuntimeError(f"power mode is not {prior_power!r} after llt set")
             return f"power({prior_power})"
         return None
@@ -1790,8 +1894,8 @@ def restore_from_snapshot(snap: dict, cfg: dict, *, nvml=None, persist=None, aft
 
     if restore_apps:
         # 3. Windows Services
-        step(("apollo_stopped",), "apollo", lambda: start_service("ApolloService") or True)
-        step(("wsearch_stopped",), "wsearch", lambda: start_service("WSearch") or True)
+        step(("apollo_stopped",), "apollo", lambda: fx.start_service("ApolloService") or True)
+        step(("wsearch_stopped",), "wsearch", lambda: fx.start_service("WSearch") or True)
 
         # 4. Elevated Tray Tools via Scheduled Tasks
         step(("warpkm_stopped",), "warpkm", task(r"\WarpKM-Peer"))
@@ -1805,11 +1909,11 @@ def restore_from_snapshot(snap: dict, cfg: dict, *, nvml=None, persist=None, aft
         step(("powertoys_stopped",), "powertoys", task(rf"\PowerToys\Autorun for {USERNAME}"))
 
         def _restore_spacewin():
-            rc_task = run_hidden([gme_paths.SCHTASKS_EXE, "/Query", "/TN", r"\SpaceWin-Tray"], timeout=5)
+            rc_task = fx.run_hidden([gme_paths.SCHTASKS_EXE, "/Query", "/TN", r"\SpaceWin-Tray"], timeout=5)
             if rc_task and rc_task.returncode == 0:
-                start_scheduled_task(r"\SpaceWin-Tray")
+                fx.start_scheduled_task(r"\SpaceWin-Tray")
             elif os.path.exists(SPACEWIN_DAEMON_EXE):
-                launch_unelevated(SPACEWIN_DAEMON_EXE, f'"{SPACEWIN_DAEMON_EXE}"')
+                fx.launch_unelevated(SPACEWIN_DAEMON_EXE, f'"{SPACEWIN_DAEMON_EXE}"')
             return True
 
         step(("spacewin_stopped",), "spacewin", _restore_spacewin)
@@ -1818,7 +1922,7 @@ def restore_from_snapshot(snap: dict, cfg: dict, *, nvml=None, persist=None, aft
         def _restore_1password():
             if not os.path.exists(ONEPASSWORD_EXE):
                 return None
-            launch_unelevated(gme_paths.CMD_EXE, f'cmd.exe /c start "" "{ONEPASSWORD_EXE}" --silent', hide_window=True)
+            fx.launch_unelevated(gme_paths.CMD_EXE, f'cmd.exe /c start "" "{ONEPASSWORD_EXE}" --silent', hide_window=True)
             return True
 
         step(("onepassword_stopped",), "1password", _restore_1password)
@@ -1826,7 +1930,7 @@ def restore_from_snapshot(snap: dict, cfg: dict, *, nvml=None, persist=None, aft
         def _restore_beeper():
             if not os.path.exists(BEEPER_EXE):
                 return None
-            launch_unelevated(
+            fx.launch_unelevated(
                 gme_paths.CMD_EXE,
                 f'cmd.exe /c start "" "{BEEPER_EXE}"',
                 cwd=os.path.dirname(BEEPER_EXE),
@@ -1840,9 +1944,9 @@ def restore_from_snapshot(snap: dict, cfg: dict, *, nvml=None, persist=None, aft
             if not os.path.exists(CHROME_EXE):
                 return None
             if snap.get("chrome_had_visible_windows"):
-                launch_unelevated(CHROME_EXE, f'"{CHROME_EXE}" --restore-last-session')
+                fx.launch_unelevated(CHROME_EXE, f'"{CHROME_EXE}" --restore-last-session')
                 return "chrome(session)"
-            launch_unelevated(CHROME_EXE, f'"{CHROME_EXE}" --no-startup-window /prefetch:5')
+            fx.launch_unelevated(CHROME_EXE, f'"{CHROME_EXE}" --no-startup-window /prefetch:5')
             return "chrome(bg)"
 
         step(("chrome_stopped", "chrome_had_visible_windows"), "chrome", _restore_chrome)
@@ -1851,12 +1955,12 @@ def restore_from_snapshot(snap: dict, cfg: dict, *, nvml=None, persist=None, aft
         step(("peermesh_stopped",), "peermesh", task(r"\AntigravityPeerMesh"))
 
         def _restore_antigravity():
-            rc_ag = run_hidden([gme_paths.SCHTASKS_EXE, "/Query", "/TN", r"\Antigravity-Tray"], timeout=5)
+            rc_ag = fx.run_hidden([gme_paths.SCHTASKS_EXE, "/Query", "/TN", r"\Antigravity-Tray"], timeout=5)
             if rc_ag and rc_ag.returncode == 0:
-                start_scheduled_task(r"\Antigravity-Tray")
+                fx.start_scheduled_task(r"\Antigravity-Tray")
                 return "antigravity(tray)"
             if os.path.exists(ANTIGRAVITY_EXE):
-                launch_unelevated(ANTIGRAVITY_EXE, f'"{ANTIGRAVITY_EXE}"', cwd=os.path.dirname(ANTIGRAVITY_EXE))
+                fx.launch_unelevated(ANTIGRAVITY_EXE, f'"{ANTIGRAVITY_EXE}"', cwd=os.path.dirname(ANTIGRAVITY_EXE))
                 return "antigravity"
             return None
 
@@ -1875,7 +1979,11 @@ def restore_from_snapshot(snap: dict, cfg: dict, *, nvml=None, persist=None, aft
 
 
 class GamingModeEngine:
-    def __init__(self):
+    # Machine access (see Effects). Instances built with __new__ (tests) fall back to the real one.
+    fx = DEFAULT_EFFECTS
+
+    def __init__(self, effects: Effects = None):
+        self.fx = effects or DEFAULT_EFFECTS
         self.lock = threading.RLock()
         # Auto-classify scans: one at a time (mutex), and the state of the last requested scan for
         # `auto-classify-status`. Neither is the engine lock, so a scan never stalls tick() or the pipe.
@@ -1885,21 +1993,21 @@ class GamingModeEngine:
         self._auto_scan_steam_running = False
         self._auto_scan_seq = 0
         self._auto_scan_last = None
-        self.cfg = load_config()
-        self.boot_epoch = get_boot_epoch()
-        self.boot_id = get_boot_id()
-        self.started_at = time.monotonic()
+        self.cfg = self.fx.load_config()
+        self.boot_epoch = self.fx.get_boot_epoch()
+        self.boot_id = self.fx.get_boot_id()
+        self.started_at = self.fx.monotonic()
         self.manual_suppressed = False
         self.last_seen_game_ts = 0.0
         self.game_first_seen_ts = 0.0
         self.last_seen_lockdown_game_ts = 0.0
         self.lockdown_upgrade_first_seen_ts = 0.0
         self.last_display_guard_ts = 0.0
-        self.nvml = hw.NvmlMonitor()
-        self.cpu_sampler = hw.CpuUtilSampler()
+        self.nvml = self.fx.hw.NvmlMonitor()
+        self.cpu_sampler = self.fx.hw.CpuUtilSampler()
         self.cpu_sampler.sample_pct()
         self.on_state_change = None
-        self.recorder = hw.SessionFlightRecorder(
+        self.recorder = self.fx.hw.SessionFlightRecorder(
             self.nvml, float((self.cfg.get("telemetry") or {}).get("sample_interval_sec", 1.0))
         )
         self.state = self._load_or_recover_state()
@@ -1919,7 +2027,7 @@ class GamingModeEngine:
                 "tuning_applied": {},
             }, resume_if_recent=True, record_fps_etw=bool((self.cfg.get("telemetry") or {}).get("record_fps_etw", True)), target_exes=target_exes)
         # Background Layer 1 + Layer 2 auto-classifier for newly installed games (zero launch blocking)
-        threading.Thread(target=self._background_auto_classify_loop, daemon=True).start()
+        self.fx.spawn(self._background_auto_classify_loop)
 
     def _background_auto_classify_loop(self):
         """
@@ -1928,25 +2036,25 @@ class GamingModeEngine:
         AUTO_CLASSIFY_FALLBACK_SEC. Never scans while a lockdown is active: the scan waits for the session
         to end. Unchanged games cost one stat() thanks to the persistent fingerprint cache.
         """
-        time.sleep(3.0)
+        self.fx.sleep(3.0)
         last_sig = None
         last_scan = 0.0
         while True:
             try:
                 ac = auto_clf.get_auto_cfg(self.cfg)
                 if ac.get("enabled", True) and not self.state.get("active"):
-                    sig = hw.installed_catalog_signature()
-                    now = time.monotonic()
+                    sig = self.fx.hw.installed_catalog_signature()
+                    now = self.fx.monotonic()
                     if sig != last_sig or last_scan == 0.0 or (now - last_scan) >= AUTO_CLASSIFY_FALLBACK_SEC:
                         res = self.scan_and_auto_classify_catalog(
                             fetch_steam=bool(ac.get("fetch_steam_metadata", True)), skip_if_active=True
                         )
                         if not res.get("skipped"):
                             last_sig = sig
-                            last_scan = time.monotonic()
+                            last_scan = self.fx.monotonic()
             except Exception as e:
                 log(f"WARN background auto-classify failed: {e}")
-            time.sleep(AUTO_CLASSIFY_POLL_SEC)
+            self.fx.sleep(AUTO_CLASSIFY_POLL_SEC)
 
     def start_auto_classify_scan(self) -> dict:
         """
@@ -1960,7 +2068,7 @@ class GamingModeEngine:
             self._auto_scan_running = True
             self._auto_scan_seq += 1
             scan_id = self._auto_scan_seq
-        threading.Thread(target=self._run_requested_auto_classify_scan, args=(scan_id,), daemon=True).start()
+        self.fx.spawn(self._run_requested_auto_classify_scan, scan_id)
         return {"ok": True, "enabled": True, "started": True, "running": True, "scan_id": scan_id}
 
     def _run_requested_auto_classify_scan(self, scan_id: int):
@@ -1972,7 +2080,7 @@ class GamingModeEngine:
         ac = auto_clf.get_auto_cfg(self.cfg)
         want_steam = bool(res.get("ok") and ac.get("enabled", True) and ac.get("fetch_steam_metadata", True))
         with self._auto_scan_state_lock:
-            self._auto_scan_last = dict(res, scan_id=scan_id, finished_at=time.time())
+            self._auto_scan_last = dict(res, scan_id=scan_id, finished_at=self.fx.wall_time())
             self._auto_scan_running = False
             self._auto_scan_steam_running = want_steam
         if not want_steam:
@@ -2029,7 +2137,7 @@ class GamingModeEngine:
                 return {"ok": True, "enabled": True, "skipped": "lockdown_active", "updated_count": 0, "updated": []}
             profiles_snap = dict(self.cfg.get("profiles") or {})
 
-        catalog = hw.discover_installed_games(use_cache=False)
+        catalog = self.fx.hw.discover_installed_games(use_cache=False)
         candidates = []
         for g in catalog:
             key = g["key"]
@@ -2053,7 +2161,7 @@ class GamingModeEngine:
                         m = auto_clf.fetch_steam_app_metadata(appid)
                         if m:
                             fetched_meta[appid] = m
-                        time.sleep(0.35)
+                        self.fx.sleep(0.35)
 
         # Classify (disk fingerprint, cached per install path + build) without holding the engine lock.
         classify_cfg = {"auto_classify": dict(ac)}
@@ -2142,11 +2250,7 @@ class GamingModeEngine:
             if ac.get("notify_on_change", True):
                 t_title = ev.get("toast_title", f"Game Mode Extreme: {ev['game_name']}")
                 t_body = ev.get("toast_body", ev["reason"])
-                threading.Thread(
-                    target=auto_clf.send_windows_toast,
-                    args=(t_title, t_body, launch_unelevated),
-                    daemon=True,
-                ).start()
+                self.fx.spawn(auto_clf.send_windows_toast, t_title, t_body, self.fx.launch_unelevated)
         else:
             log(
                 f"AUTO-CLASSIFY LAYER 3 VERIFIED: game={ev['game_name']!r} "
@@ -2181,15 +2285,15 @@ class GamingModeEngine:
         """Re-applies a pending exit node unless the user has set one since. True when nothing is pending."""
         if not os.path.exists(TS_EXE):
             return False
-        current = get_current_exit_node()
+        current = self.fx.get_current_exit_node()
         if current:
             log(f"{why}: Tailscale already uses exit node {current!r}; not replacing it with {saved_en!r}")
             return True
         log(f"{why}: restoring Tailscale exit node {saved_en!r}")
-        if set_exit_node(saved_en):
-            notify_vpn_change("Game Mode Extreme: VPN exit node restored", f"Traffic uses the exit node {saved_en} again.")
+        if self.fx.set_exit_node(saved_en):
+            self.fx.notify_vpn_change("Game Mode Extreme: VPN exit node restored", f"Traffic uses the exit node {saved_en} again.")
             return True
-        notify_vpn_change(
+        self.fx.notify_vpn_change(
             "Game Mode Extreme: VPN exit node NOT restored",
             f"Could not re-enable the exit node {saved_en}; set it again in Tailscale.",
         )
@@ -2236,13 +2340,13 @@ class GamingModeEngine:
         failed = []
         for attempt in range(1, BOOT_RECOVERY_ATTEMPTS + 1):
             done, failed = restore_from_snapshot(
-                snap, self.cfg, nvml=self.nvml, persist=self._save_state, after_reboot=True
+                snap, self.cfg, nvml=self.nvml, persist=self._save_state, after_reboot=True, fx=self.fx
             )
             restored += done
             if not failed or attempt == BOOT_RECOVERY_ATTEMPTS:
                 break
             log(f"WARN reboot recovery attempt {attempt}/{BOOT_RECOVERY_ATTEMPTS} failed=[{', '.join(failed)}]; retrying")
-            time.sleep(BOOT_RECOVERY_RETRY_DELAY_SEC)
+            self.fx.sleep(BOOT_RECOVERY_RETRY_DELAY_SEC)
 
         st.pop("recovery_pending", None)
         if failed:
@@ -2256,14 +2360,14 @@ class GamingModeEngine:
 
         if failed:
             log(f"ERROR reboot recovery: restored=[{', '.join(restored)}] | NOT restored=[{', '.join(failed)}]")
-            notify_recovery(
+            self.fx.notify_recovery(
                 "Game Mode Extreme: settings NOT fully restored after restart",
                 f"Windows restarted during gaming mode. Restored: {', '.join(restored) or 'nothing'}. "
                 f"Not restored: {', '.join(failed)}; change these back by hand (details in watcher.log).",
             )
         elif restored:
             log(f"Reboot recovery complete | restored=[{', '.join(restored)}]")
-            notify_recovery(
+            self.fx.notify_recovery(
                 "Game Mode Extreme: settings restored after restart",
                 f"Windows restarted during gaming mode. Restored: {', '.join(restored)}.",
             )
@@ -2284,10 +2388,10 @@ class GamingModeEngine:
             saved_hex = bool(light_info.get("hex_was_running", False))
             if saved_en and os.path.exists(TS_EXE):
                 log(f"Clearing legacy Light tier: restoring Tailscale exit node {saved_en!r}")
-                run_hidden([TS_EXE, "set", f"--exit-node={saved_en}"], timeout=12)
-            if saved_hex and not pids_by_name(snapshot_processes(), {"hex.exe"}):
+                self.fx.run_hidden([TS_EXE, "set", f"--exit-node={saved_en}"], timeout=12)
+            if saved_hex and not pids_by_name(self.fx.snapshot_processes(), {"hex.exe"}):
                 log("Clearing legacy Light tier: relaunching Hex via \\Hex-Elevated")
-                start_scheduled_task(r"\Hex-Elevated")
+                self.fx.start_scheduled_task(r"\Hex-Elevated")
             st = self._default_state()
             self.state = st
             self._save_state()
@@ -2315,7 +2419,7 @@ class GamingModeEngine:
 
     def reload_config(self) -> dict:
         with self.lock:
-            self.cfg = load_config()
+            self.cfg = self.fx.load_config()
             log("Reloaded config.json")
             return {"ok": True, "config_path": str(CONFIG_FILE)}
 
@@ -2368,7 +2472,7 @@ class GamingModeEngine:
 
         # Resolve game name & merge any matching per-game profile overrides onto global or Light Multitask base
         if resolved is None:
-            resolved = hw.resolve_game_identity_and_profile(games, self.cfg, game_paths=game_paths)
+            resolved = self.fx.hw.resolve_game_identity_and_profile(games, self.cfg, game_paths=game_paths)
         if force_light_multitask:
             global_actions = dict(self.cfg.get("actions") or {})
             mt_actions = dict(hw.LIGHT_MULTITASK_ACTIONS)
@@ -2411,25 +2515,21 @@ class GamingModeEngine:
                     f"-> {auto_gen['archetype']} ({auto_gen['reason']})"
                 )
             if auto_gen.get("appid"):
-                threading.Thread(
-                    target=self._fetch_steam_meta_async_for_appid,
-                    args=(int(auto_gen["appid"]),),
-                    daemon=True,
-                ).start()
+                self.fx.spawn(self._fetch_steam_meta_async_for_appid, int(auto_gen["appid"]))
         act = resolved["actions"]
         tun = resolved["tuning"]
-        procs = snapshot_processes()
-        displays = query_active_displays()
-        apollo_streaming, apollo_reason = is_apollo_actively_streaming(procs, displays)
-        audio_info = inspect_audio_endpoints({"actions": act}) if act.get("switch_audio_to_headphones", True) else {}
+        procs = self.fx.snapshot_processes()
+        displays = self.fx.query_active_displays()
+        apollo_streaming, apollo_reason = self.fx.is_apollo_actively_streaming(procs, displays)
+        audio_info = self.fx.inspect_audio_endpoints({"actions": act}) if act.get("switch_audio_to_headphones", True) else {}
 
-        ram_before = hw.get_ram_info()
+        ram_before = self.fx.hw.get_ram_info()
         nv_before = self.nvml.sample()
 
         has_ext = any(d["is_external"] for d in displays)
 
-        prior_power = get_power_mode()
-        exit_node = get_current_exit_node() if act.get("pause_tailscale_exit_node", False) else ""
+        prior_power = self.fx.get_power_mode()
+        exit_node = self.fx.get_current_exit_node() if act.get("pause_tailscale_exit_node", False) else ""
         hex_running = bool(pids_by_name(procs, {"hex.exe"})) if act.get("pause_hex", True) else False
 
         rec = {
@@ -2491,7 +2591,7 @@ class GamingModeEngine:
         self.state["snapshot"] = rec
         self._save_state()
         # Reset exit-debounce clock AFTER lockdown completes so app shutdown time never eats exit debounce
-        self.last_seen_game_ts = time.monotonic()
+        self.last_seen_game_ts = self.fx.monotonic()
         self.last_display_guard_ts = self.last_seen_game_ts
 
         # 1. Power Mode, Custom EC Limits, Fan Full-Speed, GPU OC, Gaming Locks & VPN Pause
@@ -2502,10 +2602,10 @@ class GamingModeEngine:
             target_power = "godmode"
         rec["power_mode_applied"] = target_power or prior_power
         if target_power and prior_power != target_power:
-            set_power_mode(target_power)
-        apply_ec_tuning(tun, rec, self._save_state)
+            self.fx.set_power_mode(target_power)
+        apply_ec_tuning(tun, rec, self._save_state, fx=self.fx)
 
-        apply_gpu_oc(tun, rec, self._save_state)
+        apply_gpu_oc(tun, rec, self._save_state, fx=self.fx)
 
         if tun.get("lock_vram_p0", False):
             res_p0 = self.nvml.lock_memory_p0()
@@ -2515,21 +2615,21 @@ class GamingModeEngine:
                 log(f"GDDR7 P0 memory clock locked at {res_p0.get('locked_mhz')} MHz base (+OC)")
 
         if tun.get("lock_win_key", False):
-            prior_wk = hw.get_llt_feature("win-key")
+            prior_wk = self.fx.hw.get_llt_feature("win-key")
             if prior_wk and prior_wk != "on":
                 rec["win_key_prior"] = prior_wk
                 self._save_state()
-                hw.set_llt_feature("win-key", "on")
+                self.fx.hw.set_llt_feature("win-key", "on")
         if tun.get("lock_touchpad", False):
-            prior_tp = hw.get_llt_feature("touchpad-lock")
+            prior_tp = self.fx.hw.get_llt_feature("touchpad-lock")
             if prior_tp and prior_tp != "on":
                 rec["touchpad_prior"] = prior_tp
                 self._save_state()
-                hw.set_llt_feature("touchpad-lock", "on")
+                self.fx.hw.set_llt_feature("touchpad-lock", "on")
 
         if exit_node and os.path.exists(TS_EXE):
-            if set_exit_node(""):
-                notify_vpn_change(
+            if self.fx.set_exit_node(""):
+                self.fx.notify_vpn_change(
                     "Game Mode Extreme: VPN exit node paused",
                     f"Traffic leaves without the exit node {exit_node} until gaming mode ends "
                     "(actions.pause_tailscale_exit_node).",
@@ -2543,16 +2643,16 @@ class GamingModeEngine:
             if apollo_streaming:
                 log(f"Display guard: skipping display switch ({apollo_reason})")
             elif has_ext and has_non_ext:
-                rec["prior_display_ccd"] = capture_display_config_snapshot()
-                rec["display_switched_external"] = set_display_external_only()
+                rec["prior_display_ccd"] = self.fx.capture_display_config_snapshot()
+                rec["display_switched_external"] = self.fx.set_display_external_only()
                 self._save_state()
             else:
                 log(f"Display guard: skipping switch (has_ext={has_ext}, has_non_ext={has_non_ext})")
 
         # 3. Hex (~3 GB VRAM)
         if hex_running:
-            run_hidden([gme_paths.SCHTASKS_EXE, "/End", "/TN", r"\Hex-Elevated"], timeout=6)
-            run_hidden([gme_paths.TASKKILL_EXE, "/F", "/IM", "hex.exe"], timeout=6)
+            self.fx.run_hidden([gme_paths.SCHTASKS_EXE, "/End", "/TN", r"\Hex-Elevated"], timeout=6)
+            self.fx.run_hidden([gme_paths.TASKKILL_EXE, "/F", "/IM", "hex.exe"], timeout=6)
             rec["hex_stopped"] = True
             self._save_state()
 
@@ -2560,34 +2660,34 @@ class GamingModeEngine:
         if act.get("stop_apollo", True):
             if apollo_streaming:
                 log(f"Apollo guard: keeping ApolloService alive ({apollo_reason})")
-            elif is_service_running("ApolloService"):
-                rec["apollo_stopped"] = stop_service("ApolloService")
+            elif self.fx.is_service_running("ApolloService"):
+                rec["apollo_stopped"] = self.fx.stop_service("ApolloService")
                 self._save_state()
-                if pids_by_name(snapshot_processes(), {"sunshine.exe"}):
-                    run_hidden([gme_paths.TASKKILL_EXE, "/F", "/IM", "sunshine.exe"], timeout=6)
+                if pids_by_name(self.fx.snapshot_processes(), {"sunshine.exe"}):
+                    self.fx.run_hidden([gme_paths.TASKKILL_EXE, "/F", "/IM", "sunshine.exe"], timeout=6)
 
         # 5. Elevated Tray Tools (via schtasks /End to suppress RestartOnFailure)
         if act.get("stop_warpkm", True):
-            rec["warpkm_stopped"] = stop_scheduled_task_and_exes(r"\WarpKM-Peer", {"warpkmwin.exe"}, procs)
+            rec["warpkm_stopped"] = self.fx.stop_scheduled_task_and_exes(r"\WarpKM-Peer", {"warpkmwin.exe"}, procs)
             self._save_state()
 
         if act.get("stop_keysight", True):
-            rec["keysight_stopped"] = stop_scheduled_task_and_exes(r"\KeySightWin-Tray", {"keysightwin.exe"}, procs)
+            rec["keysight_stopped"] = self.fx.stop_scheduled_task_and_exes(r"\KeySightWin-Tray", {"keysightwin.exe"}, procs)
             self._save_state()
 
         if act.get("stop_desklux", True):
-            rec["desklux_stopped"] = stop_scheduled_task_and_exes(r"\DeskLuxWin-Tray", {"deskluxwin.exe"}, procs)
+            rec["desklux_stopped"] = self.fx.stop_scheduled_task_and_exes(r"\DeskLuxWin-Tray", {"deskluxwin.exe"}, procs)
             self._save_state()
 
         if act.get("stop_pixelwin", True):
-            rec["pixelwin_stopped"] = stop_scheduled_task_and_exes(r"\PixelWin-Tray", {"pixelwin.exe"}, procs)
+            rec["pixelwin_stopped"] = self.fx.stop_scheduled_task_and_exes(r"\PixelWin-Tray", {"pixelwin.exe"}, procs)
             self._save_state()
 
         if not is_multitask and pids_by_name(procs, {"gamemodeextreme.exe"}):
-            run_hidden([gme_paths.TASKKILL_EXE, "/F", "/IM", "GameModeExtreme.exe"], timeout=5)
+            self.fx.run_hidden([gme_paths.TASKKILL_EXE, "/F", "/IM", "GameModeExtreme.exe"], timeout=5)
 
         if act.get("stop_beam", True):
-            rec["beam_stopped"] = stop_scheduled_task_and_exes(r"\BeamWin-Tray", {"beamwin.exe"}, procs)
+            rec["beam_stopped"] = self.fx.stop_scheduled_task_and_exes(r"\BeamWin-Tray", {"beamwin.exe"}, procs)
             self._save_state()
 
         # 5b. Switch default audio output + input to headphone jack (guarded against Apollo remote streaming)
@@ -2604,7 +2704,7 @@ class GamingModeEngine:
                         "default_render": audio_info.get("default_render", {}),
                         "default_capture": audio_info.get("default_capture", {}),
                     }
-                    sw = set_audio_endpoints(out_id, in_id)
+                    sw = self.fx.set_audio_endpoints(out_id, in_id)
                     if sw.get("out_ok") or sw.get("in_ok"):
                         rec["audio_switched_headphones"] = True
                         rec["audio_target_output"] = t_out.get("name", "") if sw.get("out_ok") else ""
@@ -2618,96 +2718,96 @@ class GamingModeEngine:
         if act.get("stop_powertoys", True):
             pt_exes = {info["name"] for info in procs.values() if info["name"].startswith("powertoys")}
             if pt_exes:
-                run_hidden([gme_paths.SCHTASKS_EXE, "/End", "/TN", rf"\PowerToys\Autorun for {USERNAME}"], timeout=6)
-                rec["powertoys_stopped"] = kill_process_tree_by_names(pt_exes, procs)
+                self.fx.run_hidden([gme_paths.SCHTASKS_EXE, "/End", "/TN", rf"\PowerToys\Autorun for {USERNAME}"], timeout=6)
+                rec["powertoys_stopped"] = self.fx.kill_process_tree_by_names(pt_exes, procs)
                 self._save_state()
 
         if act.get("stop_spacewin", True):
-            if pids_by_name(procs, {"spacewin-daemon.exe", "spacewin.exe"}) or is_scheduled_task_running(r"\SpaceWin-Tray"):
+            if pids_by_name(procs, {"spacewin-daemon.exe", "spacewin.exe"}) or self.fx.is_scheduled_task_running(r"\SpaceWin-Tray"):
                 if os.path.exists(SPACEWIN_EXE):
                     # SpaceWin lives in the user profile: ask it to quit at medium integrity, never elevated.
-                    launch_unelevated(SPACEWIN_EXE, f'"{SPACEWIN_EXE}" quit', hide_window=True)
-                    time.sleep(0.3)
-                stop_scheduled_task_and_exes(r"\SpaceWin-Tray", {"spacewin-daemon.exe", "spacewin.exe"}, snapshot_processes())
+                    self.fx.launch_unelevated(SPACEWIN_EXE, f'"{SPACEWIN_EXE}" quit', hide_window=True)
+                    self.fx.sleep(0.3)
+                self.fx.stop_scheduled_task_and_exes(r"\SpaceWin-Tray", {"spacewin-daemon.exe", "spacewin.exe"}, self.fx.snapshot_processes())
                 rec["spacewin_stopped"] = True
                 self._save_state()
 
         if act.get("stop_raycast", True):
             if pids_by_name(procs, {"raycast.exe", "raycast.uiaccess.exe"}):
-                run_hidden([gme_paths.SCHTASKS_EXE, "/End", "/TN", r"\Raycast\Raycast Open at Login"], timeout=6)
-                rec["raycast_stopped"] = kill_process_tree_by_names({"raycast.exe", "raycast.uiaccess.exe"}, procs)
+                self.fx.run_hidden([gme_paths.SCHTASKS_EXE, "/End", "/TN", r"\Raycast\Raycast Open at Login"], timeout=6)
+                rec["raycast_stopped"] = self.fx.kill_process_tree_by_names({"raycast.exe", "raycast.uiaccess.exe"}, procs)
                 self._save_state()
 
         if act.get("stop_1password", True):
             op_exes = {"1password.exe", "1password-browsersupport.exe", "1password-crash-handler.exe"}
             if pids_by_name(procs, op_exes):
-                rec["onepassword_stopped"] = kill_process_tree_by_names(op_exes, procs)
+                rec["onepassword_stopped"] = self.fx.kill_process_tree_by_names(op_exes, procs)
                 self._save_state()
 
         if act.get("stop_beeper", True):
             if pids_by_name(procs, {"beeper.exe"}):
-                rec["beeper_stopped"] = kill_process_tree_by_names(
+                rec["beeper_stopped"] = self.fx.kill_process_tree_by_names(
                     {"beeper.exe"}, procs, graceful_close=True, wait_sec=2.5
                 )
                 self._save_state()
 
         if act.get("stop_chrome", True):
-            c_res = stop_chrome_gracefully(procs)
+            c_res = self.fx.stop_chrome_gracefully(procs)
             rec["chrome_stopped"] = c_res["was_running"]
             rec["chrome_had_visible_windows"] = c_res["had_visible_windows"]
             self._save_state()
 
         # 7. Background Noise & Services
-        if act.get("stop_wsearch", True) and is_service_running("WSearch"):
-            rec["wsearch_stopped"] = stop_service("WSearch")
+        if act.get("stop_wsearch", True) and self.fx.is_service_running("WSearch"):
+            rec["wsearch_stopped"] = self.fx.stop_service("WSearch")
             self._save_state()
 
         if act.get("stop_adb", True) and pids_by_name(procs, {"adb.exe"}):
-            run_hidden([gme_paths.TASKKILL_EXE, "/F", "/IM", "adb.exe"], timeout=6)
+            self.fx.run_hidden([gme_paths.TASKKILL_EXE, "/F", "/IM", "adb.exe"], timeout=6)
             rec["adb_stopped"] = True
             self._save_state()
 
         if act.get("stop_cross_device", True) and pids_by_name(procs, {"crossdeviceresume.exe"}):
-            run_hidden([gme_paths.TASKKILL_EXE, "/F", "/IM", "CrossDeviceResume.exe"], timeout=6)
+            self.fx.run_hidden([gme_paths.TASKKILL_EXE, "/F", "/IM", "CrossDeviceResume.exe"], timeout=6)
             rec["cross_device_stopped"] = True
             self._save_state()
 
         # 8. Antigravity Ecosystem LAST
         if act.get("stop_antigravity", True):
-            if is_scheduled_task_running(r"\Antigravity-Tray"):
-                run_hidden([gme_paths.SCHTASKS_EXE, "/End", "/TN", r"\Antigravity-Tray"], timeout=6)
-            if is_scheduled_task_running(r"\AntigravityPeerMesh"):
-                run_hidden([gme_paths.SCHTASKS_EXE, "/End", "/TN", r"\AntigravityPeerMesh"], timeout=8)
+            if self.fx.is_scheduled_task_running(r"\Antigravity-Tray"):
+                self.fx.run_hidden([gme_paths.SCHTASKS_EXE, "/End", "/TN", r"\Antigravity-Tray"], timeout=6)
+            if self.fx.is_scheduled_task_running(r"\AntigravityPeerMesh"):
+                self.fx.run_hidden([gme_paths.SCHTASKS_EXE, "/End", "/TN", r"\AntigravityPeerMesh"], timeout=8)
                 rec["peermesh_stopped"] = True
                 self._save_state()
-            procs_now = snapshot_processes()
+            procs_now = self.fx.snapshot_processes()
             if pids_by_name(procs_now, {"antigravity.exe"}):
-                rec["antigravity_stopped"] = kill_process_tree_by_names(
+                rec["antigravity_stopped"] = self.fx.kill_process_tree_by_names(
                     {"antigravity.exe"}, procs_now, graceful_close=True, wait_sec=2.5
                 )
                 self._save_state()
 
         # 9. CPU & RAM Optimizations (Arrow Lake E-core launcher offload + Game High Priority + 1-shot Standby RAM purge)
-        procs_after = snapshot_processes()
-        topo = hw.get_core_topology()
+        procs_after = self.fx.snapshot_processes()
+        topo = self.fx.hw.get_core_topology()
         if tun.get("pin_launchers_to_ecores", True) and topo.get("e_mask"):
             launcher_pids = list(pids_by_name(procs_after, {"steam.exe", "steamwebhelper.exe", "epicgameslauncher.exe", "epicwebhelper.exe"}))
             if launcher_pids:
-                rec["ecore_pinned_pids"] = hw.pin_pids_to_mask(launcher_pids, topo["e_mask"])
+                rec["ecore_pinned_pids"] = self.fx.hw.pin_pids_to_mask(launcher_pids, topo["e_mask"])
                 self._save_state()
 
         if tun.get("boost_game_priority", True):
             game_exes = {g.split(":", 1)[-1].lower() for g in games if g.startswith(("path:", "exe:"))}
             if game_exes:
                 gpids = list(pids_by_name(procs_after, game_exes))
-                rec["boosted_game_pids"] = hw.set_process_priority_high(gpids)
+                rec["boosted_game_pids"] = self.fx.hw.set_process_priority_high(gpids)
 
         if tun.get("purge_standby_ram", True):
-            p_res = hw.purge_standby_ram()
+            p_res = self.fx.hw.purge_standby_ram()
             rec["standby_purged_mb"] = p_res.get("freed_mb", 0.0)
 
         # Measure net RAM & VRAM reclaimed & launch Zero-Cost 1 Hz Session Flight Recorder
-        ram_after = hw.get_ram_info()
+        ram_after = self.fx.hw.get_ram_info()
         nv_after = self.nvml.sample()
         ram_freed = max(0.0, round(ram_after["avail_mb"] - ram_before["avail_mb"], 1))
         vram_freed = 0.0
@@ -2719,7 +2819,7 @@ class GamingModeEngine:
         self.state["snapshot"] = rec
         self._save_state()
         # Reset exit-debounce clock AFTER lockdown completes so app shutdown time never eats exit debounce
-        self.last_seen_game_ts = time.monotonic()
+        self.last_seen_game_ts = self.fx.monotonic()
         self.last_display_guard_ts = self.last_seen_game_ts
 
         tel_cfg = self.cfg.get("telemetry") or {}
@@ -2811,7 +2911,7 @@ class GamingModeEngine:
         except Exception as e:
             log(f"WARN stopping the session flight recorder failed: {e!r}")
 
-        restored, failed = restore_from_snapshot(snap, self.cfg, nvml=self.nvml, persist=self._save_state)
+        restored, failed = restore_from_snapshot(snap, self.cfg, nvml=self.nvml, persist=self._save_state, fx=self.fx)
 
         self._save_session_report()
 
@@ -2848,7 +2948,7 @@ class GamingModeEngine:
                 f"(recorded under 'unrestored' in {STATE_FILE})"
             )
             if "vpn" in failed:
-                notify_vpn_change(
+                self.fx.notify_vpn_change(
                     "Game Mode Extreme: VPN exit node NOT restored",
                     f"Could not re-enable the exit node {snap.get('exit_node', '')}; set it again in Tailscale. "
                     "The daemon retries at its next start.",
@@ -2885,7 +2985,7 @@ class GamingModeEngine:
         }
 
     def _delayed_lockdown(self, games: list, source: str, delay_sec: float, game_paths: dict = None, force_full_lockdown: bool = False):
-        time.sleep(delay_sec)
+        self.fx.sleep(delay_sec)
         with self.lock:
             self._enter_lockdown(games, source=source, game_paths=game_paths, force_full_lockdown=force_full_lockdown)
 
@@ -2893,12 +2993,12 @@ class GamingModeEngine:
     def handle_command(self, raw_cmd: str) -> dict:
         cmd = (raw_cmd or "").strip().lower()
         with self.lock:
-            procs = snapshot_processes()
-            games, game_paths = detect_active_games_detailed(procs, self.cfg)
+            procs = self.fx.snapshot_processes()
+            games, game_paths = self.fx.detect_active_games_detailed(procs, self.cfg)
             # Only the bypass list is needed here, and that comes from explicit profiles alone (auto
             # profiles never set skip_lockdown), so never fingerprint a game's folder per command.
             resolved_now = (
-                hw.resolve_game_identity_and_profile(games, self.cfg, game_paths=game_paths, allow_auto_classify=False)
+                self.fx.hw.resolve_game_identity_and_profile(games, self.cfg, game_paths=game_paths, allow_auto_classify=False)
                 if games
                 else None
             )
@@ -2909,8 +3009,8 @@ class GamingModeEngine:
             cur_state = ("multitask" if is_multitask_active else "lockdown") if is_active else "off"
 
             if cmd in ("status", ""):
-                displays = query_active_displays()
-                apollo_s, apollo_r = is_apollo_actively_streaming(procs, displays)
+                displays = self.fx.query_active_displays()
+                apollo_s, apollo_r = self.fx.is_apollo_actively_streaming(procs, displays)
                 return {
                     "ok": True,
                     "version": 2,
@@ -2933,17 +3033,17 @@ class GamingModeEngine:
                     "snapshot": snap,
                     "restore_attempts": int(self.state.get("restore_attempts", 0) or 0),
                     "unrestored": self.state.get("unrestored") or {},
-                    "uptime_sec": round(time.monotonic() - self.started_at, 1),
+                    "uptime_sec": round(self.fx.monotonic() - self.started_at, 1),
                 }
 
             if cmd in ("dry-run", "inspect"):
                 act = self.cfg.get("actions", {})
-                displays = query_active_displays()
-                apollo_s, apollo_r = is_apollo_actively_streaming(procs, displays)
-                audio = inspect_audio_endpoints(self.cfg, max_age_sec=AUDIO_INSPECT_CACHE_SEC)
+                displays = self.fx.query_active_displays()
+                apollo_s, apollo_r = self.fx.is_apollo_actively_streaming(procs, displays)
+                audio = self.fx.inspect_audio_endpoints(self.cfg, max_age_sec=AUDIO_INSPECT_CACHE_SEC)
                 has_ext = any(d["is_external"] for d in displays)
-                cur_power = get_power_mode()
-                cur_en = get_current_exit_node()
+                cur_power = self.fx.get_power_mode()
+                cur_en = self.fx.get_current_exit_node()
 
                 profs = self.cfg.get("profiles") or {}
                 mt_names = sorted(
@@ -2986,7 +3086,7 @@ class GamingModeEngine:
                         would_stop.append(f"Audio Input : '{cur_in}' -> '{t_in.get('name')}' (restores on exit)")
                     else:
                         would_stop.append("Audio Input : Headphone jack mic not plugged in (will skip)")
-                if act.get("stop_apollo", True) and is_service_running("ApolloService") and not apollo_s:
+                if act.get("stop_apollo", True) and self.fx.is_service_running("ApolloService") and not apollo_s:
                     would_stop.append("ApolloService (sunshine.exe)")
                 if act.get("pause_hex", True) and pids_by_name(procs, {"hex.exe"}):
                     would_stop.append("Hex (\\Hex-Elevated, +3 GB VRAM)")
@@ -3004,7 +3104,7 @@ class GamingModeEngine:
                     ag_roots = pids_by_name(procs, {"antigravity.exe"})
                     ag_tree = collect_descendants(procs, ag_roots)
                     would_stop.append(f"Antigravity.exe + {len(ag_tree) - len(ag_roots)} child MCP/LS procs")
-                if act.get("stop_antigravity", True) and is_scheduled_task_running(r"\AntigravityPeerMesh"):
+                if act.get("stop_antigravity", True) and self.fx.is_scheduled_task_running(r"\AntigravityPeerMesh"):
                     would_stop.append("AntigravityPeerMesh (peer_daemon.py)")
                 pt_cnt = len([1 for p in procs.values() if p["name"].startswith("powertoys")])
                 if act.get("stop_powertoys", True) and pt_cnt:
@@ -3020,11 +3120,11 @@ class GamingModeEngine:
                     would_stop.append(f"Beeper Desktop ({b_cnt} Electron procs, ~1 GB RAM + GPU)")
                 if act.get("stop_chrome", True) and pids_by_name(procs, {"chrome.exe"}):
                     vis = [
-                        h for h in enum_windows_for_pids(pids_by_name(procs, {"chrome.exe"}), True, "Chrome_WidgetWin_1")
-                        if user32.GetWindowTextLengthW(h) > 0
+                        h for h in self.fx.enum_windows_for_pids(pids_by_name(procs, {"chrome.exe"}), True, "Chrome_WidgetWin_1")
+                        if self.fx.window_text_length(h) > 0
                     ]
                     would_stop.append(f"Google Chrome ({len(pids_by_name(procs, {'chrome.exe'}))} procs, {len(vis)} visible windows -> session saved)")
-                if act.get("stop_wsearch", True) and is_service_running("WSearch"):
+                if act.get("stop_wsearch", True) and self.fx.is_service_running("WSearch"):
                     would_stop.append("WSearch (Windows Search service)")
                 if act.get("stop_adb", True) and pids_by_name(procs, {"adb.exe"}):
                     would_stop.append("adb.exe")
@@ -3048,16 +3148,16 @@ class GamingModeEngine:
                 return self.reload_config()
 
             if cmd == "validate-display":
-                return validate_display_isolation()
+                return self.fx.validate_display_isolation()
 
             if cmd == "telemetry":
                 nv = self.nvml.sample()
-                wmi = hw.read_wmi_sensors()
-                ram = hw.get_ram_info()
-                topo = hw.get_core_topology()
-                oc = hw.get_gpu_oc()
+                wmi = self.fx.hw.read_wmi_sensors()
+                ram = self.fx.hw.get_ram_info()
+                topo = self.fx.hw.get_core_topology()
+                oc = self.fx.hw.get_gpu_oc()
                 cpu_det = self.cpu_sampler.sample_detailed()
-                pm_bin = hw.find_presentmon_exe()
+                pm_bin = self.fx.hw.find_presentmon_exe()
                 return {
                     "ok": True,
                     "nvml": nv,
@@ -3067,13 +3167,13 @@ class GamingModeEngine:
                     "cpu_detailed": cpu_det,
                     "cpu_topology": topo,
                     "gpu_oc": oc,
-                    "power_mode": get_power_mode(),
+                    "power_mode": self.fx.get_power_mode(),
                     "presentmon_available": bool(pm_bin),
                     "presentmon_exe": pm_bin,
                 }
 
             if cmd == "sessions":
-                saved_list = hw.list_saved_sessions(limit=25)
+                saved_list = self.fx.hw.list_saved_sessions(limit=25)
                 live_rep = self.recorder.get_live_report()
                 if live_rep:
                     saved_list = [live_rep] + saved_list
@@ -3085,7 +3185,7 @@ class GamingModeEngine:
                 return {"ok": bool(path), "path": path}
 
             if cmd == "games-catalog":
-                return {"ok": True, "games": hw.discover_installed_games()}
+                return {"ok": True, "games": self.fx.hw.discover_installed_games()}
 
             if cmd in ("auto-classify", "rescan-auto"):
                 # Starts one background scan and returns at once; poll `auto-classify-status` for the result.
@@ -3097,7 +3197,7 @@ class GamingModeEngine:
                 return self.auto_classify_status()
 
             if cmd == "classify-preview":
-                catalog = hw.discover_installed_games(use_cache=False)
+                catalog = self.fx.hw.discover_installed_games(use_cache=False)
                 profs = self.cfg.get("profiles") or {}
                 items = []
                 for g in catalog:
@@ -3122,12 +3222,12 @@ class GamingModeEngine:
                 return {"ok": True, "games": items}
 
             if cmd == "purge-ram":
-                res = hw.purge_standby_ram()
+                res = self.fx.hw.purge_standby_ram()
                 log(f"Manual Standby RAM purge: freed={res.get('freed_mb')} MB (status={res.get('ntstatus')})")
                 return res
 
             if cmd == "gpu-oc-get":
-                return hw.get_gpu_oc()
+                return self.fx.hw.get_gpu_oc()
 
             if cmd.startswith("gpu-oc-set "):
                 parts = cmd.split()
@@ -3136,7 +3236,7 @@ class GamingModeEngine:
                         c_mhz = int(parts[1])
                         m_mhz = int(parts[2])
                         v_cap = int(parts[3]) if len(parts) >= 4 else 0
-                        res = hw.set_gpu_oc(c_mhz, m_mhz, v_cap)
+                        res = self.fx.hw.set_gpu_oc(c_mhz, m_mhz, v_cap)
                         log(f"Manual GPU OC set ({c_mhz:+d}/{m_mhz:+d} MHz @ {v_cap} mV) -> {res}")
                         return res
                     except Exception as e:
@@ -3146,7 +3246,7 @@ class GamingModeEngine:
             if cmd.startswith("fan-fullspeed "):
                 parts = cmd.split()
                 val = parts[1] in ("1", "on", "true")
-                res = hw.set_fan_fullspeed(val)
+                res = self.fx.hw.set_fan_fullspeed(val)
                 if self.state.get("active") and isinstance(self.state.get("snapshot"), dict):
                     snap = self.state["snapshot"]
                     # Only undo at exit what this session turned on: not a fan that was already at full speed.
@@ -3173,11 +3273,7 @@ class GamingModeEngine:
                 if cmd == "lockdown --sync":
                     self._enter_lockdown(games, source="manual", game_paths=game_paths, force_full_lockdown=True)
                     return {"ok": True, "state": "lockdown", "message": "Gaming Mode LOCKDOWN ON (PG32UCDP Only + All Desktop Apps Paused)"}
-                threading.Thread(
-                    target=self._delayed_lockdown,
-                    args=(games, "manual", 0.45, game_paths, True),
-                    daemon=True,
-                ).start()
+                self.fx.spawn(self._delayed_lockdown, games, "manual", 0.45, game_paths, True)
                 return {"ok": True, "state": "lockdown", "scheduled": True, "message": "Gaming Mode LOCKDOWN engaging (PG32UCDP Only + Pausing Desktop Apps)..."}
 
             if cmd.startswith("light-multitask"):
@@ -3233,11 +3329,7 @@ class GamingModeEngine:
                     return {"ok": True, "state": "off", "message": "Gaming Mode OFF -- Full Desktop Restored"}
                 else:
                     self.manual_suppressed = False
-                    threading.Thread(
-                        target=self._delayed_lockdown,
-                        args=(games, "manual", 0.45, game_paths, True),
-                        daemon=True,
-                    ).start()
+                    self.fx.spawn(self._delayed_lockdown, games, "manual", 0.45, game_paths, True)
                     return {"ok": True, "state": "lockdown", "scheduled": True, "message": "Gaming Mode LOCKDOWN engaging (PG32UCDP Only + Pausing Desktop Apps)..."}
 
             return {"ok": False, "error": f"Unknown command: {cmd!r}"}
@@ -3245,9 +3337,9 @@ class GamingModeEngine:
     # --- Automatic Watcher Tick (Game-Only, Profile-Tiered: Bypass / Light Multitask / Full Lockdown) ---
     def tick(self):
         with self.lock:
-            now = time.monotonic()
-            procs = snapshot_processes()
-            raw_games, game_paths = detect_active_games_detailed(procs, self.cfg)
+            now = self.fx.monotonic()
+            procs = self.fx.snapshot_processes()
+            raw_games, game_paths = self.fx.detect_active_games_detailed(procs, self.cfg)
             is_active = bool(self.state.get("active"))
             source = self.state.get("source", "")
             # Auto-classify unprofiled games only when this tick can act on the result: with auto-trigger
@@ -3259,7 +3351,7 @@ class GamingModeEngine:
                 and not (source == "manual" and is_active)
             )
             resolved = (
-                hw.resolve_game_identity_and_profile(
+                self.fx.hw.resolve_game_identity_and_profile(
                     raw_games, self.cfg, game_paths=game_paths, allow_auto_classify=allow_auto_classify
                 )
                 if raw_games
@@ -3317,7 +3409,7 @@ class GamingModeEngine:
                     if (now - self.game_first_seen_ts) >= game_confirm:
                         self._enter_lockdown(trigger_games, source="auto", game_paths=game_paths, resolved=resolved)
                         if not resolved.get("multitask_mode", False):
-                            self.last_seen_lockdown_game_ts = time.monotonic()
+                            self.last_seen_lockdown_game_ts = self.fx.monotonic()
                     return
 
                 # Currently active in auto mode: handle Light Multitask <-> Full Lockdown transitions seamlessly!
@@ -3326,7 +3418,7 @@ class GamingModeEngine:
                         log(f"Heavy game detected ({resolved['game_name']}) during Light Multitask -- upgrading to Full Lockdown")
                         self._exit_lockdown("upgrading to full lockdown")
                         self._enter_lockdown(trigger_games, source="auto", game_paths=game_paths, resolved=resolved)
-                        self.last_seen_lockdown_game_ts = time.monotonic()
+                        self.last_seen_lockdown_game_ts = self.fx.monotonic()
                         self.lockdown_upgrade_first_seen_ts = 0.0
                     return
 
@@ -3352,12 +3444,12 @@ class GamingModeEngine:
                 # built-in OLED mid-session, automatically re-isolate PG32UCDP within 4s.
                 if snap.get("display_switched_external") and (now - self.last_display_guard_ts) >= 4.0:
                     self.last_display_guard_ts = now
-                    cur_disp = query_active_displays()
+                    cur_disp = self.fx.query_active_displays()
                     if any(d["is_external"] for d in cur_disp) and any(d["is_internal"] or d["is_virtual"] for d in cur_disp):
-                        apollo_s, _ = is_apollo_actively_streaming(procs, cur_disp)
+                        apollo_s, _ = self.fx.is_apollo_actively_streaming(procs, cur_disp)
                         if not apollo_s:
                             log("Display isolation guard: secondary/internal display woke mid-lockdown -- re-isolating PG32UCDP")
-                            set_display_external_only()
+                            self.fx.set_display_external_only()
                 return
 
             # No triggerable game running -- auto-restore after exit debounce
