@@ -233,6 +233,29 @@ if ($cmd -in @("auto-classify", "rescan-auto")) {
         Write-Output "Auto-Classify is currently disabled in config.json."
         exit 0
     }
+    # The daemon scans in the background and answers at once; poll until the requested scan has finished.
+    if ($obj.PSObject.Properties["scan_id"]) {
+        $scanId = [int]$obj.scan_id
+        Write-Output "Auto-Classify scan running in the background..."
+        $deadline = (Get-Date).AddMinutes(10)
+        $done = $null
+        while ((Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 1000
+            try {
+                $st = (Invoke-GamingPipe -command "auto-classify-status" -timeoutMs 2000) | ConvertFrom-Json
+            } catch { continue }
+            if ($st.last_scan -and [int]$st.last_scan.scan_id -ge $scanId) { $done = $st.last_scan; break }
+        }
+        if (-not $done) {
+            Write-Output "Auto-Classify scan is still running; check again later with 'gaming-mode auto-classify'."
+            exit 0
+        }
+        if (-not $done.ok) {
+            Write-Error ("Auto-Classify scan failed: " + $done.error)
+            exit 1
+        }
+        $obj = $done
+    }
     if (-not $obj.updated -or $obj.updated.Count -eq 0) {
         Write-Output "Auto-Classify scan complete: all installed games are already up to date (Steam metadata refresh queued in background)."
         exit 0

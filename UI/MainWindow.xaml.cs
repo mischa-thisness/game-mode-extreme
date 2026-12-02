@@ -1073,13 +1073,49 @@ public partial class MainWindow : Window
                 return;
             }
             int updatedCount = 0;
+            int scanId = -1;
             try
             {
                 using var doc = JsonDocument.Parse(raw);
                 if (doc.RootElement.TryGetProperty("updated_count", out var uc))
                     updatedCount = uc.GetInt32();
+                if (doc.RootElement.TryGetProperty("scan_id", out var sid) && sid.ValueKind == JsonValueKind.Number)
+                    scanId = sid.GetInt32();
             }
             catch { }
+
+            // The daemon scans in the background and answers at once; poll until this scan has finished.
+            if (scanId >= 0)
+            {
+                bool finished = false;
+                var deadline = DateTime.UtcNow.AddMinutes(5);
+                while (!finished && DateTime.UtcNow < deadline)
+                {
+                    await Task.Delay(1000);
+                    var (sok, sraw, _) = await DaemonClient.SendCommandAsync("auto-classify-status", 3000);
+                    if (!sok) continue;
+                    try
+                    {
+                        using var sdoc = JsonDocument.Parse(sraw);
+                        if (sdoc.RootElement.TryGetProperty("last_scan", out var last)
+                            && last.ValueKind == JsonValueKind.Object
+                            && last.TryGetProperty("scan_id", out var lid)
+                            && lid.ValueKind == JsonValueKind.Number
+                            && lid.GetInt32() >= scanId)
+                        {
+                            finished = true;
+                            if (last.TryGetProperty("updated_count", out var luc) && luc.ValueKind == JsonValueKind.Number)
+                                updatedCount = luc.GetInt32();
+                        }
+                    }
+                    catch { }
+                }
+                if (!finished)
+                {
+                    FooterSyncText.Text = "Auto-classify scan is still running in the background";
+                    return;
+                }
+            }
 
             if (GamingModeConfig.TryLoad(out var fresh, out _)) AdoptConfig(fresh);
             int idx = LstInstalledGames.SelectedIndex;

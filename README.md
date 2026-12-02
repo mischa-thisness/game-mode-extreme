@@ -188,6 +188,8 @@ See [mcp/README.md](mcp/README.md) for full schemas, remote Bearer auth, and sel
    - **Full Extreme:** Install size **≥ 10 GB**, OR exact heavy binary markers (`nvngx_dlss*.dll`, `sl.dlss*.dll`, `amd_fidelityfx*.dll`, `ffx_fsr*.dll`, `libxess*.dll`, `nvrtum64.dll`, `sl.reflex.dll`, `*-Win64-Shipping.exe`, `EasyAntiCheat*`, `BEService.exe`, `battleye.dll`, `vgc.exe`), OR DirectStorage (`dstorage.dll` / `dstoragecore.dll`) at **≥ 1.5 GB**.
    - **Light Multitask:** Install size **≤ 4 GB** with zero heavy markers (unless cached Steam metadata indicates a high-tier GPU requirement). Detects LÖVE2D, Godot `.pck`, GameMaker, RPG Maker, Ren'Py, Unity, FNA/MonoGame, and Java/LWJGL.
    - **Borderline (4–10 GB) or unknown size:** Uses cached Layer 2 Steam metadata if available; otherwise defaults **safe-first to Light Multitask**.
+   - **Fingerprint cache:** Each install folder is walked once; the result is kept in `%USERPROFILE%\.local\state\gaming-mode\fingerprint_cache.json`, keyed by install path and validated against Steam `SizeOnDisk`/`buildid` and the folder's modification time, so unchanged games are never re-walked.
+   - **Background scan:** The daemon rescans the catalog only when a Steam `appmanifest_*.acf` or Epic install folder appears, disappears or changes (checked every minute from a directory listing), plus a safety-net rescan every 30 minutes, and **never while a lockdown is active**. Fingerprinting runs outside the engine lock, so game detection and the pipe are never stalled by a scan.
 2. **Layer 2 — Async Background Steam Store Metadata Cache (Zero Launch Blocking):**
    - Queries Steam's public `store.steampowered.com/api/appdetails` once per uncached AppID (30-day TTL) in a background thread and caches `min_gpu_tier`, `min_ram_gb`, genres, and categories in `%USERPROFILE%\.local\state\gaming-mode\steam_meta_cache.json`.
 3. **Layer 3 — Closed-Loop Post-Session Telemetry + Windows 11 Toast:**
@@ -295,7 +297,7 @@ Add `%ProgramFiles%\GameModeExtreme` to your `PATH`, then use the UI, CLI, or MC
 gaming-mode ui                 # Open native Windows 11 Control Center
 gaming-mode status             # Live state (OFF / MULTITASK / LOCKDOWN), games & displays
 gaming-mode dry-run            # Preview what Full Lockdown & Light Multitask will do (no changes)
-gaming-mode auto-classify      # Run 3-Layer Auto-Classifier across unprofiled installed games
+gaming-mode auto-classify      # Run 3-Layer Auto-Classifier across unprofiled installed games (background scan; the CLI waits for the result)
 gaming-mode classify-preview   # Preview heuristic classifications across your library (read-only)
 gaming-mode telemetry          # Live NVML GPU, CPU/EC fans, RAM & GPU OC readout
 gaming-mode sessions           # List recorded sessions & bottleneck diagnoses

@@ -13,7 +13,7 @@ Read [README.md](README.md) and [mcp/README.md](mcp/README.md) for architecture,
   - **AI / MCP (`mcp/game_mode_extreme_mcp.py`, `mcp/README.md`, `skills/game-mode-extreme/SKILL.md`, `llms.txt`):** Universal zero-dependency Python 3.12+ stdio & `--http` MCP server with full offline/IPC fallback, `--print-config`, and isolated `--self-test`.
 - **Runtime Paths (Never Commit):**
   - Config: `%USERPROFILE%\.config\gaming-mode\config.json` (template: `config/config.example.json`)
-  - State & Telemetry: `%USERPROFILE%\.local\state\gaming-mode\` (`watcher.log`, `active_live_session.json`, `steam_meta_cache.json`, `sessions/*.json`)
+  - State & Telemetry: `%USERPROFILE%\.local\state\gaming-mode\` (`watcher.log`, `active_live_session.json`, `steam_meta_cache.json`, `fingerprint_cache.json`, `sessions/*.json`)
   - Deployed Scripts: `%ProgramFiles%\GameModeExtreme\` (admin-only; deployed by `scripts/install.ps1` / `scripts/sync-daemon.ps1` from an elevated shell). The elevated daemon must never execute or import anything from a user-writable location; The repo is the only source of truth (`sync-daemon.ps1` is deploy-only; `scripts/dev-run.ps1` runs the watcher from the checkout); never copy installed files or a live `config.json` back into tracked files. Use `daemon/gme_paths.py` for helper and tool paths, and write into the user-owned config/state folders only through `daemon/gme_safe_io.py`.
 - **Build & Test Commands:**
   - `dotnet build GameModeExtremeWin.csproj -c Release`

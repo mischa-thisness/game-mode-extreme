@@ -86,6 +86,10 @@ AUDIO_HELPER_PS1 = gme_paths.AUDIO_HELPER_PS1
 CREATE_NO_WINDOW = 0x08000000
 CREATE_NEW_PROCESS_GROUP = 0x00000200
 
+# Background auto-classify: cheap change check (directory listing only) and a slow safety-net rescan.
+AUTO_CLASSIFY_POLL_SEC = 60.0
+AUTO_CLASSIFY_FALLBACK_SEC = 1800.0
+
 DEFAULT_CONFIG = {
     "version": 2,
     "mode": "game_only_lockdown",
@@ -1867,6 +1871,14 @@ def restore_from_snapshot(snap: dict, cfg: dict, *, nvml=None, persist=None, aft
 class GamingModeEngine:
     def __init__(self):
         self.lock = threading.RLock()
+        # Auto-classify scans: one at a time (mutex), and the state of the last requested scan for
+        # `auto-classify-status`. Neither is the engine lock, so a scan never stalls tick() or the pipe.
+        self._auto_scan_mutex = threading.Lock()
+        self._auto_scan_state_lock = threading.Lock()
+        self._auto_scan_running = False
+        self._auto_scan_steam_running = False
+        self._auto_scan_seq = 0
+        self._auto_scan_last = None
         self.cfg = load_config()
         self.boot_epoch = get_boot_epoch()
         self.boot_id = get_boot_id()
@@ -1904,15 +1916,78 @@ class GamingModeEngine:
         threading.Thread(target=self._background_auto_classify_loop, daemon=True).start()
 
     def _background_auto_classify_loop(self):
+        """
+        Rescans the installed catalog when the set of Steam appmanifests / Epic folders changes (checked
+        every AUTO_CLASSIFY_POLL_SEC with a directory listing only), plus a slow safety-net rescan every
+        AUTO_CLASSIFY_FALLBACK_SEC. Never scans while a lockdown is active: the scan waits for the session
+        to end. Unchanged games cost one stat() thanks to the persistent fingerprint cache.
+        """
         time.sleep(3.0)
+        last_sig = None
+        last_scan = 0.0
         while True:
             try:
                 ac = auto_clf.get_auto_cfg(self.cfg)
-                if ac.get("enabled", True):
-                    self.scan_and_auto_classify_catalog(fetch_steam=bool(ac.get("fetch_steam_metadata", True)))
+                if ac.get("enabled", True) and not self.state.get("active"):
+                    sig = hw.installed_catalog_signature()
+                    now = time.monotonic()
+                    if sig != last_sig or last_scan == 0.0 or (now - last_scan) >= AUTO_CLASSIFY_FALLBACK_SEC:
+                        self.scan_and_auto_classify_catalog(
+                            fetch_steam=bool(ac.get("fetch_steam_metadata", True)), skip_if_active=True
+                        )
+                        last_sig = sig
+                        last_scan = time.monotonic()
             except Exception as e:
                 log(f"WARN background auto-classify failed: {e}")
-            time.sleep(1800.0)
+            time.sleep(AUTO_CLASSIFY_POLL_SEC)
+
+    def start_auto_classify_scan(self) -> dict:
+        """
+        Starts one requested catalog scan in the background and returns at once (the pipe and tick() are
+        never held for a disk walk). Pass 1 is offline (Layer 1 + cached Layer 2) and its result is
+        published for `auto-classify-status`; pass 2 then refreshes uncached Steam metadata if enabled.
+        """
+        with self._auto_scan_state_lock:
+            if self._auto_scan_running:
+                return {"ok": True, "enabled": True, "started": False, "running": True, "scan_id": self._auto_scan_seq}
+            self._auto_scan_running = True
+            self._auto_scan_seq += 1
+            scan_id = self._auto_scan_seq
+        threading.Thread(target=self._run_requested_auto_classify_scan, args=(scan_id,), daemon=True).start()
+        return {"ok": True, "enabled": True, "started": True, "running": True, "scan_id": scan_id}
+
+    def _run_requested_auto_classify_scan(self, scan_id: int):
+        try:
+            res = self.scan_and_auto_classify_catalog(fetch_steam=False)
+        except Exception as e:
+            log(f"WARN requested auto-classify failed: {e}")
+            res = {"ok": False, "error": str(e), "updated_count": 0, "updated": []}
+        ac = auto_clf.get_auto_cfg(self.cfg)
+        want_steam = bool(res.get("ok") and ac.get("enabled", True) and ac.get("fetch_steam_metadata", True))
+        with self._auto_scan_state_lock:
+            self._auto_scan_last = dict(res, scan_id=scan_id, finished_at=time.time())
+            self._auto_scan_running = False
+            self._auto_scan_steam_running = want_steam
+        if not want_steam:
+            return
+        try:
+            self.scan_and_auto_classify_catalog(fetch_steam=True)
+        except Exception as e:
+            log(f"WARN auto-classify Steam metadata refresh failed: {e}")
+        finally:
+            with self._auto_scan_state_lock:
+                self._auto_scan_steam_running = False
+
+    def auto_classify_status(self) -> dict:
+        with self._auto_scan_state_lock:
+            return {
+                "ok": True,
+                "enabled": bool(auto_clf.get_auto_cfg(self.cfg).get("enabled", True)),
+                "running": self._auto_scan_running,
+                "steam_refresh_running": self._auto_scan_steam_running,
+                "scan_id": self._auto_scan_seq,
+                "last_scan": dict(self._auto_scan_last) if self._auto_scan_last else None,
+            }
 
     def _fetch_steam_meta_async_for_appid(self, appid: int):
         if not appid or int(appid) <= 0:
@@ -1927,16 +2002,24 @@ class GamingModeEngine:
         except Exception as e:
             log(f"WARN async Steam meta fetch for {appid} failed: {e}")
 
-    def scan_and_auto_classify_catalog(self, fetch_steam: bool = True, only_appid: int = 0) -> dict:
+    def scan_and_auto_classify_catalog(self, fetch_steam: bool = True, only_appid: int = 0, skip_if_active: bool = False) -> dict:
         """
         Scans installed Steam/Epic games and auto-classifies any unprofiled game
         (or updates auto_classified profiles that have not yet been telemetry-verified).
         NEVER overwrites manual user profiles (`auto_classified != True`).
+        Disk fingerprinting and Steam fetches run outside the engine lock; the lock is taken only to
+        snapshot the config and to merge + persist the results. Scans are serialised by a separate mutex.
         """
+        with self._auto_scan_mutex:
+            return self._scan_and_auto_classify_catalog_locked(fetch_steam, only_appid, skip_if_active)
+
+    def _scan_and_auto_classify_catalog_locked(self, fetch_steam: bool, only_appid: int, skip_if_active: bool) -> dict:
         with self.lock:
             ac = auto_clf.get_auto_cfg(self.cfg)
             if not ac.get("enabled", True):
                 return {"ok": True, "enabled": False, "updated_count": 0, "updated": []}
+            if skip_if_active and self.state.get("active"):
+                return {"ok": True, "enabled": True, "skipped": "lockdown_active", "updated_count": 0, "updated": []}
             profiles_snap = dict(self.cfg.get("profiles") or {})
 
         catalog = hw.discover_installed_games(use_cache=False)
@@ -1965,6 +2048,18 @@ class GamingModeEngine:
                             fetched_meta[appid] = m
                         time.sleep(0.35)
 
+        # Classify (disk fingerprint, cached per install path + build) without holding the engine lock.
+        classify_cfg = {"auto_classify": dict(ac)}
+        results = {}
+        for g in candidates:
+            appid = int(g.get("appid") or 0)
+            meta = fetched_meta.get(appid) if appid > 0 else None
+            try:
+                results[g["key"]] = auto_clf.classify_game(g, classify_cfg, steam_meta=meta, persist_fingerprint=False)
+            except Exception as e:
+                log(f"WARN auto-classify of {g.get('name')!r} failed: {e}")
+        auto_clf.flush_fingerprint_cache()
+
         updated = []
         with self.lock:
             # Decide against the file as it is now, so a profile the user or an agent saved since the last
@@ -1980,9 +2075,9 @@ class GamingModeEngine:
                     continue
                 if isinstance(existing, dict) and int(existing.get("auto_layer", 0) or 0) >= 3:
                     continue
-                appid = int(g.get("appid") or 0)
-                meta = fetched_meta.get(appid) if appid > 0 else None
-                res = auto_clf.classify_game(g, self.cfg, steam_meta=meta)
+                res = results.get(key)
+                if res is None:
+                    continue
                 new_prof = res["profile"]
 
                 changed = (
@@ -2980,16 +3075,13 @@ class GamingModeEngine:
                 return {"ok": True, "games": hw.discover_installed_games()}
 
             if cmd in ("auto-classify", "rescan-auto"):
-                # Run fast offline Layer 1 (+ cached Layer 2) synchronously, then refresh uncached Steam metadata in background
-                res = self.scan_and_auto_classify_catalog(fetch_steam=False)
-                ac = auto_clf.get_auto_cfg(self.cfg)
-                if ac.get("enabled", True) and ac.get("fetch_steam_metadata", True):
-                    threading.Thread(
-                        target=self.scan_and_auto_classify_catalog,
-                        kwargs={"fetch_steam": True},
-                        daemon=True,
-                    ).start()
-                return res
+                # Starts one background scan and returns at once; poll `auto-classify-status` for the result.
+                if not auto_clf.get_auto_cfg(self.cfg).get("enabled", True):
+                    return {"ok": True, "enabled": False, "started": False, "running": False, "updated_count": 0, "updated": []}
+                return self.start_auto_classify_scan()
+
+            if cmd == "auto-classify-status":
+                return self.auto_classify_status()
 
             if cmd == "classify-preview":
                 catalog = hw.discover_installed_games(use_cache=False)

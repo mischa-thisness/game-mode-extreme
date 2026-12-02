@@ -39,6 +39,9 @@ import gme_safe_io as safe_io
 USERPROFILE = Path(os.environ.get("USERPROFILE") or str(Path.home()))
 STATE_DIR = USERPROFILE / ".local" / "state" / "gaming-mode"
 STEAM_META_CACHE_FILE = STATE_DIR / "steam_meta_cache.json"
+FINGERPRINT_CACHE_FILE = STATE_DIR / "fingerprint_cache.json"
+FINGERPRINT_CACHE_VERSION = 1
+FINGERPRINT_CACHE_MAX_ENTRIES = 2000
 CREATE_NO_WINDOW = 0x08000000
 
 DEFAULT_AUTO_CLASSIFY_CONFIG = {
@@ -80,6 +83,10 @@ HEAVY_GENRE_KEYWORDS = {
 _meta_lock = threading.RLock()
 _meta_cache = None
 
+_fp_lock = threading.RLock()
+_fp_cache = None
+_fp_dirty = False
+
 
 def get_auto_cfg(cfg: dict) -> dict:
     out = dict(DEFAULT_AUTO_CLASSIFY_CONFIG)
@@ -93,7 +100,119 @@ def get_auto_cfg(cfg: dict) -> dict:
 # Layer 1: Instant Offline Static Disk & Binary Fingerprint (< 5 ms)
 # ---------------------------------------------------------------------------
 
-def fingerprint_game_on_disk(install_path: str = "", size_bytes: int = 0, heavy_min_gb: float = 10.0) -> dict:
+def _norm_install_path(install_path: str) -> str:
+    return os.path.normcase(os.path.normpath(str(install_path))).rstrip("\\/")
+
+
+def _load_fingerprint_cache() -> dict:
+    global _fp_cache
+    with _fp_lock:
+        if _fp_cache is not None:
+            return _fp_cache
+        entries = {}
+        try:
+            if FINGERPRINT_CACHE_FILE.exists():
+                raw = json.loads(FINGERPRINT_CACHE_FILE.read_text(encoding="utf-8-sig"))
+                if (
+                    isinstance(raw, dict)
+                    and raw.get("version") == FINGERPRINT_CACHE_VERSION
+                    and isinstance(raw.get("entries"), dict)
+                ):
+                    entries = {k: v for k, v in raw["entries"].items() if isinstance(v, dict)}
+        except Exception:
+            entries = {}
+        _fp_cache = entries
+        return _fp_cache
+
+
+def flush_fingerprint_cache() -> None:
+    """Writes the fingerprint cache to disk if it changed since the last write (atomic replace)."""
+    global _fp_dirty
+    with _fp_lock:
+        if not _fp_dirty or _fp_cache is None:
+            return
+        entries = _fp_cache
+        if len(entries) > FINGERPRINT_CACHE_MAX_ENTRIES:
+            keep = sorted(entries.items(), key=lambda kv: float(kv[1].get("ts", 0.0) or 0.0), reverse=True)
+            entries = dict(keep[:FINGERPRINT_CACHE_MAX_ENTRIES])
+            _fp_cache.clear()
+            _fp_cache.update(entries)
+        try:
+            safe_io.ensure_dir(STATE_DIR)
+            safe_io.write_text_atomic(
+                FINGERPRINT_CACHE_FILE,
+                json.dumps({"version": FINGERPRINT_CACHE_VERSION, "entries": entries}, indent=1, ensure_ascii=False),
+            )
+            _fp_dirty = False
+        except Exception:
+            pass
+
+
+def _fingerprint_signature(install_path: str, size_bytes: int, build_id: str, heavy_min_gb: float):
+    """
+    What must be unchanged for a cached fingerprint to stay valid: the Steam SizeOnDisk / build id
+    (both change on every Steam update) and the install folder's own modification time (changes when
+    top-level files or folders are added, removed or renamed, which covers most non-Steam updates).
+    Returns None when the folder cannot be stat'ed, so nothing is cached for it.
+    """
+    try:
+        mtime_ns = os.stat(install_path).st_mtime_ns
+    except OSError:
+        return None
+    return {
+        "size_bytes": int(size_bytes or 0),
+        "build_id": str(build_id or ""),
+        "dir_mtime_ns": int(mtime_ns),
+        "heavy_min_gb": float(heavy_min_gb),
+    }
+
+
+def fingerprint_game_on_disk(
+    install_path: str = "",
+    size_bytes: int = 0,
+    heavy_min_gb: float = 10.0,
+    build_id: str = "",
+    use_cache: bool = True,
+    persist: bool = True,
+) -> dict:
+    """
+    Read-only disk & binary fingerprint, memoized persistently in fingerprint_cache.json keyed by the
+    install path and validated against (SizeOnDisk, Steam build id, install folder mtime), so an
+    unchanged game costs one stat() instead of a directory walk. `persist=False` defers the disk
+    write to a later flush_fingerprint_cache() (used by batch scans).
+    """
+    if not (use_cache and install_path and os.path.isdir(install_path)):
+        return _fingerprint_walk(install_path, size_bytes, heavy_min_gb)
+
+    global _fp_dirty
+    key = _norm_install_path(install_path)
+    sig = _fingerprint_signature(install_path, size_bytes, build_id, heavy_min_gb)
+    if sig is not None:
+        with _fp_lock:
+            entry = _load_fingerprint_cache().get(key)
+            if isinstance(entry, dict) and entry.get("sig") == sig and isinstance(entry.get("fp"), dict):
+                return _copy_fingerprint(entry["fp"])
+
+    fp = _fingerprint_walk(install_path, size_bytes, heavy_min_gb)
+    if sig is not None:
+        with _fp_lock:
+            _load_fingerprint_cache()[key] = {"sig": sig, "fp": _copy_fingerprint(fp), "ts": time.time()}
+            _fp_dirty = True
+        if persist:
+            flush_fingerprint_cache()
+    return fp
+
+
+def _copy_fingerprint(fp: dict) -> dict:
+    return {
+        "size_gb": float(fp.get("size_gb", 0.0) or 0.0),
+        "heavy_markers": list(fp.get("heavy_markers") or []),
+        "light_engines": list(fp.get("light_engines") or []),
+        "has_directstorage": bool(fp.get("has_directstorage", False)),
+    }
+
+
+def _fingerprint_walk(install_path: str = "", size_bytes: int = 0, heavy_min_gb: float = 10.0) -> dict:
     """
     Fast, read-only local disk & binary fingerprint.
     Uses Steam SizeOnDisk when provided (0 disk stat overhead for size) and walks up to depth 5
@@ -444,7 +563,7 @@ def build_auto_profile(name: str, archetype: str, reason: str, layer: int, label
     }
 
 
-def classify_game(game_info: dict, cfg: dict, steam_meta: dict = None) -> dict:
+def classify_game(game_info: dict, cfg: dict, steam_meta: dict = None, persist_fingerprint: bool = True) -> dict:
     """
     Combines Layer 1 (offline static disk/binary fingerprint) + optional Layer 2 (cached Steam Store metadata)
     to classify an unprofiled or auto-classified game.
@@ -457,11 +576,18 @@ def classify_game(game_info: dict, cfg: dict, steam_meta: dict = None) -> dict:
     install_path = game_info.get("install_path") or ""
     size_bytes = int(game_info.get("size_bytes") or 0)
     appid = int(game_info.get("appid") or 0)
+    build_id = str(game_info.get("build_id") or "")
 
     if steam_meta is None and appid > 0:
         steam_meta = get_cached_steam_meta(appid)
 
-    fp = fingerprint_game_on_disk(install_path=install_path, size_bytes=size_bytes, heavy_min_gb=heavy_min_gb)
+    fp = fingerprint_game_on_disk(
+        install_path=install_path,
+        size_bytes=size_bytes,
+        heavy_min_gb=heavy_min_gb,
+        build_id=build_id,
+        persist=persist_fingerprint,
+    )
     size_gb = fp["size_gb"]
     heavy_markers = fp["heavy_markers"]
     light_engines = fp["light_engines"]

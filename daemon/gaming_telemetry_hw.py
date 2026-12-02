@@ -1539,6 +1539,36 @@ def _discover_steamapps_dirs() -> list:
     return roots
 
 
+def installed_catalog_signature() -> tuple:
+    """
+    Cheap fingerprint of the installed-game catalog: every Steam appmanifest name + mtime and every Epic
+    install folder name, from directory listings only (no manifest is read). Changes when a game is
+    installed, removed or updated, so the background auto-classifier only rescans when something moved.
+    """
+    items = []
+    for sdir in _discover_steamapps_dirs():
+        try:
+            with os.scandir(sdir) as it:
+                for e in it:
+                    n = e.name.lower()
+                    if n.startswith("appmanifest_") and n.endswith(".acf"):
+                        try:
+                            items.append((str(sdir).lower(), n, e.stat().st_mtime_ns))
+                        except OSError:
+                            items.append((str(sdir).lower(), n, 0))
+        except OSError:
+            pass
+    epic_dir = Path(r"D:\Games\Epic")
+    try:
+        if epic_dir.exists():
+            for sub in epic_dir.iterdir():
+                if sub.is_dir():
+                    items.append(("epic", sub.name.lower(), 0))
+    except OSError:
+        pass
+    return tuple(sorted(items))
+
+
 def discover_installed_games(use_cache: bool = False) -> list:
     now = time.monotonic()
     if use_cache and _catalog_cache["games"] and (now - _catalog_cache["ts"]) < 10.0:
@@ -1557,6 +1587,7 @@ def discover_installed_games(use_cache: bool = False) -> list:
                 m_nm = re.search(r'"name"\s+"([^"]+)"', txt)
                 m_dr = re.search(r'"installdir"\s+"([^"]+)"', txt)
                 m_sz = re.search(r'"SizeOnDisk"\s+"(\d+)"', txt)
+                m_bd = re.search(r'"buildid"\s+"(\d+)"', txt) or re.search(r'"LastUpdated"\s+"(\d+)"', txt)
                 if m_id and m_nm:
                     appid = int(m_id.group(1))
                     if appid in (228980,):
@@ -1578,6 +1609,7 @@ def discover_installed_games(use_cache: bool = False) -> list:
                             "install_dir": inst_dir,
                             "install_path": inst_path,
                             "size_bytes": sz_bytes,
+                            "build_id": m_bd.group(1) if m_bd else "",
                             "size_gb": round(sz_bytes / (1024 ** 3), 2) if sz_bytes > 0 else 0.0,
                         })
             except Exception:
