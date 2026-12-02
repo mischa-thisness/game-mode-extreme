@@ -5,7 +5,7 @@ Contributions, bug reports, hardware compatibility improvements, and documentati
 ## Development Prerequisites (Windows 11 x64)
 
 - [.NET 8 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/8.0) (for building `GameModeExtremeWin.csproj`)
-- Python 3.12+ (zero third-party `pip` packages — pure standard library only; CI runs every check on 3.12 and 3.13)
+- Python 3.12+ (zero third-party `pip` packages at runtime — pure standard library only; CI runs every check on 3.12 and 3.13). pytest and ruff are optional dev-only tools (`[dependency-groups] dev` in `pyproject.toml`)
 - PowerShell 5.1+ / PowerShell 7+
 
 ## Local Build & Verification Checklist
@@ -22,9 +22,24 @@ python -m py_compile daemon\gaming_mode_watcher.py daemon\gaming_telemetry_hw.py
 # 3. Run isolated 34-check MCP/REST/SSE/security self-test (never touches your real config or GPU)
 python mcp\game_mode_extreme_mcp.py --self-test
 
-# 4. Run the stdlib unit tests (trusted paths and link-safe file I/O of the elevated daemon)
+# 4. Run the unit tests: trusted paths, link-safe file I/O, config patches, and the lockdown engine itself
+#    (enter / exit / restore, tick() transitions, reboot recovery, commands) against recorded fakes
 python -m unittest discover -s tests
+#    The same tests also run under pytest, a dev-only tool that is never needed at runtime:
+#    uv run --group dev pytest tests -q
 ```
+
+### Testing the lockdown engine
+
+`GamingModeEngine` reaches the machine only through an `Effects` object (`daemon/gaming_mode_watcher.py`):
+processes, services, scheduled tasks, displays, audio, power mode, the Tailscale exit node, hardware
+(`fx.hw`), the clock and background threads. Tests build the engine with
+`GamingModeEngine(effects=RecordingEffects(hw))` from `tests/gme_fakes.py`, which models a small machine,
+records every call and never falls through to real hardware. When the engine gains a new machine call, add
+it to `Effects` and to `RecordingEffects` (`tests/test_engine.py` checks that the two agree), and when
+`_enter_lockdown` records a new change flag in the snapshot, give it a restore step (the restore-completeness
+test fails until it has one or is listed in `NO_INVERSE` with a reason). Importing the daemon modules must
+not create files: user folders are created in `main()`.
 
 ## Coding & Safety Standards
 

@@ -5,3 +5,9 @@
 name = "game-mode-extreme"
 dynamic = ["version"]
 requires-python = ">=3.12"
+# No runtime dependencies: daemon/ and mcp/ use the standard library only.
+
+[dependency-groups]
+# Dev-only tools (uv sync --group dev). The tests are stdlib unittest and also run without these:
+#   python -m unittest discover -s tests
+dev = ["pytest>=8", "ruff>=0.6"]

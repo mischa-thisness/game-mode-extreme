@@ -18,7 +18,7 @@ Read [README.md](README.md) and [mcp/README.md](mcp/README.md) for architecture,
 - **Build & Test Commands:**
   - `dotnet build GameModeExtremeWin.csproj -c Release`
   - `python -m py_compile daemon/gaming_mode_watcher.py daemon/gaming_telemetry_hw.py daemon/gaming_auto_classifier.py daemon/gme_agent_server.py daemon/gme_config_patch.py daemon/gme_paths.py daemon/gme_safe_io.py daemon/gme_win32.py mcp/game_mode_extreme_mcp.py`
-  - `python -m unittest discover -s tests`
+  - `python -m unittest discover -s tests` (engine tests use `tests/gme_fakes.py` through the `Effects` seam; never the real machine)
   - `python mcp/game_mode_extreme_mcp.py --self-test` (100% isolated temp directory — zero mutation to user config or live hardware!)
 - **Security & Hardware Safety Rules:**
   - Never commit personal hostnames, IPs, serials, tokens, or hardcoded user paths.
