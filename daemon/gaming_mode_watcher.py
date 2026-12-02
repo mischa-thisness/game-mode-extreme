@@ -2888,7 +2888,13 @@ class GamingModeEngine:
         with self.lock:
             procs = snapshot_processes()
             games, game_paths = detect_active_games_detailed(procs, self.cfg)
-            resolved_now = hw.resolve_game_identity_and_profile(games, self.cfg, game_paths=game_paths) if games else None
+            # Only the bypass list is needed here, and that comes from explicit profiles alone (auto
+            # profiles never set skip_lockdown), so never fingerprint a game's folder per command.
+            resolved_now = (
+                hw.resolve_game_identity_and_profile(games, self.cfg, game_paths=game_paths, allow_auto_classify=False)
+                if games
+                else None
+            )
             bypassed_games = (resolved_now.get("bypassed_games") or []) if resolved_now else []
             is_active = bool(self.state.get("active"))
             snap = self.state.get("snapshot") or {}
@@ -3235,14 +3241,28 @@ class GamingModeEngine:
             now = time.monotonic()
             procs = snapshot_processes()
             raw_games, game_paths = detect_active_games_detailed(procs, self.cfg)
-            resolved = hw.resolve_game_identity_and_profile(raw_games, self.cfg, game_paths=game_paths) if raw_games else None
+            is_active = bool(self.state.get("active"))
+            source = self.state.get("source", "")
+            # Auto-classify unprofiled games only when this tick can act on the result: with auto-trigger
+            # disabled, manual suppression or a manual lockdown it returns early, and the only thing it
+            # needs (skip_lockdown) comes from explicit profiles.
+            allow_auto_classify = (
+                bool(self.cfg.get("enabled", True))
+                and not self.manual_suppressed
+                and not (source == "manual" and is_active)
+            )
+            resolved = (
+                hw.resolve_game_identity_and_profile(
+                    raw_games, self.cfg, game_paths=game_paths, allow_auto_classify=allow_auto_classify
+                )
+                if raw_games
+                else None
+            )
 
             # If all detected games are explicitly bypassed (skip_lockdown: true), treat as no triggerable games
             trigger_games = raw_games if (resolved and not resolved.get("skip_lockdown", False)) else []
             has_lockdown_game = bool(resolved and resolved.get("has_lockdown_game", False))
 
-            is_active = bool(self.state.get("active"))
-            source = self.state.get("source", "")
             snap = self.state.get("snapshot") or {}
             is_multitask_active = bool(is_active and snap.get("multitask_mode", False))
 

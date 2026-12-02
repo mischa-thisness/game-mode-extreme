@@ -1742,12 +1742,16 @@ def _build_profile_resolution(
     }
 
 
-def resolve_game_identity_and_profile(active_games: list, cfg: dict, game_paths: dict = None) -> dict:
+def resolve_game_identity_and_profile(
+    active_games: list, cfg: dict, game_paths: dict = None, allow_auto_classify: bool = True
+) -> dict:
     """
     Resolves all active games (via Steam AppID AND executable full path -> catalog install_path),
     auto-classifies any unprofiled game using Layer 1/2 heuristics, and selects the highest-precedence
     active profile:
       Tier 2 (Full Lockdown) > Tier 1 (Light Multitask) > Tier 0 (Bypass / Skip Lockdown).
+    With allow_auto_classify=False unprofiled games resolve to the global defaults without touching the
+    disk; callers that only need explicit profiles (bypass list, suppressed/disabled ticks) use that.
     """
     catalog = discover_installed_games(use_cache=True)
     by_appid = {g["appid"]: g for g in catalog if g["appid"]}
@@ -1770,7 +1774,11 @@ def resolve_game_identity_and_profile(active_games: list, cfg: dict, game_paths:
                     seen_keys.add(pkey)
                     cat_g = by_appid.get(appid)
                     gname = cat_g["name"] if cat_g else f"Steam App {appid}"
-                    candidates.append(_build_profile_resolution(gname, pkey, appid, cfg, game_info=cat_g))
+                    candidates.append(
+                        _build_profile_resolution(
+                            gname, pkey, appid, cfg, game_info=cat_g, allow_auto_classify=allow_auto_classify
+                        )
+                    )
             except Exception:
                 pass
 
@@ -1786,7 +1794,8 @@ def resolve_game_identity_and_profile(active_games: list, cfg: dict, game_paths:
                     seen_keys.add(pkey)
                     candidates.append(
                         _build_profile_resolution(
-                            cat_match["name"], pkey, int(cat_match.get("appid") or 0), cfg, game_info=cat_match
+                            cat_match["name"], pkey, int(cat_match.get("appid") or 0), cfg, game_info=cat_match,
+                            allow_auto_classify=allow_auto_classify,
                         )
                     )
                 continue
@@ -1807,7 +1816,12 @@ def resolve_game_identity_and_profile(active_games: list, cfg: dict, game_paths:
                 seen_keys.add(pkey)
                 inst_dir = str(Path(full_path).parent) if full_path else ""
                 standalone_info = {"key": pkey, "name": exe.replace(".exe", ""), "appid": 0, "install_path": inst_dir, "size_bytes": 0}
-                candidates.append(_build_profile_resolution(exe.replace(".exe", ""), pkey, 0, cfg, game_info=standalone_info))
+                candidates.append(
+                    _build_profile_resolution(
+                        exe.replace(".exe", ""), pkey, 0, cfg, game_info=standalone_info,
+                        allow_auto_classify=allow_auto_classify,
+                    )
+                )
 
     if not candidates:
         return _build_profile_resolution("Manual Lockdown", "", 0, cfg, allow_auto_classify=False)

@@ -250,5 +250,71 @@ class ScanTests(_EngineTestBase):
         self.assertEqual(status["last_scan"]["updated_count"], 2)
 
 
+class TickResolutionTests(_EngineTestBase):
+    """PERF-6: unprofiled games are fingerprinted only where the result can be used."""
+
+    def setUp(self):
+        super().setUp()
+        self.calls = []
+
+        def counting_classify(g, cfg, steam_meta=None, persist_fingerprint=True):
+            self.calls.append(g["key"])
+            prof = auto_clf.build_auto_profile(g["name"], "full_lockdown", "test", 1)
+            return {"archetype": "full_lockdown", "multitask_mode": False, "layer": 1, "confidence": "high",
+                    "reason": "test", "profile": prof, "signals": {}}
+
+        game_dir = self.tmp / "Indie"
+        game_dir.mkdir()
+        patches = [
+            mock.patch.object(w.auto_clf, "classify_game", counting_classify),
+            mock.patch.object(w, "snapshot_processes", lambda: {}),
+            mock.patch.object(w, "detect_active_games_detailed",
+                              lambda procs, cfg: (["path:indie.exe"], {"indie.exe": str(game_dir / "indie.exe")})),
+            mock.patch.object(w, "query_active_displays", lambda: []),
+            mock.patch.object(w, "is_apollo_actively_streaming", lambda procs, displays: (False, "")),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        self.eng.last_seen_game_ts = 0.0
+        self.eng.game_first_seen_ts = 0.0
+        self.eng.last_seen_lockdown_game_ts = 0.0
+        self.eng.lockdown_upgrade_first_seen_ts = 0.0
+        self.eng.last_display_guard_ts = 0.0
+        self.eng.started_at = time.monotonic()
+
+    def test_enabled_tick_classifies_unprofiled_game(self):
+        self.eng.tick()
+        self.assertEqual(self.calls, ["exe:indie.exe"])
+
+    def test_disabled_tick_does_not_classify(self):
+        self.eng.cfg["enabled"] = False
+        self.eng.tick()
+        self.assertEqual(self.calls, [])
+
+    def test_suppressed_tick_does_not_classify(self):
+        self.eng.manual_suppressed = True
+        self.eng.tick()
+        self.assertEqual(self.calls, [])
+        self.assertTrue(self.eng.manual_suppressed)  # a game is still running
+
+    def test_manual_lockdown_tick_does_not_classify(self):
+        self.eng.state.update({"active": True, "source": "manual"})
+        self.eng.tick()
+        self.assertEqual(self.calls, [])
+
+    def test_status_command_does_not_classify(self):
+        res = self.eng.handle_command("status")
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["bypassed_games"], [])
+        self.assertEqual(self.calls, [])
+
+    def test_bypass_profile_still_honoured_without_classify(self):
+        self.eng.cfg["profiles"] = {"exe:indie.exe": {"name": "Indie", "skip_lockdown": True}}
+        res = self.eng.handle_command("status")
+        self.assertEqual(res["bypassed_games"], ["Indie"])
+        self.assertEqual(self.calls, [])
+
+
 if __name__ == "__main__":
     unittest.main()
