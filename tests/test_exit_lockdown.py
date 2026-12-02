@@ -191,6 +191,15 @@ class ExitLockdownTests(_EngineTestBase):
         self.assertEqual(self.eng._exit_lockdown("test"), [])
         self.assertFalse(self.eng.state["active"])
 
+    def test_audio_helper_reporting_failure_is_kept_for_retry(self):
+        # restore_audio_endpoints() returns False on failure rather than raising.
+        with mock.patch.object(w, "restore_audio_endpoints", lambda saved: False):
+            failed = self.eng._exit_lockdown("test")
+        self.assertEqual(failed, ["audio"])
+        snap = self.persisted()["snapshot"]
+        self.assertTrue(snap["audio_switched_headphones"])
+        self.assertTrue(snap["prior_audio"])
+
     def test_failed_exit_node_restore_is_retried(self):
         with mock.patch.object(w, "run_hidden", lambda cmd, timeout=15, env=None: None):
             failed = self.eng._exit_lockdown("test")

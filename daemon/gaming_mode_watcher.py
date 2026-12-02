@@ -1698,8 +1698,12 @@ def restore_from_snapshot(snap: dict, cfg: dict, *, nvml=None, persist=None, aft
 
     def _restore_audio():
         prior_audio = snap.get("prior_audio")
-        if not prior_audio or not restore_audio_endpoints(prior_audio):
+        if not prior_audio:
             return None
+        if not restore_audio_endpoints(prior_audio):
+            # The helper reports failure instead of raising; keep the step for a retry (the audio service
+            # may still be starting during reboot recovery).
+            raise RuntimeError("audio helper did not confirm the restore")
         prev_out = ((prior_audio.get("default_render") or {}).get("role0") or {}).get("name", "prior")
         return f"audio({prev_out})"
 
