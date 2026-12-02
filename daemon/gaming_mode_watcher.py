@@ -1480,6 +1480,74 @@ def capture_prior_gpu_oc(rec: dict) -> bool:
     return True
 
 
+def apply_ec_tuning(tun: dict, rec: dict, save) -> None:
+    """Custom EC power limits and fan full speed, each only when the profile asks for it.
+
+    The current EC values are read first and stored in the snapshot (prior_ec_limits / prior_fan_fullspeed)
+    so the exit puts back exactly what was there. Fan full speed alone no longer forces God Mode or writes
+    any power limit. Limits are not written at all when the prior values cannot be read, because they could
+    not be restored. `save` persists the snapshot."""
+    want_limits = bool(tun.get("custom_power_limits_enabled", False))
+    want_fan = bool(tun.get("fan_full_speed", False))
+    if not (want_limits or want_fan):
+        return
+    cur = hw.read_wmi_limits()
+    limits = cur.get("limits") if isinstance(cur, dict) and cur.get("ok") else None
+    if not isinstance(limits, dict):
+        limits = {}
+        log(f"WARNING: could not read the current EC limits/fan state ({(cur or {}).get('error')})")
+
+    if want_limits:
+        prior = {k: int(v) for k, v in limits.items()
+                 if k in hw.EC_LIMIT_PARAMS and isinstance(v, int) and not isinstance(v, bool) and v >= 0}
+        if not prior:
+            log("Custom EC power limits NOT applied: the current values could not be read, so they could not "
+                "be restored after the session")
+        else:
+            rec["prior_ec_limits"] = prior
+            rec["ec_limits_written"] = True  # recorded before the write: a helper timeout is still undone
+            save()
+            res = hw.set_wmi_custom_limits(
+                pl2=tun.get("cpu_pl2_watts", 195),
+                pl1=tun.get("cpu_pl1_watts", 150),
+                cross=tun.get("cpu_cross_load_watts", 90),
+                cpu_temp=tun.get("cpu_temp_limit_c", 100),
+                gpu_temp=tun.get("gpu_temp_limit_c", 87),
+            )
+            log(f"Custom EC power limits: applied={res.get('applied')} skipped={res.get('skipped')} "
+                f"gpu_unlock={res.get('gpu_unlock')} machine_type={res.get('machine_type')!r} "
+                f"ok={res.get('ok')} (prior values saved for restore)")
+
+    if want_fan:
+        prior_fan = limits.get("fan_fullspeed", -1)
+        rec["prior_fan_fullspeed"] = prior_fan if isinstance(prior_fan, int) and not isinstance(prior_fan, bool) else -1
+        if rec["prior_fan_fullspeed"] == 1:
+            log("Fan full speed was already on; leaving it as it is")
+            save()
+        elif hw.set_fan_fullspeed(True).get("ok"):
+            rec["fan_fullspeed_set"] = True
+            save()
+
+
+def restore_ec_limits(snap: dict):
+    """Writes the EC values captured by apply_ec_tuning() back. Raises when the helper does not confirm."""
+    prior = snap.get("prior_ec_limits")
+    if not isinstance(prior, dict) or not prior:
+        return None
+    res = hw.restore_wmi_limits(prior)
+    if not isinstance(res, dict) or not res.get("ok"):
+        raise RuntimeError(f"wmi-restore failed: {res}")
+    return "ec-limits(prior)"
+
+
+def restore_fan_fullspeed(snap: dict) -> bool:
+    """Fan full speed is only ever switched on when it was off before, so restoring means switching it off."""
+    res = hw.set_fan_fullspeed(False)
+    if not isinstance(res, dict) or not res.get("ok"):
+        raise RuntimeError(f"fan-fullspeed 0 failed: {res}")
+    return True
+
+
 def restore_gpu_oc(snap: dict) -> str:
     """Puts the GPU OC back to what capture_prior_gpu_oc() recorded (stock when nothing was recorded).
     Raises when the helper does not confirm, so the step stays in the snapshot for a retry."""
@@ -1569,7 +1637,9 @@ def restore_from_snapshot(snap: dict, cfg: dict, *, nvml=None, persist=None, aft
     # 0b. Restore Hardware Tuning (VRAM P0 Lock, GPU OC, Fan Full-Speed, Win-Key/Touchpad, Launcher E-Core Affinity)
     step(("vram_p0_locked",), "vram-p0-reset", lambda: (nvml or hw.NvmlMonitor()).reset_memory_lock() or True)
     step(GPU_OC_KEYS, "gpu-oc", lambda: restore_gpu_oc(snap))
-    step(("fan_fullspeed_set",), "fan-auto", lambda: hw.set_fan_fullspeed(False) or True)
+    # EC limits go back while the session's God Mode is still active (the power mode is restored below).
+    step(("ec_limits_written", "prior_ec_limits"), "ec-limits", lambda: restore_ec_limits(snap))
+    step(("fan_fullspeed_set",), "fan-auto", lambda: restore_fan_fullspeed(snap))
     step(("win_key_prior",), "win-key", lambda: hw.set_llt_feature("win-key", snap["win_key_prior"]) or True)
     step(("touchpad_prior",), "touchpad",
          lambda: hw.set_llt_feature("touchpad-lock", snap["touchpad_prior"]) or True)
@@ -2151,6 +2221,9 @@ class GamingModeEngine:
             "prior_gpu_vf_deltas_khz": [],
             "vram_p0_locked": False,
             "fan_fullspeed_set": False,
+            "prior_fan_fullspeed": -1,
+            "ec_limits_written": False,
+            "prior_ec_limits": {},
             "win_key_prior": "",
             "touchpad_prior": "",
             "ecore_pinned_pids": [],
@@ -2188,24 +2261,14 @@ class GamingModeEngine:
 
         # 1. Power Mode, Custom EC Limits, Fan Full-Speed, GPU OC, Gaming Locks & VPN Pause
         target_power = act.get("power_mode", "balance" if is_multitask else "extreme")
-        need_godmode = bool(tun.get("custom_power_limits_enabled", False) or tun.get("fan_full_speed", False))
+        # Only custom EC power limits need God Mode; fan full speed is an independent EC switch.
+        need_godmode = bool(tun.get("custom_power_limits_enabled", False))
         if need_godmode:
             target_power = "godmode"
         rec["power_mode_applied"] = target_power or prior_power
         if target_power and prior_power != target_power:
             set_power_mode(target_power)
-        if need_godmode:
-            hw.set_wmi_custom_limits(
-                pl2=tun.get("cpu_pl2_watts", 195),
-                pl1=tun.get("cpu_pl1_watts", 150),
-                cross=tun.get("cpu_cross_load_watts", 90),
-                cpu_temp=tun.get("cpu_temp_limit_c", 100),
-                gpu_temp=tun.get("gpu_temp_limit_c", 87),
-            )
-        if tun.get("fan_full_speed", False):
-            if hw.set_fan_fullspeed(True).get("ok"):
-                rec["fan_fullspeed_set"] = True
-                self._save_state()
+        apply_ec_tuning(tun, rec, self._save_state)
 
         if tun.get("gpu_oc_enabled", False):
             core_off = int(tun.get("gpu_core_offset_mhz", 0))
@@ -2853,7 +2916,9 @@ class GamingModeEngine:
                 val = parts[1] in ("1", "on", "true")
                 res = hw.set_fan_fullspeed(val)
                 if self.state.get("active") and isinstance(self.state.get("snapshot"), dict):
-                    self.state["snapshot"]["fan_fullspeed_set"] = bool(val and res.get("ok"))
+                    snap = self.state["snapshot"]
+                    # Only undo at exit what this session turned on: not a fan that was already at full speed.
+                    snap["fan_fullspeed_set"] = bool(val and res.get("ok") and snap.get("prior_fan_fullspeed", -1) != 1)
                     self._save_state()
                 log(f"Manual Fan FullSpeed={val} -> {res}")
                 return res

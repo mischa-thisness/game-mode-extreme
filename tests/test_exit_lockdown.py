@@ -412,6 +412,111 @@ class GpuOcPriorValueTests(unittest.TestCase):
         self.assertEqual(snap["prior_gpu_vf_deltas_khz"], [])
 
 
+class EcTuningPriorValueTests(unittest.TestCase):
+    """ENG-V2 / COR-11: EC limits are captured and restored; fan full speed is decoupled from them."""
+
+    PRIOR = {"cpu_pl2": 140, "cpu_pl1": 90, "cpu_cross": -1, "cpu_temp_lim": 95, "gpu_temp_lim": 80,
+             "gpu_ctgp": 95, "gpu_dyn_boost": 15, "gpu_cross_pwr": 40, "gpu_pwr_off": 0, "cpu_boost_en": 1,
+             "gpu_boost_en": 1, "fan_fullspeed": 0}
+    REAL_RESTORE_WMI_LIMITS = staticmethod(hw.restore_wmi_limits)
+
+    def setUp(self):
+        self.calls = []
+        self.saves = 0
+        self.limits = {"ok": True, "limits": dict(self.PRIOR)}
+        patches = [
+            mock.patch.object(w, "log", lambda msg: None),
+            mock.patch.object(w.hw, "read_wmi_limits", lambda: self.limits),
+            mock.patch.object(w.hw, "set_wmi_custom_limits", self.fake("custom", {"ok": True})),
+            mock.patch.object(w.hw, "set_fan_fullspeed", self.fake("fan", {"ok": True})),
+            mock.patch.object(w.hw, "restore_wmi_limits", self.fake("restore", {"ok": True})),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def fake(self, name, result):
+        def fn(*args, **kwargs):
+            self.calls.append((name, args, kwargs))
+            return result
+        return fn
+
+    def save(self):
+        self.saves += 1
+
+    def names(self):
+        return [c[0] for c in self.calls]
+
+    def test_fan_full_speed_alone_writes_no_power_limits(self):
+        rec = {}
+        w.apply_ec_tuning({"fan_full_speed": True, "custom_power_limits_enabled": False}, rec, self.save)
+        self.assertEqual(self.names(), ["fan"])
+        self.assertTrue(rec["fan_fullspeed_set"])
+        self.assertEqual(rec["prior_fan_fullspeed"], 0)
+        self.assertNotIn("ec_limits_written", rec)
+
+    def test_fan_already_at_full_speed_is_left_alone(self):
+        self.limits["limits"]["fan_fullspeed"] = 1
+        rec = {}
+        w.apply_ec_tuning({"fan_full_speed": True}, rec, self.save)
+        self.assertEqual(self.names(), [])
+        self.assertNotIn("fan_fullspeed_set", rec)
+
+    def test_custom_limits_capture_readable_prior_values_before_writing(self):
+        rec = {}
+        captured = []
+        self.save = lambda: captured.append(dict(rec))
+        w.apply_ec_tuning({"custom_power_limits_enabled": True, "cpu_pl2_watts": 180}, rec, self.save)
+        self.assertEqual(self.names(), ["custom"])
+        self.assertEqual(self.calls[0][2]["pl2"], 180)
+        expected = {k: v for k, v in self.PRIOR.items() if v >= 0 and k != "fan_fullspeed"}
+        self.assertEqual(rec["prior_ec_limits"], expected)
+        # Persisted before the helper ran, so a crash or timeout mid-write is still undone.
+        self.assertTrue(captured and captured[0]["ec_limits_written"])
+
+    def test_custom_limits_are_not_written_when_prior_values_are_unreadable(self):
+        self.limits = {"ok": False, "error": "helper timeout"}
+        rec = {}
+        w.apply_ec_tuning({"custom_power_limits_enabled": True}, rec, self.save)
+        self.assertEqual(self.names(), [])
+        self.assertNotIn("ec_limits_written", rec)
+
+    def test_exit_writes_prior_ec_values_back_before_the_power_mode(self):
+        order = []
+        snap = {"ec_limits_written": True, "prior_ec_limits": {"cpu_pl2": 140, "gpu_ctgp": 95},
+                "fan_fullspeed_set": True, "prior_power_mode": "balance"}
+        with mock.patch.object(w.hw, "restore_wmi_limits", lambda prior: order.append(("ec", prior)) or {"ok": True}), \
+                mock.patch.object(w, "get_power_mode", lambda: "godmode"), \
+                mock.patch.object(w, "set_power_mode", lambda m: order.append(("power", m))):
+            restored, failed = w.restore_from_snapshot(snap, {"actions": {}})
+        self.assertEqual(failed, [])
+        self.assertEqual(order, [("ec", {"cpu_pl2": 140, "gpu_ctgp": 95}), ("power", "balance")])
+        self.assertIn("ec-limits(prior)", restored)
+        self.assertIn("fan-auto", restored)
+        self.assertFalse(snap["ec_limits_written"])
+        self.assertEqual(snap["prior_ec_limits"], {})
+
+    def test_unconfirmed_ec_restore_is_kept_for_retry(self):
+        snap = {"ec_limits_written": True, "prior_ec_limits": {"cpu_pl2": 140}}
+        with mock.patch.object(w.hw, "restore_wmi_limits", lambda prior: {"ok": False, "error": "helper timeout"}):
+            restored, failed = w.restore_from_snapshot(snap, {"actions": {}})
+        self.assertEqual(failed, ["ec-limits"])
+        self.assertEqual(snap["prior_ec_limits"], {"cpu_pl2": 140})
+
+    def test_restore_wmi_limits_passes_only_known_non_negative_values(self):
+        seen = []
+        with mock.patch.object(hw, "_call_hw_helper", lambda args, timeout=12: seen.append(args) or {"ok": True}):
+            self.REAL_RESTORE_WMI_LIMITS({"cpu_pl2": 140, "gpu_ctgp": 95, "cpu_cross": -1, "bogus": 5,
+                                   "gpu_boost_en": True})
+        self.assertEqual(seen, [["-Action", "wmi-restore", "-CpuPl2", "140", "-GpuCtgp", "95"]])
+
+    def test_helper_gates_fixed_gpu_wattages_on_the_83f5_machine_type(self):
+        src = (DAEMON / "gaming_hw_helper.ps1").read_text(encoding="utf-8")
+        self.assertIn("-like '83F5*'", src)
+        block = src.split('if ($Action -eq "wmi-custom-set")', 1)[1]
+        self.assertLess(block.index("if ($gpuUnlock)"), block.index("Set-Restorable gpu_ctgp 150"))
+
+
 class ExitNodeDefaultTests(unittest.TestCase):
     def test_exit_node_pause_is_opt_in_everywhere(self):
         self.assertFalse(w.DEFAULT_CONFIG["actions"]["pause_tailscale_exit_node"])

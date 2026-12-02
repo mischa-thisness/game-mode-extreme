@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory=$true)]
-    [ValidateSet("wmi-sensors","wmi-custom-set","fan-fullspeed","gpu-oc-get","gpu-oc-set")]
+    [ValidateSet("wmi-sensors","wmi-limits-get","wmi-custom-set","wmi-restore","fan-fullspeed","gpu-oc-get","gpu-oc-set")]
     [string]$Action,
     [int]$CoreMhz = 0,
     [int]$MemMhz = 0,
@@ -13,7 +13,14 @@ param(
     [int]$CpuCross = -1,
     [int]$CpuTemp = -1,
     [int]$GpuTemp = -1,
-    [int]$FullSpeed = -1
+    [int]$FullSpeed = -1,
+    # wmi-restore only: GPU power values and boost flags captured by wmi-sensors before a session
+    [int]$GpuCtgp = -1,
+    [int]$GpuDynBoost = -1,
+    [int]$GpuCrossPwr = -1,
+    [int]$GpuPwrOff = -1,
+    [int]$CpuBoostEn = -1,
+    [int]$GpuBoostEn = -1
 )
 
 $ErrorActionPreference = 'Stop'
@@ -59,6 +66,80 @@ if ($Action -eq "wmi-sensors") {
     exit 0
 }
 
+# Every EC value wmi-custom-set / fan-fullspeed may write, so a caller can capture them first and
+# put them back with wmi-restore (-1 = not readable on this machine; such a value is never written).
+$EcLimitIds = [ordered]@{
+    cpu_pl2       = 0x01010000
+    cpu_pl1       = 0x01020000
+    cpu_cross     = 0x01060000
+    cpu_temp_lim  = 0x01040000
+    gpu_temp_lim  = 0x02030000
+    gpu_ctgp      = 0x02020000
+    gpu_dyn_boost = 0x02010000
+    gpu_cross_pwr = 0x02040000
+    gpu_pwr_off   = 0x020B0000
+    cpu_boost_en  = 0x01080000
+    gpu_boost_en  = 0x02050000
+    fan_fullspeed = 0x04020000
+}
+
+function Get-MachineTypes {
+    # Lenovo reports the machine type (for example 83F5) as Win32_ComputerSystem.Model and
+    # Win32_ComputerSystemProduct.Name.
+    $names = @()
+    try { $names += [string](Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop).Model } catch {}
+    try { $names += [string](Get-CimInstance -ClassName Win32_ComputerSystemProduct -ErrorAction Stop).Name } catch {}
+    return @($names | Where-Object { $_ } | ForEach-Object { $_.Trim() })
+}
+
+if ($Action -eq "wmi-limits-get") {
+    $other = Get-CimInstance -Namespace root\WMI -ClassName LENOVO_OTHER_METHOD -ErrorAction SilentlyContinue
+    if (-not $other) {
+        @{ ok = $false; error = "LENOVO_OTHER_METHOD unavailable" } | ConvertTo-Json -Compress
+        exit 0
+    }
+    $limits = @{}
+    foreach ($k in $EcLimitIds.Keys) { $limits[$k] = Get-WmiFeature $other $EcLimitIds[$k] }
+    @{ ok = $true; limits = $limits } | ConvertTo-Json -Depth 4 -Compress
+    exit 0
+}
+
+if ($Action -eq "wmi-restore") {
+    $other = Get-CimInstance -Namespace root\WMI -ClassName LENOVO_OTHER_METHOD -ErrorAction SilentlyContinue
+    if (-not $other) {
+        @{ ok = $false; error = "LENOVO_OTHER_METHOD unavailable" } | ConvertTo-Json -Compress
+        exit 0
+    }
+    # Values captured before a session. Only the same safety ceilings as wmi-custom-set apply (no floor:
+    # a prior value is whatever the EC held), so a tampered state file cannot push anything higher.
+    $want = [ordered]@{
+        cpu_pl2       = @($CpuPl2, 210)
+        cpu_pl1       = @($CpuPl1, 165)
+        cpu_cross     = @($CpuCross, 105)
+        cpu_temp_lim  = @($CpuTemp, 105)
+        gpu_temp_lim  = @($GpuTemp, 87)
+        gpu_ctgp      = @($GpuCtgp, 175)
+        gpu_dyn_boost = @($GpuDynBoost, 30)
+        gpu_cross_pwr = @($GpuCrossPwr, 175)
+        gpu_pwr_off   = @($GpuPwrOff, 255)
+        cpu_boost_en  = @($CpuBoostEn, 1)
+        gpu_boost_en  = @($GpuBoostEn, 1)
+        fan_fullspeed = @($FullSpeed, 1)
+    }
+    $applied = @{}
+    $rejected = @()
+    $allOk = $true
+    foreach ($k in $want.Keys) {
+        $val = [int]$want[$k][0]; $max = [int]$want[$k][1]
+        if ($val -lt 0) { continue }
+        if ($val -gt $max) { $rejected += $k; $allOk = $false; continue }
+        $applied[$k] = Set-WmiFeature $other $EcLimitIds[$k] $val
+        if (-not $applied[$k]) { $allOk = $false }
+    }
+    @{ ok = $allOk; applied = $applied; rejected = $rejected } | ConvertTo-Json -Depth 4 -Compress
+    exit 0
+}
+
 if ($Action -eq "fan-fullspeed") {
     $other = Get-CimInstance -Namespace root\WMI -ClassName LENOVO_OTHER_METHOD -ErrorAction SilentlyContinue
     if (-not $other -or $FullSpeed -lt 0) {
@@ -78,21 +159,32 @@ if ($Action -eq "wmi-custom-set") {
         exit 0
     }
     $applied = @{}
-    if ($CpuPl2 -ge 60 -and $CpuPl2 -le 210)     { $applied.cpu_pl2      = Set-WmiFeature $other 0x01010000 $CpuPl2 }
-    if ($CpuPl1 -ge 50 -and $CpuPl1 -le 165)     { $applied.cpu_pl1      = Set-WmiFeature $other 0x01020000 $CpuPl1 }
-    if ($CpuCross -ge 30 -and $CpuCross -le 105) { $applied.cpu_cross    = Set-WmiFeature $other 0x01060000 $CpuCross }
-    if ($CpuTemp -ge 85 -and $CpuTemp -le 105)   { $applied.cpu_temp_lim = Set-WmiFeature $other 0x01040000 $CpuTemp }
-    if ($GpuTemp -ge 75 -and $GpuTemp -le 87)    { $applied.gpu_temp_lim = Set-WmiFeature $other 0x02030000 $GpuTemp }
-    # Critical 83F5 BIOS fix: God Mode (0xFF) defaults GPU to 95W cTGP + 15W DB (110W) and 0x0204=40W!
-    # Always unlock full 150W cTGP + 25W Dynamic Boost (175W) + 135W cross-power matching Extreme mode.
-    $applied.gpu_ctgp      = Set-WmiFeature $other 0x02020000 150
-    $applied.gpu_dyn_boost = Set-WmiFeature $other 0x02010000 25
-    $applied.gpu_cross_pwr = Set-WmiFeature $other 0x02040000 135
-    $applied.gpu_pwr_off   = Set-WmiFeature $other 0x020B0000 0
-    $applied.cpu_boost_en  = Set-WmiFeature $other 0x01080000 1
-    $applied.gpu_boost_en  = Set-WmiFeature $other 0x02050000 1
-    if ($FullSpeed -ge 0)                        { $applied.fan_fullspeed = Set-WmiFeature $other 0x04020000 $(if($FullSpeed -gt 0){1}else{0}) }
-    @{ ok = $true; applied = $applied } | ConvertTo-Json -Depth 4 -Compress
+    $skipped = @()
+    # A value that cannot be read back cannot be restored after the session, so it is not written either.
+    function Set-Restorable($name, [int]$val) {
+        if ((Get-WmiFeature $other $EcLimitIds[$name]) -lt 0) { $script:skipped += $name; return }
+        $script:applied[$name] = Set-WmiFeature $other $EcLimitIds[$name] $val
+    }
+    if ($CpuPl2 -ge 60 -and $CpuPl2 -le 210)     { Set-Restorable cpu_pl2 $CpuPl2 }
+    if ($CpuPl1 -ge 50 -and $CpuPl1 -le 165)     { Set-Restorable cpu_pl1 $CpuPl1 }
+    if ($CpuCross -ge 30 -and $CpuCross -le 105) { Set-Restorable cpu_cross $CpuCross }
+    if ($CpuTemp -ge 85 -and $CpuTemp -le 105)   { Set-Restorable cpu_temp_lim $CpuTemp }
+    if ($GpuTemp -ge 75 -and $GpuTemp -le 87)    { Set-Restorable gpu_temp_lim $GpuTemp }
+    # 83F5 BIOS fix: God Mode (0xFF) defaults the GPU to 95W cTGP + 15W DB (110W) and 0x0204=40W, so unlock
+    # 150W cTGP + 25W Dynamic Boost (175W) + 135W cross-power matching Extreme mode. These wattages are
+    # specific to that machine type and are never written on any other model.
+    $machineTypes = Get-MachineTypes
+    $gpuUnlock = [bool]($machineTypes | Where-Object { $_ -like '83F5*' })
+    if ($gpuUnlock) {
+        Set-Restorable gpu_ctgp 150
+        Set-Restorable gpu_dyn_boost 25
+        Set-Restorable gpu_cross_pwr 135
+        Set-Restorable gpu_pwr_off 0
+        Set-Restorable cpu_boost_en 1
+        Set-Restorable gpu_boost_en 1
+    }
+    if ($FullSpeed -ge 0)                        { Set-Restorable fan_fullspeed $(if($FullSpeed -gt 0){1}else{0}) }
+    @{ ok = $true; applied = $applied; skipped = $skipped; gpu_unlock = $gpuUnlock; machine_type = (@($machineTypes) + @(''))[0] } | ConvertTo-Json -Depth 4 -Compress
     exit 0
 }
 

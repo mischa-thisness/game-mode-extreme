@@ -1222,6 +1222,38 @@ def set_wmi_custom_limits(pl2=-1, pl1=-1, cross=-1, cpu_temp=-1, gpu_temp=-1, fu
     return _call_hw_helper(args, timeout=10)
 
 
+# EC values that wmi-custom-set may write (key in wmi-limits-get's 'limits' -> wmi-restore parameter).
+EC_LIMIT_PARAMS = {
+    "cpu_pl2": "-CpuPl2",
+    "cpu_pl1": "-CpuPl1",
+    "cpu_cross": "-CpuCross",
+    "cpu_temp_lim": "-CpuTemp",
+    "gpu_temp_lim": "-GpuTemp",
+    "gpu_ctgp": "-GpuCtgp",
+    "gpu_dyn_boost": "-GpuDynBoost",
+    "gpu_cross_pwr": "-GpuCrossPwr",
+    "gpu_pwr_off": "-GpuPwrOff",
+    "cpu_boost_en": "-CpuBoostEn",
+    "gpu_boost_en": "-GpuBoostEn",
+}
+
+
+def read_wmi_limits() -> dict:
+    """Current Lenovo EC power/temperature limits, boost flags and fan full-speed state ('limits';
+    -1 = not readable). Read before a session writes them, so the exit can put them back."""
+    return _call_hw_helper(["-Action", "wmi-limits-get"], timeout=8)
+
+
+def restore_wmi_limits(prior: dict) -> dict:
+    """Writes back EC values captured by read_wmi_limits() (keys of EC_LIMIT_PARAMS; others ignored)."""
+    args = ["-Action", "wmi-restore"]
+    for key, param in EC_LIMIT_PARAMS.items():
+        val = prior.get(key)
+        if isinstance(val, int) and not isinstance(val, bool) and val >= 0:
+            args += [param, str(val)]
+    return _call_hw_helper(args, timeout=10)
+
+
 def set_fan_fullspeed(enabled: bool) -> dict:
     return _call_hw_helper(["-Action", "fan-fullspeed", "-FullSpeed", "1" if enabled else "0"], timeout=8)
 
