@@ -372,6 +372,19 @@ public static class GameModeAgentCli
         }
     }
 
+    private static JsonNode? TrySaveChanges(GamingModeConfig baseline, GamingModeConfig edited)
+    {
+        try
+        {
+            GamingModeConfig.SaveChanges(baseline, edited);
+            return null;
+        }
+        catch (Exception ex)
+        {
+            return JsonSerializer.SerializeToNode(new { ok = false, error = "config_save_failed", message = ex.Message }, CompactJson)!;
+        }
+    }
+
     private static async Task<(bool Ok, JsonNode Payload)> ExecuteFallbackToolAsync(string name, JsonObject args)
     {
         var cfg = GamingModeConfig.Load();
@@ -431,6 +444,9 @@ public static class GameModeAgentCli
 
         if (name == "gme_profiles")
         {
+            // Saves below write only the profile that changed into config.json as it is on disk now, so other
+            // settings (kill switch, OC opt-in, profiles written by the daemon meanwhile) are never reverted.
+            var baseline = cfg.Clone();
             string act = (args["action"]?.GetValue<string>() ?? "list").Trim().ToLowerInvariant();
             if (act == "list")
             {
@@ -458,7 +474,7 @@ public static class GameModeAgentCli
             {
                 if (!cfg.Profiles.Remove(pkey))
                     return (false, JsonSerializer.SerializeToNode(new { ok = false, error = "profile_not_found", profile_key = pkey }, CompactJson)!);
-                cfg.Save();
+                if (TrySaveChanges(baseline, cfg) is { } saveError) return (false, saveError);
                 await DaemonClient.ReloadAsync().ConfigureAwait(false);
                 return (true, JsonSerializer.SerializeToNode(new { ok = true, deleted = pkey }, CompactJson)!);
             }
@@ -478,7 +494,7 @@ public static class GameModeAgentCli
                 }
                 p.AutoClassified = false;
                 cfg.Profiles[pkey] = p;
-                cfg.Save();
+                if (TrySaveChanges(baseline, cfg) is { } saveError) return (false, saveError);
                 await DaemonClient.ReloadAsync().ConfigureAwait(false);
                 return (true, JsonSerializer.SerializeToNode(new { ok = true, profile_key = pkey, profile = p }, CompactJson)!);
             }

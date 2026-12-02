@@ -1,5 +1,6 @@
 using System.IO;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using Microsoft.Win32;
 
@@ -159,44 +160,72 @@ public sealed class GamingModeConfig
         PropertyNameCaseInsensitive = true,
     };
 
-    public static GamingModeConfig Load()
+    /// <summary>The config on disk (defaults when the file does not exist yet). On a read or parse error this
+    /// returns defaults for display only: every save goes through <see cref="SaveChanges"/>, which refuses to
+    /// overwrite a file it cannot parse, so those defaults never replace the user's file.</summary>
+    public static GamingModeConfig Load() => TryLoad(out var cfg, out _) ? cfg : new GamingModeConfig();
+
+    public static bool TryLoad(out GamingModeConfig cfg, out string? error)
     {
+        error = null;
         try
         {
             if (File.Exists(ConfigPath))
             {
-                var raw = File.ReadAllText(ConfigPath);
-                var cfg = JsonSerializer.Deserialize<GamingModeConfig>(raw, JsonOpts);
-                if (cfg != null)
-                {
-                    cfg.Version = 3;
-                    cfg.Actions ??= new GamingActionsConfig();
-                    cfg.Tuning ??= new HardwareTuningConfig();
-                    cfg.Telemetry ??= new TelemetryConfig();
-                    cfg.AutoClassify ??= new AutoClassifyConfig();
-                    cfg.Agent ??= new AgentConfig();
-                    cfg.Profiles ??= new Dictionary<string, PerGameProfile>();
-                    cfg.GamePathRoots ??= new List<string>();
-                    cfg.IgnoreGamePathSubstrings ??= new List<string>();
-                    cfg.IgnoreGameExes ??= new List<string>();
-                    cfg.IgnoreSteamAppIds ??= new List<int>();
-                    cfg.ExtraGameExes ??= new List<string>();
-                    return cfg;
-                }
+                var parsed = JsonSerializer.Deserialize<GamingModeConfig>(File.ReadAllText(ConfigPath), JsonOpts);
+                if (parsed == null) throw new JsonException("config.json is empty or null");
+                cfg = Normalize(parsed);
+                return true;
             }
+            cfg = new GamingModeConfig();
+            return true;
         }
-        catch { }
-        return new GamingModeConfig();
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            cfg = new GamingModeConfig();
+            return false;
+        }
     }
 
-    public void Save()
+    private static GamingModeConfig Normalize(GamingModeConfig cfg)
     {
-        Directory.CreateDirectory(ConfigDir);
-        Version = 3;
-        var json = JsonSerializer.Serialize(this, JsonOpts);
-        var tmp = ConfigPath + ".tmp";
-        File.WriteAllText(tmp, json);
-        File.Move(tmp, ConfigPath, overwrite: true);
+        cfg.Version = 3;
+        cfg.Actions ??= new GamingActionsConfig();
+        cfg.Tuning ??= new HardwareTuningConfig();
+        cfg.Telemetry ??= new TelemetryConfig();
+        cfg.AutoClassify ??= new AutoClassifyConfig();
+        cfg.Agent ??= new AgentConfig();
+        cfg.Profiles ??= new Dictionary<string, PerGameProfile>();
+        cfg.GamePathRoots ??= new List<string>();
+        cfg.IgnoreGamePathSubstrings ??= new List<string>();
+        cfg.IgnoreGameExes ??= new List<string>();
+        cfg.IgnoreSteamAppIds ??= new List<int>();
+        cfg.ExtraGameExes ??= new List<string>();
+        return cfg;
+    }
+
+    public JsonObject ToJsonObject() => (JsonObject)JsonSerializer.SerializeToNode(this, JsonOpts)!;
+
+    public GamingModeConfig Clone() =>
+        Normalize(JsonSerializer.Deserialize<GamingModeConfig>(JsonSerializer.Serialize(this, JsonOpts), JsonOpts)!);
+
+    /// <summary>Last-write stamp of config.json (null when missing), to notice edits made by other writers.</summary>
+    public static (DateTime WriteUtc, long Length)? FileStamp() => ConfigPatch.Stamp(ConfigPath);
+
+    /// <summary>
+    /// Saves only what differs between <paramref name="baseline"/> (the config as it was loaded) and
+    /// <paramref name="edited"/>, merged into config.json as it is on disk now, and returns the merged result.
+    /// Profiles, policies and switches changed meanwhile by the daemon, agents or a hand edit are kept.
+    /// Throws <see cref="ConfigFileUnreadableException"/> (file left untouched) when config.json cannot be parsed.
+    /// </summary>
+    public static GamingModeConfig SaveChanges(GamingModeConfig baseline, GamingModeConfig edited) =>
+        SaveEdits(ConfigPatch.Diff(baseline.ToJsonObject(), edited.ToJsonObject()));
+
+    public static GamingModeConfig SaveEdits(IReadOnlyCollection<ConfigEdit> edits)
+    {
+        var doc = ConfigPatch.PatchFile(ConfigPath, edits, () => new GamingModeConfig().ToJsonObject());
+        return Normalize(doc.Deserialize<GamingModeConfig>(JsonOpts) ?? new GamingModeConfig());
     }
 
     public static bool IsWindowsBuiltInGameModeOn()

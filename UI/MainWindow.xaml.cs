@@ -29,6 +29,12 @@ public partial class MainWindow : Window
 
     private readonly bool _previewMode;
     private GamingModeConfig _cfg;
+    // The config as last read from disk; _cfg minus _cfgBase is what code-behind changed directly (presets,
+    // profiles, lists). _cfgBound is what the controls showed when last bound; controls minus _cfgBound is
+    // what the user changed. Only those differences are saved (field patch), never the whole snapshot.
+    private GamingModeConfig _cfgBase = new();
+    private GamingModeConfig _cfgBound = new();
+    private (DateTime WriteUtc, long Length)? _cfgStamp;
     private bool _suppressSave;
     private bool _suppressProfUi;
     private int _activeNav;
@@ -45,9 +51,12 @@ public partial class MainWindow : Window
         _previewMode = previewMode;
         InitializeComponent();
         _cfg = GamingModeConfig.Load();
+        _cfgBase = _cfg.Clone();
+        _cfgStamp = GamingModeConfig.FileStamp();
         BuildAppToggleCards();
         BindConfigToUi();
         SelectNavIndex(0);
+        Activated += (_, _) => ReloadConfigIfChangedOnDisk();
 
         _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
         _pollTimer.Tick += async (_, _) =>
@@ -285,8 +294,36 @@ public partial class MainWindow : Window
             LstGameRoots.ItemsSource = null; LstGameRoots.ItemsSource = _cfg.GamePathRoots.ToList();
             LstExtraExes.ItemsSource = null; LstExtraExes.ItemsSource = _cfg.ExtraGameExes.ToList();
             LstIgnoreAppIds.ItemsSource = null; LstIgnoreAppIds.ItemsSource = _cfg.IgnoreSteamAppIds.Select(x => x.ToString()).ToList();
+            CaptureBoundSnapshot();
         }
         finally { _suppressSave = false; }
+    }
+
+    /// <summary>Records what the controls show right now, so a later save writes only controls the user moved.</summary>
+    private void CaptureBoundSnapshot()
+    {
+        var bound = _cfg.Clone();
+        CopyControlsInto(bound);
+        _cfgBound = bound;
+    }
+
+    /// <summary>Takes over a config just read from or written to disk and shows it.</summary>
+    private void AdoptConfig(GamingModeConfig fresh)
+    {
+        _cfg = fresh;
+        _cfgBase = fresh.Clone();
+        _cfgStamp = GamingModeConfig.FileStamp();
+        SelectAudioMatches();
+        BindConfigToUi();
+    }
+
+    /// <summary>Picks up changes the daemon, an agent or a text editor saved while this window was open.</summary>
+    private void ReloadConfigIfChangedOnDisk()
+    {
+        if (_suppressSave || GamingModeConfig.FileStamp() == _cfgStamp) return;
+        // Edits that could not be saved yet (for example while config.json was unreadable) are not discarded.
+        if (ConfigPatch.Diff(_cfgBase.ToJsonObject(), _cfg.ToJsonObject()).Count > 0) return;
+        if (GamingModeConfig.TryLoad(out var fresh, out _)) AdoptConfig(fresh);
     }
 
     private void UpdateSliderLabels()
@@ -320,32 +357,44 @@ public partial class MainWindow : Window
             LblCurrentInput.Text = $"Current default: {_audioInv.DefaultCaptureName}";
 
             CmbAudioOutput.Items.Clear();
-            bool matchedOut = false;
-            foreach (var d in _audioInv.ActiveRender)
-            {
-                CmbAudioOutput.Items.Add(d);
-                if (d.Name.Equals(_cfg.Actions.GamingAudioOutputMatch, StringComparison.OrdinalIgnoreCase)) { CmbAudioOutput.SelectedItem = d; matchedOut = true; }
-            }
-            if (!matchedOut && !string.IsNullOrWhiteSpace(_cfg.Actions.GamingAudioOutputMatch))
-            {
-                var s = new AudioDeviceItem { Id = "", Name = _cfg.Actions.GamingAudioOutputMatch };
-                CmbAudioOutput.Items.Insert(0, s); CmbAudioOutput.SelectedItem = s;
-            }
-
+            foreach (var d in _audioInv.ActiveRender) CmbAudioOutput.Items.Add(d);
             CmbAudioInput.Items.Clear();
-            bool matchedIn = false;
-            foreach (var d in _audioInv.ActiveCapture)
-            {
-                CmbAudioInput.Items.Add(d);
-                if (d.Name.Equals(_cfg.Actions.GamingAudioInputMatch, StringComparison.OrdinalIgnoreCase)) { CmbAudioInput.SelectedItem = d; matchedIn = true; }
-            }
-            if (!matchedIn && !string.IsNullOrWhiteSpace(_cfg.Actions.GamingAudioInputMatch))
-            {
-                var s = new AudioDeviceItem { Id = "", Name = _cfg.Actions.GamingAudioInputMatch };
-                CmbAudioInput.Items.Insert(0, s); CmbAudioInput.SelectedItem = s;
-            }
+            foreach (var d in _audioInv.ActiveCapture) CmbAudioInput.Items.Add(d);
+            SelectAudioMatches();
+            CaptureBoundSnapshot();
         }
         finally { _suppressSave = false; }
+    }
+
+    /// <summary>Selects the configured gaming audio devices among the listed ones (adds a placeholder entry for a
+    /// configured device that is not currently present).</summary>
+    private void SelectAudioMatches()
+    {
+        bool prev = _suppressSave;
+        _suppressSave = true;
+        try
+        {
+            SelectAudioMatch(CmbAudioOutput, _cfg.Actions.GamingAudioOutputMatch);
+            SelectAudioMatch(CmbAudioInput, _cfg.Actions.GamingAudioInputMatch);
+        }
+        finally { _suppressSave = prev; }
+    }
+
+    private static void SelectAudioMatch(System.Windows.Controls.ComboBox combo, string? wanted)
+    {
+        foreach (var item in combo.Items)
+        {
+            if (item is AudioDeviceItem d && d.Name.Equals(wanted, StringComparison.OrdinalIgnoreCase))
+            {
+                combo.SelectedItem = d;
+                return;
+            }
+        }
+        if (!string.IsNullOrWhiteSpace(wanted))
+        {
+            var s = new AudioDeviceItem { Id = "", Name = wanted };
+            combo.Items.Insert(0, s); combo.SelectedItem = s;
+        }
     }
 
     private void RefreshWindowsGameModeBanner()
@@ -354,55 +403,71 @@ public partial class MainWindow : Window
         WinGameModeCompareTitle.Text = $"Distinct from Windows Built-In Game Mode (Windows Setting: {(winOn ? "On" : "Off")})";
     }
 
+    /// <summary>Copies every settings control into <paramref name="c"/>.</summary>
+    private void CopyControlsInto(GamingModeConfig c)
+    {
+        c.Enabled = ChkMasterEnabledOverview.IsChecked == true;
+        c.Actions.DisableInternalDisplay = ChkDisableInternalDisplay.IsChecked == true;
+        c.Actions.SwitchAudioToHeadphones = ChkSwitchAudioHeadphones.IsChecked == true;
+        c.Actions.RestorePowerMode = ChkRestorePowerMode.IsChecked == true;
+        c.Actions.PauseTailscaleExitNode = ChkPauseTailscale.IsChecked == true;
+        c.Actions.RestoreAllOnExit = ChkRestoreAll.IsChecked == true;
+
+        c.Tuning.GpuOcEnabled = ChkGpuOcEnabled.IsChecked == true;
+        c.Tuning.GpuCoreOffsetMhz = (int)SldGpuCoreOc.Value;
+        c.Tuning.GpuMemOffsetMhz = (int)SldGpuMemOc.Value;
+        c.Tuning.GpuVoltCapMv = (int)SldGpuVoltCap.Value <= 775 ? 0 : (int)SldGpuVoltCap.Value;
+        c.Tuning.CustomPowerLimitsEnabled = ChkCustomPowerLimits.IsChecked == true;
+        c.Tuning.CpuPl2Watts = (int)SldCpuPl2.Value;
+        c.Tuning.CpuPl1Watts = (int)SldCpuPl1.Value;
+        c.Tuning.CpuCrossLoadWatts = (int)SldCpuCross.Value;
+        c.Tuning.CpuTempLimitC = (int)SldCpuTempLim.Value;
+        c.Tuning.GpuTempLimitC = (int)SldGpuTempLim.Value;
+        c.Tuning.FanFullSpeed = ChkFanFullSpeed.IsChecked == true;
+        c.Tuning.PurgeStandbyRam = ChkPurgeStandbyRam.IsChecked == true;
+        c.Tuning.BoostGamePriority = ChkBoostGamePriority.IsChecked == true;
+        c.Tuning.PinLaunchersToECores = ChkPinLaunchersECores.IsChecked == true;
+        c.Tuning.LockWinKey = ChkLockWinKey.IsChecked == true;
+        c.Tuning.LockTouchpad = ChkLockTouchpad.IsChecked == true;
+        c.Telemetry.RecordSessions = ChkRecordSessions.IsChecked == true;
+        c.Telemetry.RecordFpsEtw = ChkRecordFpsEtw.IsChecked == true;
+        c.AutoClassify.Enabled = ChkAutoClassifyEnabled.IsChecked == true;
+        bool telProm = ChkTelemetryPromote.IsChecked == true;
+        c.AutoClassify.TelemetryAutoPromote = telProm;
+        c.AutoClassify.NotifyOnChange = telProm;
+
+        if (CmbPowerMode.SelectedItem is ComboBoxItem pi) c.Actions.PowerMode = pi.Tag?.ToString() ?? "extreme";
+        if (CmbAudioOutput.SelectedItem is AudioDeviceItem ao) c.Actions.GamingAudioOutputMatch = ao.Name;
+        if (CmbAudioInput.SelectedItem is AudioDeviceItem ai) c.Actions.GamingAudioInputMatch = ai.Name;
+
+        c.GameStartConfirmSec = SldStartConfirm.Value;
+        c.GameExitDebounceSec = SldExitDebounce.Value;
+        c.PollIntervalSec = SldPollInterval.Value;
+    }
+
     private async Task SaveAndSyncAsync()
     {
         if (_suppressSave) return;
         try
         {
-            _cfg.Enabled = ChkMasterEnabledOverview.IsChecked == true;
-            _cfg.Actions.DisableInternalDisplay = ChkDisableInternalDisplay.IsChecked == true;
-            _cfg.Actions.SwitchAudioToHeadphones = ChkSwitchAudioHeadphones.IsChecked == true;
-            _cfg.Actions.RestorePowerMode = ChkRestorePowerMode.IsChecked == true;
-            _cfg.Actions.PauseTailscaleExitNode = ChkPauseTailscale.IsChecked == true;
-            _cfg.Actions.RestoreAllOnExit = ChkRestoreAll.IsChecked == true;
-
-            _cfg.Tuning.GpuOcEnabled = ChkGpuOcEnabled.IsChecked == true;
-            _cfg.Tuning.GpuCoreOffsetMhz = (int)SldGpuCoreOc.Value;
-            _cfg.Tuning.GpuMemOffsetMhz = (int)SldGpuMemOc.Value;
-            _cfg.Tuning.GpuVoltCapMv = (int)SldGpuVoltCap.Value <= 775 ? 0 : (int)SldGpuVoltCap.Value;
-            _cfg.Tuning.CustomPowerLimitsEnabled = ChkCustomPowerLimits.IsChecked == true;
-            _cfg.Tuning.CpuPl2Watts = (int)SldCpuPl2.Value;
-            _cfg.Tuning.CpuPl1Watts = (int)SldCpuPl1.Value;
-            _cfg.Tuning.CpuCrossLoadWatts = (int)SldCpuCross.Value;
-            _cfg.Tuning.CpuTempLimitC = (int)SldCpuTempLim.Value;
-            _cfg.Tuning.GpuTempLimitC = (int)SldGpuTempLim.Value;
-            _cfg.Tuning.FanFullSpeed = ChkFanFullSpeed.IsChecked == true;
-            _cfg.Tuning.PurgeStandbyRam = ChkPurgeStandbyRam.IsChecked == true;
-            _cfg.Tuning.BoostGamePriority = ChkBoostGamePriority.IsChecked == true;
-            _cfg.Tuning.PinLaunchersToECores = ChkPinLaunchersECores.IsChecked == true;
-            _cfg.Tuning.LockWinKey = ChkLockWinKey.IsChecked == true;
-            _cfg.Tuning.LockTouchpad = ChkLockTouchpad.IsChecked == true;
-            _cfg.Telemetry.RecordSessions = ChkRecordSessions.IsChecked == true;
-            _cfg.Telemetry.RecordFpsEtw = ChkRecordFpsEtw.IsChecked == true;
-            _cfg.AutoClassify.Enabled = ChkAutoClassifyEnabled.IsChecked == true;
-            bool telProm = ChkTelemetryPromote.IsChecked == true;
-            _cfg.AutoClassify.TelemetryAutoPromote = telProm;
-            _cfg.AutoClassify.NotifyOnChange = telProm;
-
-            if (CmbPowerMode.SelectedItem is ComboBoxItem pi) _cfg.Actions.PowerMode = pi.Tag?.ToString() ?? "extreme";
-            if (CmbAudioOutput.SelectedItem is AudioDeviceItem ao) _cfg.Actions.GamingAudioOutputMatch = ao.Name;
-            if (CmbAudioInput.SelectedItem is AudioDeviceItem ai) _cfg.Actions.GamingAudioInputMatch = ai.Name;
-
-            _cfg.GameStartConfirmSec = SldStartConfirm.Value;
-            _cfg.GameExitDebounceSec = SldExitDebounce.Value;
-            _cfg.PollIntervalSec = SldPollInterval.Value;
-
-            _cfg.Save();
+            // Field patch: only settings the user changed in this window (controls that differ from what was
+            // bound, plus direct edits such as presets and profiles) are merged into config.json as it is on disk
+            // now. Profiles, policies and switches written meanwhile by the daemon, agents or an editor survive.
+            var current = _cfg.Clone();
+            CopyControlsInto(current);
+            var edits = ConfigPatch.Diff(_cfgBase.ToJsonObject(), _cfg.ToJsonObject());
+            edits.AddRange(ConfigPatch.Diff(_cfgBound.ToJsonObject(), current.ToJsonObject()));
+            AdoptConfig(GamingModeConfig.SaveEdits(edits));
             bool reloaded = await DaemonClient.ReloadAsync();
             var ts = DateTime.Now.ToString("HH:mm:ss");
             FooterSyncDot.Fill = (System.Windows.Media.Brush)FindResource(reloaded ? "GreenBrush" : "AmberBrush");
             FooterSyncText.Text = reloaded ? $"Saved & synced live to daemon · {ts}" : $"Saved to config.json (daemon offline) · {ts}";
             if (_activeNav == 0) await RefreshLiveStateAsync(includeDryRun: true);
+        }
+        catch (ConfigFileUnreadableException ex)
+        {
+            FooterSyncDot.Fill = (System.Windows.Media.Brush)FindResource("DangerBrush");
+            FooterSyncText.Text = $"Not saved: {ex.Message}. Fix or delete config.json; it was left untouched.";
         }
         catch (Exception ex)
         {
@@ -1016,7 +1081,7 @@ public partial class MainWindow : Window
             }
             catch { }
 
-            _cfg = GamingModeConfig.Load();
+            if (GamingModeConfig.TryLoad(out var fresh, out _)) AdoptConfig(fresh);
             int idx = LstInstalledGames.SelectedIndex;
             await RefreshInstalledGamesAsync();
             if (idx >= 0 && idx < _installedGames.Count)
