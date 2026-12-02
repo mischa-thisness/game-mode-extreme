@@ -1454,8 +1454,51 @@ def _cleared_snapshot_value(value):
 # own startup entries. After a reboot they are cleared without action, because "restoring" them would
 # overwrite settings re-applied at boot or start apps a second time.
 REBOOT_RESETS_KEYS = (
-    "vram_p0_locked", "gpu_oc_applied", "prior_gpu_core_mhz", "prior_gpu_mem_mhz", "ecore_pinned_pids",
+    "vram_p0_locked", "gpu_oc_applied", "prior_gpu_core_mhz", "prior_gpu_mem_mhz", "prior_gpu_oc_known",
+    "prior_gpu_vf_deltas_khz", "ecore_pinned_pids",
 ) + APP_RESTORE_KEYS
+
+# Snapshot keys of one GPU OC restore step (gpu_oc_applied first: it decides whether the step runs).
+GPU_OC_KEYS = ("gpu_oc_applied", "prior_gpu_core_mhz", "prior_gpu_mem_mhz", "prior_gpu_oc_known",
+               "prior_gpu_vf_deltas_khz")
+
+
+def capture_prior_gpu_oc(rec: dict) -> bool:
+    """Reads the live P0 core/memory offsets and VF-curve deltas into the snapshot before a per-game OC
+    overwrites them, so the exit restores the user's own state (an LLT/Afterburner curve or undervolt)
+    instead of stock. Returns False when they could not be read; the exit then falls back to stock."""
+    prior = hw.get_gpu_oc(with_vf_curve=True)
+    if not isinstance(prior, dict) or not prior.get("ok"):
+        log(f"WARNING: could not read the current GPU OC before applying one ({(prior or {}).get('error')}); "
+            "it will be reset to stock at exit")
+        return False
+    vf = prior.get("vf_deltas_khz")
+    rec["prior_gpu_core_mhz"] = int(prior.get("core_mhz") or 0)
+    rec["prior_gpu_mem_mhz"] = int(prior.get("mem_mhz") or 0)
+    rec["prior_gpu_vf_deltas_khz"] = [int(d) for d in vf] if isinstance(vf, list) else []
+    rec["prior_gpu_oc_known"] = True
+    return True
+
+
+def restore_gpu_oc(snap: dict) -> str:
+    """Puts the GPU OC back to what capture_prior_gpu_oc() recorded (stock when nothing was recorded).
+    Raises when the helper does not confirm, so the step stays in the snapshot for a retry."""
+    if snap.get("prior_gpu_oc_known"):
+        core = int(snap.get("prior_gpu_core_mhz") or 0)
+        mem = int(snap.get("prior_gpu_mem_mhz") or 0)
+        vf = snap.get("prior_gpu_vf_deltas_khz")
+        vf = [int(d) for d in vf] if isinstance(vf, list) else []
+        res = hw.set_gpu_oc(core, mem, 0, vf_deltas_khz=vf or None)
+        label = f"gpu-oc(prior {core:+d}/{mem:+d})"
+        if isinstance(res, dict) and res.get("ok") and vf and not res.get("vf_restored"):
+            log("WARNING: GPU VF curve layout changed since it was captured; only the core/memory offsets "
+                "were restored")
+    else:
+        res = hw.set_gpu_oc(0, 0, 0)
+        label = "gpu-oc(0/0)"
+    if not isinstance(res, dict) or not res.get("ok"):
+        raise RuntimeError(f"gpu-oc-set failed: {(res or {}).get('error') if isinstance(res, dict) else res}")
+    return label
 
 # Reboot recovery runs at daemon start, when audio, display and Legion Toolkit may still be coming up:
 # failed steps are retried this many times in total, this far apart, before they are recorded as unrestored.
@@ -1525,8 +1568,7 @@ def restore_from_snapshot(snap: dict, cfg: dict, *, nvml=None, persist=None, aft
 
     # 0b. Restore Hardware Tuning (VRAM P0 Lock, GPU OC, Fan Full-Speed, Win-Key/Touchpad, Launcher E-Core Affinity)
     step(("vram_p0_locked",), "vram-p0-reset", lambda: (nvml or hw.NvmlMonitor()).reset_memory_lock() or True)
-    step(("gpu_oc_applied", "prior_gpu_core_mhz", "prior_gpu_mem_mhz"), "gpu-oc(0/0)",
-         lambda: hw.set_gpu_oc(0, 0, 0) or True)
+    step(GPU_OC_KEYS, "gpu-oc", lambda: restore_gpu_oc(snap))
     step(("fan_fullspeed_set",), "fan-auto", lambda: hw.set_fan_fullspeed(False) or True)
     step(("win_key_prior",), "win-key", lambda: hw.set_llt_feature("win-key", snap["win_key_prior"]) or True)
     step(("touchpad_prior",), "touchpad",
@@ -2105,6 +2147,8 @@ class GamingModeEngine:
             "gpu_oc_applied": False,
             "prior_gpu_core_mhz": 0,
             "prior_gpu_mem_mhz": 0,
+            "prior_gpu_oc_known": False,
+            "prior_gpu_vf_deltas_khz": [],
             "vram_p0_locked": False,
             "fan_fullspeed_set": False,
             "win_key_prior": "",
@@ -2168,11 +2212,10 @@ class GamingModeEngine:
             mem_off = int(tun.get("gpu_mem_offset_mhz", 0))
             volt_cap = int(tun.get("gpu_volt_cap_mv", 0) or 0)
             if core_off != 0 or mem_off != 0 or volt_cap > 0:
+                capture_prior_gpu_oc(rec)
                 res_oc = hw.set_gpu_oc(core_off, mem_off, volt_cap)
                 if res_oc.get("ok"):
                     rec["gpu_oc_applied"] = True
-                    rec["prior_gpu_core_mhz"] = 0
-                    rec["prior_gpu_mem_mhz"] = 0
                     self._save_state()
                     log(
                         f"GPU OC applied: core={res_oc.get('applied_core_mhz')} MHz, "

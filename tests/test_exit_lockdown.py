@@ -347,6 +347,71 @@ class RestoreFromSnapshotTests(_EngineTestBase):
         self.assertGreaterEqual(w.get_boot_id(), 0)
 
 
+class GpuOcPriorValueTests(unittest.TestCase):
+    """ENG-V2 / COR-12: a per-game GPU OC is undone to the captured prior values, not to stock."""
+
+    def setUp(self):
+        self.sets = []
+        self.result = {"ok": True, "vf_restored": True}
+        p = mock.patch.object(w.hw, "set_gpu_oc", self.fake_set)
+        p.start()
+        self.addCleanup(p.stop)
+        p = mock.patch.object(w, "log", lambda msg: None)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def fake_set(self, core, mem, cap=0, vf_deltas_khz=None):
+        self.sets.append((core, mem, cap, vf_deltas_khz))
+        return self.result
+
+    def test_capture_reads_offsets_and_vf_curve(self):
+        rec = {}
+        live = {"ok": True, "core_mhz": 120, "mem_mhz": 800, "vf_deltas_khz": [0, -15000, 30000]}
+        with mock.patch.object(w.hw, "get_gpu_oc", lambda with_vf_curve=False: live if with_vf_curve else {}):
+            self.assertTrue(w.capture_prior_gpu_oc(rec))
+        self.assertEqual(rec, {"prior_gpu_core_mhz": 120, "prior_gpu_mem_mhz": 800,
+                               "prior_gpu_vf_deltas_khz": [0, -15000, 30000], "prior_gpu_oc_known": True})
+
+    def test_capture_failure_leaves_the_snapshot_unchanged(self):
+        rec = {}
+        with mock.patch.object(w.hw, "get_gpu_oc", lambda with_vf_curve=False: {"ok": False, "error": "helper timeout"}):
+            self.assertFalse(w.capture_prior_gpu_oc(rec))
+        self.assertEqual(rec, {})
+
+    def test_exit_restores_the_captured_curve(self):
+        snap = {"gpu_oc_applied": True, "prior_gpu_core_mhz": 120, "prior_gpu_mem_mhz": 800,
+                "prior_gpu_oc_known": True, "prior_gpu_vf_deltas_khz": [0, -15000, 30000]}
+        restored, failed = w.restore_from_snapshot(snap, {"actions": {}})
+        self.assertEqual(failed, [])
+        self.assertEqual(self.sets, [(120, 800, 0, [0, -15000, 30000])])
+        self.assertIn("gpu-oc(prior +120/+800)", restored)
+        for key in w.GPU_OC_KEYS:
+            self.assertFalse(snap[key], key)
+
+    def test_snapshot_without_prior_values_resets_to_stock(self):
+        # Snapshots written before prior values were captured (or when the read failed).
+        snap = {"gpu_oc_applied": True, "prior_gpu_core_mhz": 0, "prior_gpu_mem_mhz": 0}
+        restored, failed = w.restore_from_snapshot(snap, {"actions": {}})
+        self.assertEqual(self.sets, [(0, 0, 0, None)])
+        self.assertIn("gpu-oc(0/0)", restored)
+
+    def test_unconfirmed_restore_is_kept_for_retry(self):
+        self.result = {"ok": False, "error": "helper timeout"}
+        snap = {"gpu_oc_applied": True, "prior_gpu_oc_known": True, "prior_gpu_core_mhz": 50,
+                "prior_gpu_mem_mhz": 0, "prior_gpu_vf_deltas_khz": []}
+        restored, failed = w.restore_from_snapshot(snap, {"actions": {}})
+        self.assertEqual(failed, ["gpu-oc"])
+        self.assertTrue(snap["gpu_oc_applied"])
+        self.assertEqual(snap["prior_gpu_core_mhz"], 50)
+
+    def test_reboot_clears_gpu_oc_without_writing(self):
+        snap = {"gpu_oc_applied": True, "prior_gpu_oc_known": True, "prior_gpu_core_mhz": 50,
+                "prior_gpu_mem_mhz": 0, "prior_gpu_vf_deltas_khz": [1, 2]}
+        w.restore_from_snapshot(snap, {"actions": {}}, after_reboot=True)
+        self.assertEqual(self.sets, [])
+        self.assertEqual(snap["prior_gpu_vf_deltas_khz"], [])
+
+
 class ExitNodeDefaultTests(unittest.TestCase):
     def test_exit_node_pause_is_opt_in_everywhere(self):
         self.assertFalse(w.DEFAULT_CONFIG["actions"]["pause_tailscale_exit_node"])

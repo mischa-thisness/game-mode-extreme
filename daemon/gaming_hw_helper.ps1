@@ -5,6 +5,9 @@ param(
     [int]$CoreMhz = 0,
     [int]$MemMhz = 0,
     [int]$VoltCapMv = 0,
+    # gpu-oc-set: comma-separated VF-curve deltas (kHz) as reported by gpu-oc-get's vf_deltas_khz.
+    # When given, the graphics VF curve is set back to exactly these deltas (used to restore a prior curve).
+    [string]$VfDeltasKhz = "",
     [int]$CpuPl2 = -1,
     [int]$CpuPl1 = -1,
     [int]$CpuCross = -1,
@@ -134,6 +137,14 @@ if ($Action -eq "gpu-oc-get") {
     $llt = Read-LltGpuOc
     # Inspect live VF curve to report current capped max frequency & whether a voltage cap is active
     $vfCapMv = 0; $vfMaxMhz = 0
+    # Full VF delta table, so a caller can restore exactly this curve later (gpu-oc-set -VfDeltasKhz)
+    $vfDeltas = @()
+    try {
+        $tbl = [NvAPIWrapper.Native.GPUApi]::GetClockBoostTable($gpu.Handle, 1)
+        if ($tbl) {
+            $vfDeltas = @($tbl.GPUDeltas | ForEach-Object { [int]$_.FrequencyDeltaInkHz })
+        }
+    } catch { $vfDeltas = @() }
     try {
         $vfp = [NvAPIWrapper.Native.GPUApi]::GetClientClkVFPointsStatus($gpu.Handle, 1)
         $rng = [NvAPIWrapper.Native.GPUApi]::GetClockBoostRanges($gpu.Handle)
@@ -164,6 +175,7 @@ if ($Action -eq "gpu-oc-get") {
         mem_max  = $memMax
         volt_cap_mv = $vfCapMv
         vf_max_mhz  = $vfMaxMhz
+        vf_deltas_khz = $vfDeltas
         llt_gpu_oc_enabled = [bool]($llt -and $llt.Enabled)
         llt_core_mhz = if ($llt -and $llt.Info) { [int]$llt.Info.CoreDeltaMhz } else { 0 }
         llt_mem_mhz  = if ($llt -and $llt.Info) { [int]$llt.Info.MemoryDeltaMhz } else { 0 }
@@ -201,6 +213,11 @@ if ($Action -eq "gpu-oc-set") {
     # Apply true flat-curve Voltage Cap via SetClockBoostTable (flattens all VF points above $safeCap mV)
     $appliedCapMv = 0
     $cappedMaxMhz = 0
+    $vfRestored = $false
+    $wantVf = @()
+    if ($VfDeltasKhz.Trim()) {
+        $wantVf = @($VfDeltasKhz.Split(',') | ForEach-Object { [int]$_.Trim() })
+    }
     try {
         $curTbl = [NvAPIWrapper.Native.GPUApi]::GetClockBoostTable($gpu.Handle, 1)
         $rng    = [NvAPIWrapper.Native.GPUApi]::GetClockBoostRanges($gpu.Handle)
@@ -215,8 +232,20 @@ if ($Action -eq "gpu-oc-set") {
                 $deltas[$i] = [NvAPIWrapper.Native.GPU.Structures.PrivateClockBoostTableV1+GPUDelta]::new([int]$curTbl.GPUDeltas[$i].FrequencyDeltaInkHz)
             }
 
-            if ($safeCap -gt 0) {
-                $vfp = [NvAPIWrapper.Native.GPUApi]::GetClientClkVFPointsStatus($gpu.Handle, 1)
+            if ($wantVf.Count -gt 0) {
+                # Restore a previously captured curve: only the graphics points this helper ever changes,
+                # clamped to the driver's allowed delta range, and only when the table layout still matches.
+                if ($wantVf.Count -eq $curTbl.GPUDeltas.Length) {
+                    for ($i = $firstIdx; $i -le $lastIdx; $i++) {
+                        $d = [Math]::Max($minKHz, [Math]::Min($maxKHz, [int]$wantVf[$i]))
+                        $deltas[$i] = [NvAPIWrapper.Native.GPU.Structures.PrivateClockBoostTableV1+GPUDelta]::new($d)
+                    }
+                    $newTbl = [NvAPIWrapper.Native.GPU.Structures.PrivateClockBoostTableV1]::new($deltas)
+                    [NvAPIWrapper.Native.GPUApi]::SetClockBoostTable($gpu.Handle, $newTbl, 1)
+                    $vfRestored = $true
+                }
+            } elseif ($safeCap -gt 0) {
+                $vfp =[NvAPIWrapper.Native.GPUApi]::GetClientClkVFPointsStatus($gpu.Handle, 1)
                 # Recover stock base frequency for each VF point (current VF freq minus current uniform delta)
                 $capIdx = $lastIdx
                 for ($i = $firstIdx; $i -le $lastIdx; $i++) {
@@ -251,6 +280,6 @@ if ($Action -eq "gpu-oc-set") {
         if ($c.DomainId -eq [NvAPIWrapper.Native.GPU.PublicClockDomain]::Graphics) { $rbCore = [int][Math]::Round($c.FrequencyDeltaInkHz.DeltaValue / 1000.0) }
         if ($c.DomainId -eq [NvAPIWrapper.Native.GPU.PublicClockDomain]::Memory)   { $rbMem  = [int][Math]::Round($c.FrequencyDeltaInkHz.DeltaValue / 1000.0) }
     }
-    @{ ok = $true; applied_core_mhz = $rbCore; applied_mem_mhz = $rbMem; applied_volt_cap_mv = $appliedCapMv; capped_max_mhz = $cappedMaxMhz } | ConvertTo-Json -Compress
+    @{ ok = $true; applied_core_mhz = $rbCore; applied_mem_mhz = $rbMem; applied_volt_cap_mv = $appliedCapMv; capped_max_mhz = $cappedMaxMhz; vf_restored = $vfRestored } | ConvertTo-Json -Compress
     exit 0
 }

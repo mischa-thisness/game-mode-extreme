@@ -1226,17 +1226,27 @@ def set_fan_fullspeed(enabled: bool) -> dict:
     return _call_hw_helper(["-Action", "fan-fullspeed", "-FullSpeed", "1" if enabled else "0"], timeout=8)
 
 
-def get_gpu_oc() -> dict:
-    return _call_hw_helper(["-Action", "gpu-oc-get"], timeout=10)
+def get_gpu_oc(with_vf_curve: bool = False) -> dict:
+    """Live GPU OC state. The full VF-curve delta table ('vf_deltas_khz') is only kept when asked for,
+    so status, telemetry and agent replies stay small."""
+    res = _call_hw_helper(["-Action", "gpu-oc-get"], timeout=10)
+    if not with_vf_curve and isinstance(res, dict):
+        res.pop("vf_deltas_khz", None)
+    return res
 
 
-def set_gpu_oc(core_mhz: int, mem_mhz: int, volt_cap_mv: int = 0) -> dict:
-    return _call_hw_helper([
+def set_gpu_oc(core_mhz: int, mem_mhz: int, volt_cap_mv: int = 0, vf_deltas_khz=None) -> dict:
+    """Sets the P0 core/memory offsets. With vf_deltas_khz (a list from get_gpu_oc()'s 'vf_deltas_khz'),
+    the graphics VF curve is set back to exactly those deltas instead of being capped or reset to stock."""
+    args = [
         "-Action", "gpu-oc-set",
         "-CoreMhz", str(int(core_mhz)),
         "-MemMhz", str(int(mem_mhz)),
         "-VoltCapMv", str(int(volt_cap_mv)),
-    ], timeout=12)
+    ]
+    if vf_deltas_khz:
+        args += ["-VfDeltasKhz", ",".join(str(int(d)) for d in vf_deltas_khz)]
+    return _call_hw_helper(args, timeout=12)
 
 
 def get_llt_feature(name: str) -> str:
