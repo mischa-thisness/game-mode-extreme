@@ -196,7 +196,7 @@ See [mcp/README.md](mcp/README.md) for full schemas, remote Bearer auth, and sel
 
 ### 3. Zero-Injection Kernel ETW Telemetry & Flight Recorder
 - Launches Intel-signed PresentMon via Windows Kernel ETW (**no DLL injection**, anti-cheat safe), pinned dynamically to hybrid Efficiency Cores at `BELOW_NORMAL_PRIORITY_CLASS`, streaming CSV directly over stdout.
-- Samples `nvml.dll` in-process and `NtQuerySystemInformation` (per-core P/E-core utilization & kernel DPC+ISR %) at 1 Hz, plus Lenovo EC WMI triple-fan RPM & temps every 5 seconds.
+- Samples `nvml.dll` in-process and `NtQuerySystemInformation` (per-core P/E-core utilization & kernel DPC+ISR %) at 1 Hz, plus Lenovo EC WMI triple-fan RPM & temps every 5 seconds. The EC values come from one long-lived, read-only `gaming_hw_helper.ps1 -Action serve` process (E-core-pinned, `BELOW_NORMAL_PRIORITY_CLASS`, exits after 60 s without requests) instead of a new PowerShell per reading.
 - Checkpoints `active_live_session.json` every 15s, saves full session JSON reports to `%USERPROFILE%\.local\state\gaming-mode\sessions\`, and runs a one-shot post-session `wevtutil` audit counting `nvlddmkm` (Event 13/14/153), Display TDR (4101), and WHEA hardware errors strictly inside the session window.
 
 ---

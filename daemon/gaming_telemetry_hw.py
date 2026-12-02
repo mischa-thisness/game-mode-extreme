@@ -10,6 +10,7 @@ import ctypes
 from ctypes import wintypes
 import json
 import os
+import queue
 import re
 import subprocess
 import sys
@@ -1214,8 +1215,179 @@ def helper_write_may_have_applied(res) -> bool:
     return not isinstance(res, dict) or bool(res.get("ok") or res.get("indeterminate"))
 
 
+class PersistentSensorHelper:
+    """One long-lived `gaming_hw_helper.ps1 -Action serve` process for read-only sensor requests.
+
+    Starting Windows PowerShell costs a few hundred ms of CPU, so the flight recorder (every 5 s during
+    play) and the telemetry command share this process instead of spawning one per reading. It runs at
+    below-normal priority, pinned to the E-cores when the CPU has them (like PresentMon), exits on its
+    own after IDLE_EXIT_SEC without requests, and is restarted on demand. Only read requests go through
+    it; EC/GPU writes keep their one-shot helper call. request() returns None when the process cannot
+    be started or does not answer in time; that process is then killed and not restarted for
+    RESTART_BACKOFF_SEC."""
+
+    IDLE_EXIT_SEC = 60.0
+    RESTART_BACKOFF_SEC = 30.0
+    STARTUP_GRACE_SEC = 10.0
+    REAPER_INTERVAL_SEC = 5.0
+
+    def __init__(self, command_factory=None, env_factory=None):
+        self._cmd_factory = command_factory or (
+            lambda: gme_paths.powershell_file_command(HW_HELPER_PS1, "-Action", "serve")
+        )
+        self._env_factory = env_factory or gme_paths.powershell_child_env
+        self._lock = threading.Lock()
+        self._proc = None
+        self._lines = None
+        self._last_use = 0.0
+        self._retry_at = 0.0
+        self._reaper = None
+
+    @property
+    def pid(self):
+        proc = self._proc
+        return proc.pid if proc is not None and proc.poll() is None else None
+
+    @staticmethod
+    def _pump(stream, lines):
+        try:
+            for line in stream:
+                lines.put(line)
+        except Exception:
+            pass
+        finally:
+            lines.put(None)
+
+    def _pin(self, pid: int):
+        try:
+            e_mask = get_core_topology().get("e_mask")
+            if e_mask:
+                pin_pids_to_mask([pid], e_mask)
+        except Exception:
+            pass
+
+    def _start_locked(self) -> bool:
+        if self._proc is not None and self._proc.poll() is None:
+            return True
+        self._kill_locked()
+        if time.monotonic() < self._retry_at:
+            return False
+        try:
+            proc = subprocess.Popen(
+                self._cmd_factory(),
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+                creationflags=CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS,
+                env=self._env_factory(),
+            )
+        except Exception:
+            self._retry_at = time.monotonic() + self.RESTART_BACKOFF_SEC
+            return False
+        self._pin(proc.pid)
+        lines = queue.Queue()
+        threading.Thread(target=self._pump, args=(proc.stdout, lines), daemon=True).start()
+        self._proc, self._lines = proc, lines
+        if self._reaper is None:
+            self._reaper = threading.Thread(target=self._reap_idle, daemon=True)
+            self._reaper.start()
+        return True
+
+    def _kill_locked(self):
+        proc, self._proc, self._lines = self._proc, None, None
+        if proc is None:
+            return
+        try:
+            proc.stdin.close()  # the serve loop ends on EOF
+            proc.wait(timeout=1.5)
+        except Exception:
+            try:
+                proc.kill()
+                proc.wait(timeout=3)
+            except Exception:
+                pass
+
+    def _reap_idle(self):
+        while True:
+            time.sleep(self.REAPER_INTERVAL_SEC)
+            with self._lock:
+                if self._proc is not None and (time.monotonic() - self._last_use) >= self.IDLE_EXIT_SEC:
+                    self._kill_locked()
+                if self._proc is None:
+                    self._reaper = None  # cleared under the lock, so the next start launches a new reaper
+                    return
+
+    def request(self, action: str, timeout: float = 6.0):
+        with self._lock:
+            fresh = self._proc is None or self._proc.poll() is not None
+            if not self._start_locked():
+                return None
+            self._last_use = time.monotonic()
+            proc, lines = self._proc, self._lines
+            deadline = time.monotonic() + timeout + (self.STARTUP_GRACE_SEC if fresh else 0.0)
+            try:
+                proc.stdin.write(action + "\n")
+                proc.stdin.flush()
+                while True:
+                    line = lines.get(timeout=max(0.0, deadline - time.monotonic()))
+                    if line is None:
+                        raise EOFError("sensor helper exited")
+                    line = line.strip()
+                    if line.startswith("{"):
+                        res = json.loads(line)
+                        if isinstance(res, dict):
+                            return res
+            except Exception:
+                # A late answer would be read as the reply to the next request, so never reuse this process.
+                self._kill_locked()
+                self._retry_at = time.monotonic() + self.RESTART_BACKOFF_SEC
+                return None
+            finally:
+                self._last_use = time.monotonic()
+
+    def stop(self):
+        with self._lock:
+            self._kill_locked()
+
+
+_SENSOR_HELPER = PersistentSensorHelper()
+# When the persistent helper is unavailable, a cold one-shot helper runs at most this often.
+SENSOR_FALLBACK_MIN_INTERVAL_SEC = 30.0
+_sensor_fallback_lock = threading.Lock()
+_sensor_fallback_at = None
+
+
+def _read_sensors(action: str) -> dict:
+    global _sensor_fallback_at
+    if not os.path.exists(HW_HELPER_PS1):
+        return {"ok": False, "error": "gaming_hw_helper.ps1 missing"}
+    res = _SENSOR_HELPER.request(action)
+    if isinstance(res, dict):
+        return res
+    with _sensor_fallback_lock:
+        now = time.monotonic()
+        if _sensor_fallback_at is not None and (now - _sensor_fallback_at) < SENSOR_FALLBACK_MIN_INTERVAL_SEC:
+            return {"ok": False, "error": "sensor helper unavailable"}
+        _sensor_fallback_at = now
+    return _call_hw_helper(["-Action", action], timeout=6)
+
+
 def read_wmi_sensors() -> dict:
-    return _call_hw_helper(["-Action", "wmi-sensors"], timeout=6)
+    """All Lenovo EC sensor and limit values (telemetry command), from the persistent sensor helper."""
+    return _read_sensors("wmi-sensors")
+
+
+def read_wmi_sensors_fast() -> dict:
+    """Only cpu_temp, ic_temp and fan1-3_rpm: what the session flight recorder samples."""
+    return _read_sensors("wmi-sensors-fast")
+
+
+def stop_sensor_helper():
+    _SENSOR_HELPER.stop()
 
 
 def set_wmi_custom_limits(pl2=-1, pl1=-1, cross=-1, cpu_temp=-1, gpu_temp=-1, full_speed=-1) -> dict:
@@ -1784,10 +1956,10 @@ class SessionFlightRecorder:
             cpu = self._cpu.sample_detailed()
             pm_tick = self._pm.pop_interval_metrics() if self._etw_enabled else {}
 
-            # Sample Lenovo EC WMI every 5s so WMI CPU cost stays negligible
+            # Sample Lenovo EC WMI every 5s through the persistent, E-core-pinned sensor helper
             if (now - self._last_wmi_ts) >= 5.0:
                 self._last_wmi_ts = now
-                w = read_wmi_sensors()
+                w = read_wmi_sensors_fast()
                 if w.get("ok"):
                     self._wmi_cache = {
                         "cpu_temp": max(0, int(w.get("cpu_temp", 0))),

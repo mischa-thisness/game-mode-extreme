@@ -94,7 +94,12 @@ class TrustedPathTests(unittest.TestCase):
         self.assertIn("env=env if env is not None else gme_paths.elevated_child_env()", text)
         text = (DAEMON / "gaming_telemetry_hw.py").read_text(encoding="utf-8")
         self.assertIn("env = gme_paths.elevated_child_env()", text)
-        self.assertEqual(text.count("subprocess.Popen("), text.count("env=gme_paths.elevated_child_env(),"))
+        # The persistent sensor helper takes its env from a factory that defaults to powershell_child_env.
+        self.assertIn("self._env_factory = env_factory or gme_paths.powershell_child_env", text)
+        self.assertEqual(
+            text.count("subprocess.Popen("),
+            text.count("env=gme_paths.elevated_child_env(),") + text.count("env=self._env_factory(),"),
+        )
         text = (DAEMON / "gaming_auto_classifier.py").read_text(encoding="utf-8")
         self.assertEqual(text.count("subprocess.Popen("), text.count("env=gme_paths.powershell_child_env(),"))
 

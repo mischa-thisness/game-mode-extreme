@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory=$true)]
-    [ValidateSet("wmi-sensors","wmi-limits-get","wmi-custom-set","wmi-restore","fan-fullspeed","gpu-oc-get","gpu-oc-set")]
+    [ValidateSet("serve","wmi-sensors","wmi-sensors-fast","wmi-limits-get","wmi-custom-set","wmi-restore","fan-fullspeed","gpu-oc-get","gpu-oc-set")]
     [string]$Action,
     [int]$CoreMhz = 0,
     [int]$MemMhz = 0,
@@ -39,30 +39,92 @@ function Set-WmiFeature($other, [uint32]$id, [int]$val) {
     } catch { return $false }
 }
 
-if ($Action -eq "wmi-sensors") {
-    $other = Get-CimInstance -Namespace root\WMI -ClassName LENOVO_OTHER_METHOD -ErrorAction SilentlyContinue
+# Values reported by wmi-sensors. wmi-sensors-fast reads only the ones the session flight recorder
+# samples (5 WMI calls instead of 14).
+$SensorIds = [ordered]@{
+    cpu_temp      = 0x05040000
+    gpu_temp      = 0x05050000
+    ic_temp       = 0x05010000
+    fan1_rpm      = 0x04030001
+    fan2_rpm      = 0x04030002
+    fan3_rpm      = 0x04030004
+    fan_fullspeed = 0x04020000
+    cpu_pl2       = 0x01010000
+    cpu_pl1       = 0x01020000
+    cpu_cross     = 0x01060000
+    cpu_temp_lim  = 0x01040000
+    gpu_temp_lim  = 0x02030000
+    gpu_ctgp      = 0x02020000
+    gpu_dyn_boost = 0x02010000
+}
+$FastSensorKeys = @("cpu_temp", "ic_temp", "fan1_rpm", "fan2_rpm", "fan3_rpm")
+
+function Get-LenovoOtherMethod {
+    return Get-CimInstance -Namespace root\WMI -ClassName LENOVO_OTHER_METHOD -ErrorAction SilentlyContinue
+}
+
+function Get-SensorReport($other, [string[]]$keys) {
+    $out = @{ ok = $true }
+    foreach ($k in $keys) { $out[$k] = Get-WmiFeature $other $SensorIds[$k] }
+    return $out
+}
+
+function Get-SensorKeys([string]$request) {
+    if ($request -eq "wmi-sensors-fast") { return $FastSensorKeys }
+    return @($SensorIds.Keys)
+}
+
+if ($Action -eq "serve") {
+    # Long-lived, read-only sensor server for the daemon: one request name per stdin line, one JSON line
+    # back. It keeps one LENOVO_OTHER_METHOD instance (or the fact that there is none) for its lifetime,
+    # so the flight recorder does not start a cold PowerShell every few seconds. It never writes to the
+    # EC: every write still runs as its own one-shot helper call. It exits when stdin is closed.
+    $other = Get-LenovoOtherMethod
+    $stdin = [Console]::In
+    $stdout = [Console]::Out
+    while ($true) {
+        $line = $stdin.ReadLine()
+        if ($null -eq $line) { break }
+        $req = $line.Trim()
+        if (-not $req) { continue }
+        try {
+            if ($req -eq "ping") {
+                $resp = @{ ok = $true; pong = $true }
+            } elseif ($req -eq "wmi-sensors" -or $req -eq "wmi-sensors-fast") {
+                if (-not $other) {
+                    $resp = @{ ok = $false; error = "LENOVO_OTHER_METHOD unavailable" }
+                } else {
+                    $keys = Get-SensorKeys $req
+                    $resp = Get-SensorReport $other $keys
+                    # The cached instance can go stale (WMI provider restart): re-query once when nothing reads.
+                    if (-not ($keys | Where-Object { $resp[$_] -ge 0 })) {
+                        $fresh = Get-LenovoOtherMethod
+                        if ($fresh) {
+                            $other = $fresh
+                            $resp = Get-SensorReport $other $keys
+                        }
+                    }
+                }
+            } else {
+                $resp = @{ ok = $false; error = "unsupported request" }
+            }
+            $json = $resp | ConvertTo-Json -Compress
+        } catch {
+            $json = @{ ok = $false; error = [string]$_ } | ConvertTo-Json -Compress
+        }
+        $stdout.WriteLine($json)
+        $stdout.Flush()
+    }
+    exit 0
+}
+
+if ($Action -eq "wmi-sensors" -or $Action -eq "wmi-sensors-fast") {
+    $other = Get-LenovoOtherMethod
     if (-not $other) {
         @{ ok = $false; error = "LENOVO_OTHER_METHOD unavailable" } | ConvertTo-Json -Compress
         exit 0
     }
-    $out = @{
-        ok            = $true
-        cpu_temp      = Get-WmiFeature $other 0x05040000
-        gpu_temp      = Get-WmiFeature $other 0x05050000
-        ic_temp       = Get-WmiFeature $other 0x05010000
-        fan1_rpm      = Get-WmiFeature $other 0x04030001
-        fan2_rpm      = Get-WmiFeature $other 0x04030002
-        fan3_rpm      = Get-WmiFeature $other 0x04030004
-        fan_fullspeed = Get-WmiFeature $other 0x04020000
-        cpu_pl2       = Get-WmiFeature $other 0x01010000
-        cpu_pl1       = Get-WmiFeature $other 0x01020000
-        cpu_cross     = Get-WmiFeature $other 0x01060000
-        cpu_temp_lim  = Get-WmiFeature $other 0x01040000
-        gpu_temp_lim  = Get-WmiFeature $other 0x02030000
-        gpu_ctgp      = Get-WmiFeature $other 0x02020000
-        gpu_dyn_boost = Get-WmiFeature $other 0x02010000
-    }
-    $out | ConvertTo-Json -Compress
+    Get-SensorReport $other (Get-SensorKeys $Action) | ConvertTo-Json -Compress
     exit 0
 }
 
