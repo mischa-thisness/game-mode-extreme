@@ -1932,11 +1932,12 @@ class GamingModeEngine:
                     sig = hw.installed_catalog_signature()
                     now = time.monotonic()
                     if sig != last_sig or last_scan == 0.0 or (now - last_scan) >= AUTO_CLASSIFY_FALLBACK_SEC:
-                        self.scan_and_auto_classify_catalog(
+                        res = self.scan_and_auto_classify_catalog(
                             fetch_steam=bool(ac.get("fetch_steam_metadata", True)), skip_if_active=True
                         )
-                        last_sig = sig
-                        last_scan = time.monotonic()
+                        if not res.get("skipped"):
+                            last_sig = sig
+                            last_scan = time.monotonic()
             except Exception as e:
                 log(f"WARN background auto-classify failed: {e}")
             time.sleep(AUTO_CLASSIFY_POLL_SEC)
