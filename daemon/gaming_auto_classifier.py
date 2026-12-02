@@ -59,8 +59,88 @@ SKIP_SCAN_DIRS = {
     "doc", "docs", "documentation", "manual", "manuals", "soundtrack", "ost",
     "artbook", "art", "localization", "locale", "locales", "movies", "videos",
     "saves", "savegames", "logs", "crashdumps", "__pycache__", ".git",
-    "_commonredist", "redist", "directx", "vcredist",
+    "_commonredist", "redist", "directx", "directxredist", "gameinputredist",
+    "vcredist", "epic online services",
 }
+
+# Built-in infrastructure exclusions always enforced alongside user config (unless
+# explicitly overridden via extra_game_exes). Prevents launcher helpers, overlays,
+# anti-cheat installers, and redistributables from ever false-triggering Game Mode
+# even when upgrading over an older config.json.
+BUILTIN_IGNORE_PATH_SUBSTRINGS = (
+    "\\steamworks shared\\",
+    "\\steam controller configs\\",
+    "\\_commonredist\\",
+    "\\directx\\",
+    "\\directxredist\\",
+    "\\gameinputredist\\",
+    "\\vcredist\\",
+    "\\epic games\\launcher\\",
+    "\\epic games\\epic online services\\",
+    "\\epic online services\\",
+    "\\epic games\\directxredist\\",
+    "\\epic games\\gameinputredist\\",
+    "\\epic games\\ue_",
+    "\\easyanticheat\\",
+    "\\easyanticheat_eos\\",
+    "\\battleye\\",
+    "\\ubisoft game launcher\\cache\\",
+)
+
+BUILTIN_IGNORE_EXES = (
+    "steam.exe",
+    "steamwebhelper.exe",
+    "steamservice.exe",
+    "steamerrorreporter.exe",
+    "steamerrorreporter64.exe",
+    "gameoverlayui.exe",
+    "gameoverlayui64.exe",
+    "streaming_client.exe",
+    "write_minidump.exe",
+    "epicgameslauncher.exe",
+    "epicwebhelper.exe",
+    "epicgamesupdater.exe",
+    "epiconlineserviceshost.exe",
+    "epiconlineservicesuserhelper.exe",
+    "epiconlineservicesuihelper.exe",
+    "epiconlineservicesinstallhelper.exe",
+    "epiconlineservicesinstaller.exe",
+    "eosoverlayrenderer-win64-shipping.exe",
+    "eosoverlayrenderer-win32-shipping.exe",
+    "eosbootstrapper.exe",
+    "installchainer.exe",
+    "unrealenginelauncher.exe",
+    "unrealversionselector.exe",
+    "crashreportclient.exe",
+    "crashpad_handler.exe",
+    "unitycrashhandler64.exe",
+    "unitycrashhandler32.exe",
+    "unrealcefsubprocess.exe",
+    "easyanticheat_eos_setup.exe",
+    "easyanticheat_setup.exe",
+    "vcredist_x64.exe",
+    "vcredist_x86.exe",
+    "vc_redist.x64.exe",
+    "vc_redist.x86.exe",
+    "dxsetup.exe",
+    "ueprereqsetup_x64.exe",
+    "ue4prereqsetup_x64.exe",
+    "setup.exe",
+    "unins000.exe",
+    "uninstall.exe",
+    "installscript.exe",
+    "msiexec.exe",
+    "systeminfosetupassistant.exe",
+)
+
+
+def get_effective_ignore_rules(cfg: dict) -> tuple:
+    """Returns (ignore_path_substrings_list, ignore_exes_set) combining user config + built-in safety rules."""
+    user_subs = [str(s).lower() for s in ((cfg or {}).get("ignore_game_path_substrings") or []) if s]
+    user_exes = {str(e).lower() for e in ((cfg or {}).get("ignore_game_exes") or []) if e}
+    merged_subs = list(dict.fromkeys(user_subs + list(BUILTIN_IGNORE_PATH_SUBSTRINGS)))
+    merged_exes = user_exes | set(BUILTIN_IGNORE_EXES)
+    return merged_subs, merged_exes
 
 HARD_HEAVY_MARKERS = {"DLSS", "FSR", "XeSS", "RayTracing", "Unreal", "AntiCheat"}
 
@@ -152,7 +232,10 @@ def fingerprint_game_on_disk(install_path: str = "", size_bytes: int = 0, heavy_
                         elif fl == "jvm.dll" or fl.startswith("lwjgl"):
                             light_engines.add("Java/LWJGL")
                     elif fl.endswith(".exe"):
-                        if fl.endswith("-win64-shipping.exe") or fl in ("ue4prereqsetup_x64.exe", "ueprereqsetup_x64.exe"):
+                        if (
+                            (fl.endswith("-win64-shipping.exe") and not fl.startswith("eosoverlayrenderer"))
+                            or fl in ("ue4prereqsetup_x64.exe", "ueprereqsetup_x64.exe")
+                        ):
                             heavy_markers.add("Unreal")
                         elif fl in (
                             "easyanticheat.exe", "easyanticheat_eos.exe", "easyanticheat_setup.exe",

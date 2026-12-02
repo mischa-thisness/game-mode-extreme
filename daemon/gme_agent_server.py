@@ -235,29 +235,8 @@ def _default_config_dict() -> Dict[str, Any]:
             "\\ubisoft game launcher\\games\\",
             "\\ea games\\",
         ],
-        "ignore_game_path_substrings": [
-            "\\steamworks shared\\",
-            "\\steam controller configs\\",
-            "\\_commonredist\\",
-            "\\directx\\",
-            "\\vcredist\\",
-            "\\epic games\\launcher\\",
-            "\\ubisoft game launcher\\cache\\",
-        ],
-        "ignore_game_exes": [
-            "steam.exe",
-            "steamwebhelper.exe",
-            "steamservice.exe",
-            "gameoverlayui.exe",
-            "gameoverlayui64.exe",
-            "epicgameslauncher.exe",
-            "epicwebhelper.exe",
-            "crashreportclient.exe",
-            "crashpad_handler.exe",
-            "unitycrashhandler64.exe",
-            "setup.exe",
-            "unins000.exe",
-        ],
+        "ignore_game_path_substrings": list(auto_clf.BUILTIN_IGNORE_PATH_SUBSTRINGS),
+        "ignore_game_exes": list(auto_clf.BUILTIN_IGNORE_EXES),
         "ignore_steam_appids": [228980, 431960, 1070560, 1391110, 1493710, 1628350],
         "extra_game_exes": [],
         "actions": dict(FULL_LOCKDOWN_ACTIONS_DEFAULT),
@@ -1451,10 +1430,11 @@ class GmeAgentController:
             if p_obj.suffix.lower() == ".exe":
                 process_name = p_obj.name
 
-        # Check runtime ignore / detection rules
+        # Check runtime ignore / detection rules (user config + built-in launcher/overlay safety net)
         ignore_appids = set(int(x) for x in (cfg.get("ignore_steam_appids") or []) if str(x).isdigit())
-        ignore_exes = {str(x).lower() for x in (cfg.get("ignore_game_exes") or [])}
-        ignore_subs = [str(x).lower() for x in (cfg.get("ignore_game_path_substrings") or [])]
+        user_ignore_exes = {str(x).lower() for x in (cfg.get("ignore_game_exes") or []) if x}
+        user_ignore_subs = [str(x).lower() for x in (cfg.get("ignore_game_path_substrings") or []) if x]
+        ignore_subs, ignore_exes = auto_clf.get_effective_ignore_rules(cfg)
         roots = [str(x).lower() for x in (cfg.get("game_path_roots") or [])]
         extra_exes = {str(x).lower() for x in (cfg.get("extra_game_exes") or [])}
 
@@ -1465,11 +1445,13 @@ class GmeAgentController:
         if appid > 0 and appid in ignore_appids:
             ignored_reasons.append(f"steam_appid {appid} is in ignore_steam_appids")
         if pnl and pnl in ignore_exes:
-            ignored_reasons.append(f"process {process_name!r} is in ignore_game_exes")
+            src_label = "ignore_game_exes" if pnl in user_ignore_exes else "built-in launcher/overlay ignore list"
+            ignored_reasons.append(f"process {process_name!r} is in {src_label}")
         if pl:
             for sub in ignore_subs:
                 if sub and sub in pl:
-                    ignored_reasons.append(f"path matches ignore_game_path_substrings entry {sub!r}")
+                    src_label = "ignore_game_path_substrings" if sub in user_ignore_subs else "built-in launcher/redist path ignore list"
+                    ignored_reasons.append(f"path matches {src_label} entry {sub!r}")
                     break
 
         matches_root = bool(pl and any(r in pl for r in roots))
@@ -1544,7 +1526,7 @@ class GmeAgentController:
             else:
                 existing_mode = "full"
 
-        if ignored_reasons:
+        if ignored_reasons and not matches_extra:
             recommended_mode = "ignore"
         elif existing_mode is not None:
             recommended_mode = existing_mode
@@ -1566,7 +1548,7 @@ class GmeAgentController:
                 "steam_meta": clf["signals"]["steam_meta"],
             },
             "detection_checks": {
-                "would_ignore": bool(ignored_reasons),
+                "would_ignore": bool(ignored_reasons and not matches_extra),
                 "ignored_reasons": ignored_reasons,
                 "matches_game_path_root": matches_root,
                 "matches_extra_game_exes": matches_extra,

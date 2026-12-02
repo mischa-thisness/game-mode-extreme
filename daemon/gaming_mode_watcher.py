@@ -92,45 +92,8 @@ DEFAULT_CONFIG = {
         "\\ubisoft game launcher\\games\\",
         "\\ea games\\",
     ],
-    "ignore_game_path_substrings": [
-        "\\steamworks shared\\",
-        "\\steam controller configs\\",
-        "\\_commonredist\\",
-        "\\directx\\",
-        "\\vcredist\\",
-        "\\epic games\\launcher\\",
-        "\\ubisoft game launcher\\cache\\",
-    ],
-    "ignore_game_exes": [
-        "steam.exe",
-        "steamwebhelper.exe",
-        "steamservice.exe",
-        "steamerrorreporter.exe",
-        "steamerrorreporter64.exe",
-        "gameoverlayui.exe",
-        "gameoverlayui64.exe",
-        "streaming_client.exe",
-        "write_minidump.exe",
-        "epicgameslauncher.exe",
-        "epicwebhelper.exe",
-        "crashreportclient.exe",
-        "crashpad_handler.exe",
-        "unitycrashhandler64.exe",
-        "unitycrashhandler32.exe",
-        "unrealcefsubprocess.exe",
-        "easyanticheat_eos_setup.exe",
-        "easyanticheat_setup.exe",
-        "vcredist_x64.exe",
-        "vcredist_x86.exe",
-        "vc_redist.x64.exe",
-        "vc_redist.x86.exe",
-        "dxsetup.exe",
-        "ueprereqsetup_x64.exe",
-        "setup.exe",
-        "unins000.exe",
-        "installscript.exe",
-        "systeminfosetupassistant.exe",
-    ],
+    "ignore_game_path_substrings": list(auto_clf.BUILTIN_IGNORE_PATH_SUBSTRINGS),
+    "ignore_game_exes": list(auto_clf.BUILTIN_IGNORE_EXES),
     "ignore_steam_appids": [228980, 431960, 1070560, 1391110, 1493710, 1628350],
     "extra_game_exes": [],
     "actions": {
@@ -1162,8 +1125,7 @@ def detect_active_games_detailed(procs: dict, cfg: dict) -> tuple:
     ]
 
     roots = [r.lower() for r in cfg.get("game_path_roots", [])]
-    ignore_subs = [s.lower() for s in cfg.get("ignore_game_path_substrings", [])]
-    ignore_exes = {e.lower() for e in cfg.get("ignore_game_exes", [])}
+    ignore_subs, ignore_exes = auto_clf.get_effective_ignore_rules(cfg)
     extra_exes = {e.lower() for e in cfg.get("extra_game_exes", [])}
 
     fast_skip = {
@@ -1179,6 +1141,10 @@ def detect_active_games_detailed(procs: dict, cfg: dict) -> tuple:
         "keysightwin.exe", "deskluxwin.exe", "pixelwin.exe", "gamemodeextreme.exe",
         "sunshine.exe", "sunshinesvc.exe",
         "lenovo legion toolkit.exe", "hex.exe", "adb.exe", "steam.exe", "steamwebhelper.exe",
+        "epicgameslauncher.exe", "epicwebhelper.exe", "epiconlineserviceshost.exe",
+        "epiconlineservicesuserhelper.exe", "epiconlineservicesuihelper.exe",
+        "eosbootstrapper.exe", "eosoverlayrenderer-win64-shipping.exe",
+        "eosoverlayrenderer-win32-shipping.exe",
     }
 
     seen_game_exes = set()
@@ -1991,7 +1957,10 @@ class GamingModeEngine:
         procs_after = snapshot_processes()
         topo = hw.get_core_topology()
         if tun.get("pin_launchers_to_ecores", True) and topo.get("e_mask"):
-            launcher_pids = list(pids_by_name(procs_after, {"steam.exe", "steamwebhelper.exe", "epicgameslauncher.exe", "epicwebhelper.exe"}))
+            launcher_pids = list(pids_by_name(procs_after, {
+                "steam.exe", "steamwebhelper.exe", "epicgameslauncher.exe", "epicwebhelper.exe",
+                "epiconlineserviceshost.exe", "epiconlineservicesuserhelper.exe", "eosbootstrapper.exe",
+            }))
             if launcher_pids:
                 rec["ecore_pinned_pids"] = hw.pin_pids_to_mask(launcher_pids, topo["e_mask"])
 

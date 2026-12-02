@@ -40,7 +40,7 @@ _CANDIDATE_DIRS = [
     _THIS_FILE.parent.parent / "daemon",
     Path(os.environ.get("USERPROFILE") or str(Path.home())) / ".local" / "bin",
 ]
-for _d in _CANDIDATE_DIRS:
+for _d in reversed(_CANDIDATE_DIRS):
     if _d.exists() and str(_d) not in sys.path:
         sys.path.insert(0, str(_d))
 
@@ -392,6 +392,53 @@ def run_self_test() -> int:
 
             ok, clf_l = ctrl.call_tool("gme_classify_game", {"exe_path": str(light_game_dir / "IndieCards.exe")})
             check("gme_classify_game (LOVE2D -> light_multitask)", ok and clf_l["recommended_mode"] == "light_multitask" and "LOVE2D" in clf_l["classifier"]["fingerprint"]["light_engines"])
+
+            # Regression checks: Epic Online Services & EOS Overlay Renderer must never trigger lockdown
+            eos_overlay_dir = tmp_root / "Epic Games" / "Epic Online Services" / "managedArtifacts" / "abc"
+            eos_overlay_dir.mkdir(parents=True, exist_ok=True)
+            (eos_overlay_dir / "EOSOverlayRenderer-Win64-Shipping.exe").write_bytes(b"MZ")
+            ok_eos1, clf_eos1 = ctrl.call_tool("gme_classify_game", {"exe_path": str(eos_overlay_dir / "EOSOverlayRenderer-Win64-Shipping.exe")})
+            check(
+                "gme_classify_game ignores EOSOverlayRenderer & excludes Unreal marker",
+                ok_eos1
+                and clf_eos1["recommended_mode"] == "ignore"
+                and clf_eos1["detection_checks"]["would_ignore"] is True
+                and "Unreal" not in clf_eos1["classifier"]["fingerprint"]["heavy_markers"],
+            )
+            ok_eos2, clf_eos2 = ctrl.call_tool(
+                "gme_classify_game",
+                {"exe_path": r"C:\Program Files (x86)\Epic Games\Epic Online Services\EpicOnlineServicesUserHelper.exe"},
+            )
+            check(
+                "gme_classify_game ignores EpicOnlineServicesUserHelper",
+                ok_eos2 and clf_eos2["recommended_mode"] == "ignore" and clf_eos2["detection_checks"]["would_ignore"] is True,
+            )
+            # Even with a legacy config missing EOS ignore entries, built-in safety rules still ignore EOS
+            c_legacy = core.load_config_file()
+            saved_subs = list(c_legacy["ignore_game_path_substrings"])
+            saved_exes = list(c_legacy["ignore_game_exes"])
+            c_legacy["ignore_game_path_substrings"] = [r"\epic games\launcher\\".rstrip("\\") + "\\"]
+            c_legacy["ignore_game_exes"] = ["epicgameslauncher.exe"]
+            core.save_config_file(c_legacy)
+            ok_eos3, clf_eos3 = ctrl.call_tool(
+                "gme_classify_game",
+                {"exe_path": r"C:\Program Files (x86)\Epic Games\Epic Online Services\service\EpicOnlineServicesHost.exe"},
+            )
+            ok_epic_real, clf_epic_real = ctrl.call_tool(
+                "gme_classify_game",
+                {"exe_path": r"C:\Program Files\Epic Games\Fortnite\FortniteGame\Binaries\Win64\FortniteClient-Win64-Shipping.exe"},
+            )
+            c_legacy["ignore_game_path_substrings"] = saved_subs
+            c_legacy["ignore_game_exes"] = saved_exes
+            core.save_config_file(c_legacy)
+            check(
+                "Built-in ignore rules protect legacy config from EOS while keeping real Epic games",
+                ok_eos3
+                and clf_eos3["recommended_mode"] == "ignore"
+                and ok_epic_real
+                and clf_epic_real["recommended_mode"] != "ignore"
+                and clf_epic_real["detection_checks"]["matches_game_path_root"] is True,
+            )
 
             ok, sess = ctrl.call_tool("gme_live_session", {"mode": "current"})
             check("gme_live_session (current)", ok and sess["session"]["summary"]["fps_1_low"] == 98.2)

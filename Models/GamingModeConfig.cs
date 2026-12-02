@@ -120,17 +120,26 @@ public sealed class GamingModeConfig
     [JsonPropertyName("ignore_game_path_substrings")] public List<string> IgnoreGamePathSubstrings { get; set; } = new()
     {
         @"\steamworks shared\", @"\steam controller configs\", @"\_commonredist\",
-        @"\directx\", @"\vcredist\", @"\epic games\launcher\", @"\ubisoft game launcher\cache\",
+        @"\directx\", @"\directxredist\", @"\gameinputredist\", @"\vcredist\",
+        @"\epic games\launcher\", @"\epic games\epic online services\", @"\epic online services\",
+        @"\epic games\directxredist\", @"\epic games\gameinputredist\", @"\epic games\ue_",
+        @"\easyanticheat\", @"\easyanticheat_eos\", @"\battleye\", @"\ubisoft game launcher\cache\",
     };
     [JsonPropertyName("ignore_game_exes")] public List<string> IgnoreGameExes { get; set; } = new()
     {
         "steam.exe", "steamwebhelper.exe", "steamservice.exe", "steamerrorreporter.exe",
         "steamerrorreporter64.exe", "gameoverlayui.exe", "gameoverlayui64.exe", "streaming_client.exe",
-        "write_minidump.exe", "epicgameslauncher.exe", "epicwebhelper.exe", "crashreportclient.exe",
-        "crashpad_handler.exe", "unitycrashhandler64.exe", "unitycrashhandler32.exe", "unrealcefsubprocess.exe",
-        "easyanticheat_eos_setup.exe", "easyanticheat_setup.exe", "vcredist_x64.exe", "vcredist_x86.exe",
-        "vc_redist.x64.exe", "vc_redist.x86.exe", "dxsetup.exe", "ueprereqsetup_x64.exe",
-        "setup.exe", "unins000.exe", "installscript.exe", "systeminfosetupassistant.exe"
+        "write_minidump.exe", "epicgameslauncher.exe", "epicwebhelper.exe", "epicgamesupdater.exe",
+        "epiconlineserviceshost.exe", "epiconlineservicesuserhelper.exe", "epiconlineservicesuihelper.exe",
+        "epiconlineservicesinstallhelper.exe", "epiconlineservicesinstaller.exe",
+        "eosoverlayrenderer-win64-shipping.exe", "eosoverlayrenderer-win32-shipping.exe",
+        "eosbootstrapper.exe", "installchainer.exe", "unrealenginelauncher.exe", "unrealversionselector.exe",
+        "crashreportclient.exe", "crashpad_handler.exe", "unitycrashhandler64.exe", "unitycrashhandler32.exe",
+        "unrealcefsubprocess.exe", "easyanticheat_eos_setup.exe", "easyanticheat_setup.exe",
+        "vcredist_x64.exe", "vcredist_x86.exe", "vc_redist.x64.exe", "vc_redist.x86.exe",
+        "dxsetup.exe", "ueprereqsetup_x64.exe", "ue4prereqsetup_x64.exe",
+        "setup.exe", "unins000.exe", "uninstall.exe", "installscript.exe", "msiexec.exe",
+        "systeminfosetupassistant.exe"
     };
     [JsonPropertyName("ignore_steam_appids")] public List<int> IgnoreSteamAppIds { get; set; } = new()
     {
