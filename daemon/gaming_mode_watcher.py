@@ -1293,6 +1293,8 @@ def set_display_extend(saved_ccd: dict = None) -> bool:
 # ---------------------------------------------------------------------------
 
 AF_INET = 2
+AF_INET6 = 23
+ERROR_INSUFFICIENT_BUFFER = 122
 UDP_TABLE_OWNER_PID = 1
 TCP_TABLE_OWNER_PID_ALL = 5
 MIB_TCP_STATE_ESTAB = 5
@@ -1319,8 +1321,56 @@ class MIB_TCPROW_OWNER_PID(ctypes.Structure):
     ]
 
 
+class MIB_UDP6ROW_OWNER_PID(ctypes.Structure):
+    _fields_ = [
+        ("ucLocalAddr", ctypes.c_ubyte * 16),
+        ("dwLocalScopeId", wintypes.DWORD),
+        ("dwLocalPort", wintypes.DWORD),
+        ("dwOwningPid", wintypes.DWORD),
+    ]
+
+
+class MIB_TCP6ROW_OWNER_PID(ctypes.Structure):
+    _fields_ = [
+        ("ucLocalAddr", ctypes.c_ubyte * 16),
+        ("dwLocalScopeId", wintypes.DWORD),
+        ("dwLocalPort", wintypes.DWORD),
+        ("ucRemoteAddr", ctypes.c_ubyte * 16),
+        ("dwRemoteScopeId", wintypes.DWORD),
+        ("dwRemotePort", wintypes.DWORD),
+        ("dwState", wintypes.DWORD),
+        ("dwOwningPid", wintypes.DWORD),
+    ]
+
+
 def _ntohs_port(dw_port: int) -> int:
     return ((dw_port & 0xFF) << 8) | ((dw_port >> 8) & 0xFF)
+
+
+def _read_owner_pid_table(fetch, family: int, table_class: int, row_type, attempts: int = 4):
+    """Rows of a GetExtendedUdpTable / GetExtendedTcpTable owner-PID table, or None when it cannot be read.
+
+    The table can grow between the size probe and the fetch (ERROR_INSUFFICIENT_BUFFER); the fetch is then
+    retried with the size Windows reported plus some slack instead of the table being treated as empty."""
+    size = wintypes.DWORD(0)
+    rc = fetch(None, ctypes.byref(size), False, family, table_class, 0)
+    for _ in range(attempts):
+        if rc not in (0, ERROR_INSUFFICIENT_BUFFER) or size.value == 0:
+            break
+        cap = size.value + 16 * ctypes.sizeof(row_type)
+        size.value = cap
+        buf = (ctypes.c_byte * cap)()
+        rc = fetch(buf, ctypes.byref(size), False, family, table_class, 0)
+        if rc == 0:
+            count = ctypes.cast(buf, ctypes.POINTER(wintypes.DWORD)).contents.value
+            row_size = ctypes.sizeof(row_type)
+            count = min(count, max(0, (cap - 4) // row_size))
+            base_addr = ctypes.addressof(buf) + 4  # dwNumEntries, then the rows (all DWORD-aligned)
+            return [row_type.from_buffer_copy(ctypes.string_at(base_addr + i * row_size, row_size))
+                    for i in range(count)]
+    if rc == 0 and size.value == 0:
+        return []
+    return None
 
 
 def is_apollo_actively_streaming(procs: dict, displays: list) -> tuple:
@@ -1333,41 +1383,34 @@ def is_apollo_actively_streaming(procs: dict, displays: list) -> tuple:
     if not sun_pids:
         return False, "sunshine not running"
 
-    try:
-        size = wintypes.DWORD(0)
-        iphlpapi.GetExtendedUdpTable(None, ctypes.byref(size), False, AF_INET, UDP_TABLE_OWNER_PID, 0)
-        if size.value > 0:
-            buf = (ctypes.c_byte * size.value)()
-            if iphlpapi.GetExtendedUdpTable(buf, ctypes.byref(size), False, AF_INET, UDP_TABLE_OWNER_PID, 0) == 0:
-                count = ctypes.cast(buf, ctypes.POINTER(wintypes.DWORD)).contents.value
-                row_size = ctypes.sizeof(MIB_UDPROW_OWNER_PID)
-                base_addr = ctypes.addressof(buf) + 4
-                for i in range(count):
-                    row = MIB_UDPROW_OWNER_PID.from_address(base_addr + i * row_size)
-                    if row.dwOwningPid in sun_pids:
-                        port = _ntohs_port(row.dwLocalPort)
-                        if port in APOLLO_STREAM_UDP_PORTS:
-                            return True, f"apollo UDP stream port {port} bound"
-    except Exception as e:
-        log(f"WARN UDP table check failed: {e}")
+    # IPv4 and IPv6: a client connected over IPv6 binds the same ports on the v6 socket only.
+    for family, row_type in ((AF_INET, MIB_UDPROW_OWNER_PID), (AF_INET6, MIB_UDP6ROW_OWNER_PID)):
+        try:
+            rows = _read_owner_pid_table(iphlpapi.GetExtendedUdpTable, family, UDP_TABLE_OWNER_PID, row_type)
+            if rows is None:
+                log(f"WARN UDP table (family {family}) could not be read")
+                continue
+            for row in rows:
+                if row.dwOwningPid in sun_pids:
+                    port = _ntohs_port(row.dwLocalPort)
+                    if port in APOLLO_STREAM_UDP_PORTS:
+                        return True, f"apollo UDP stream port {port} bound" + (" (IPv6)" if family == AF_INET6 else "")
+        except Exception as e:
+            log(f"WARN UDP table check failed: {e}")
 
-    try:
-        size = wintypes.DWORD(0)
-        iphlpapi.GetExtendedTcpTable(None, ctypes.byref(size), False, AF_INET, TCP_TABLE_OWNER_PID_ALL, 0)
-        if size.value > 0:
-            buf = (ctypes.c_byte * size.value)()
-            if iphlpapi.GetExtendedTcpTable(buf, ctypes.byref(size), False, AF_INET, TCP_TABLE_OWNER_PID_ALL, 0) == 0:
-                count = ctypes.cast(buf, ctypes.POINTER(wintypes.DWORD)).contents.value
-                row_size = ctypes.sizeof(MIB_TCPROW_OWNER_PID)
-                base_addr = ctypes.addressof(buf) + 4
-                for i in range(count):
-                    row = MIB_TCPROW_OWNER_PID.from_address(base_addr + i * row_size)
-                    if row.dwOwningPid in sun_pids and row.dwState == MIB_TCP_STATE_ESTAB:
-                        port = _ntohs_port(row.dwLocalPort)
-                        if port == APOLLO_RTSP_PORT:
-                            return True, "apollo RTSP session established"
-    except Exception as e:
-        log(f"WARN TCP table check failed: {e}")
+    for family, row_type in ((AF_INET, MIB_TCPROW_OWNER_PID), (AF_INET6, MIB_TCP6ROW_OWNER_PID)):
+        try:
+            rows = _read_owner_pid_table(iphlpapi.GetExtendedTcpTable, family, TCP_TABLE_OWNER_PID_ALL, row_type)
+            if rows is None:
+                log(f"WARN TCP table (family {family}) could not be read")
+                continue
+            for row in rows:
+                if row.dwOwningPid in sun_pids and row.dwState == MIB_TCP_STATE_ESTAB:
+                    port = _ntohs_port(row.dwLocalPort)
+                    if port == APOLLO_RTSP_PORT:
+                        return True, "apollo RTSP session established" + (" (IPv6)" if family == AF_INET6 else "")
+        except Exception as e:
+            log(f"WARN TCP table check failed: {e}")
 
     return False, "idle"
 
