@@ -785,14 +785,16 @@ class GmeAgentController:
         return os.environ.get("GME_SKIP_HARDWARE", "").strip() in ("1", "true", "yes")
 
     def _load_cfg(self) -> Dict[str, Any]:
-        if self.engine is not None:
-            with self.engine.lock:
-                base = copy.deepcopy(self.engine.cfg)
-        else:
-            base = load_config_file()
+        # The engine never mutates its cfg in place (it swaps the reference), so the current reference is
+        # a consistent baseline without the engine lock; only the copy handed to the tool is deep-copied.
+        base = self.engine.cfg if self.engine is not None else load_config_file()
         snap = _ConfigSnapshot(copy.deepcopy(base))
         snap.baseline = base
         return snap
+
+    def _agent_cfg(self) -> Dict[str, Any]:
+        """Agent settings for the per-request security check: no engine lock and no config copy."""
+        return get_agent_cfg(self.engine.cfg if self.engine is not None else None)
 
     def _save_cfg(self, cfg: Dict[str, Any], reload_watcher: bool = True) -> bool:
         # Persist only what the tool changed relative to the config it loaded (a field patch), never the
@@ -805,7 +807,9 @@ class GmeAgentController:
                 if callable(persist):
                     ok = bool(persist(ops))
                 else:
-                    cfg_patch.apply(self.engine.cfg, ops)
+                    updated = copy.deepcopy(self.engine.cfg)
+                    cfg_patch.apply(updated, ops)
+                    self.engine.cfg = updated
                     ok = patch_config_file(ops)
             self._emit_status_event("config_updated")
             return ok
@@ -2470,8 +2474,7 @@ class _GmeRequestHandler(BaseHTTPRequestHandler):
             return False
 
         # 2. Loopback + constant-time Bearer Token Authorization
-        cfg = self.server.controller._load_cfg()  # type: ignore[attr-defined]
-        ag = get_agent_cfg(cfg)
+        ag = self.server.controller._agent_cfg()  # type: ignore[attr-defined]
         token = ag["agent_remote_token"]
         remote_ip = self.client_address[0]
         is_loopback = _is_loopback_ip(remote_ip)
@@ -2553,7 +2556,7 @@ class _GmeRequestHandler(BaseHTTPRequestHandler):
                 self._send_empty(204, extra)
                 return
             if method in ("GET", "HEAD"):
-                ag = get_agent_cfg(ctrl._load_cfg())
+                ag = ctrl._agent_cfg()
                 self._send_json(
                     200,
                     {

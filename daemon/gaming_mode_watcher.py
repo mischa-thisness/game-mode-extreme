@@ -24,6 +24,8 @@ and an embedded loopback Streamable HTTP MCP / REST v1 / OpenAPI 3.1 / SSE serve
 """
 
 import base64
+import contextlib
+import copy
 import ctypes
 from ctypes import wintypes
 import json
@@ -90,6 +92,14 @@ CREATE_NEW_PROCESS_GROUP = 0x00000200
 # Background auto-classify: cheap change check (directory listing only) and a slow safety-net rescan.
 AUTO_CLASSIFY_POLL_SEC = 60.0
 AUTO_CLASSIFY_FALLBACK_SEC = 1800.0
+
+# Pipe commands that only read. They run without the engine lock (against the last persisted state and
+# the current config reference), so a lockdown transition, a tick or a slow probe never blocks them and
+# they never block each other.
+READ_ONLY_COMMANDS = frozenset({
+    "", "status", "dry-run", "inspect", "telemetry", "sessions", "games-catalog",
+    "classify-preview", "gpu-oc-get", "auto-classify-status",
+})
 
 DEFAULT_CONFIG = {
     "version": 2,
@@ -1973,6 +1983,11 @@ def restore_from_snapshot(snap: dict, cfg: dict, *, nvml=None, persist=None, aft
 class GamingModeEngine:
     # Machine access (see Effects). Instances built with __new__ (tests) fall back to the real one.
     fx = DEFAULT_EFFECTS
+    # Last persisted state, published by _save_state() for lock-free readers (None: copy self.state).
+    _state_view = None
+    _telemetry_lock = threading.Lock()
+    # `cfg` is never mutated in place: every change builds a new dict and swaps the reference, so readers
+    # (lock-free pipe commands, the agent server) can use the current reference without the engine lock.
 
     def __init__(self, effects: Effects = None):
         self.fx = effects or DEFAULT_EFFECTS
@@ -1998,12 +2013,16 @@ class GamingModeEngine:
         self.nvml = self.fx.hw.NvmlMonitor()
         self.cpu_sampler = self.fx.hw.CpuUtilSampler()
         self.cpu_sampler.sample_pct()
+        # Serialises the 'telemetry' probes among themselves (the CPU sampler keeps deltas) without
+        # taking the engine lock.
+        self._telemetry_lock = threading.Lock()
         self.on_state_change = None
         self.recorder = self.fx.hw.SessionFlightRecorder(
             self.nvml, float((self.cfg.get("telemetry") or {}).get("sample_interval_sec", 1.0))
         )
         self.state = self._load_or_recover_state()
         self.manual_suppressed = bool(self.state.get("manual_suppressed", False))
+        self._publish_state()
         # Resume Flight Recorder if daemon restarted while a game lockdown was already active
         if self.state.get("active") and (self.cfg.get("telemetry") or {}).get("record_sessions", True):
             snap = self.state.get("snapshot") or {}
@@ -2172,7 +2191,7 @@ class GamingModeEngine:
             # Decide against the file as it is now, so a profile the user or an agent saved since the last
             # reload is seen (and its ownership guard honoured) instead of being overwritten.
             self._refresh_cfg_from_disk()
-            profs = self.cfg.setdefault("profiles", {})
+            profs = dict(self.cfg.get("profiles") or {})  # local copy: self.cfg is never mutated in place
             dirty = False
             for g in candidates:
                 key = g["key"]
@@ -2268,10 +2287,22 @@ class GamingModeEngine:
         self.state["boot_id"] = self.boot_id
         self.state["manual_suppressed"] = self.manual_suppressed
         self.state["updated_at"] = datetime.now().isoformat()
+        text = json.dumps(self.state, indent=2)
+        self._state_view = json.loads(text)
         try:
-            safe_io.write_text_atomic(STATE_FILE, json.dumps(self.state, indent=2))
+            safe_io.write_text_atomic(STATE_FILE, text)
         except Exception as e:
             log(f"WARN failed to write state: {e}")
+
+    def _publish_state(self) -> None:
+        self._state_view = json.loads(json.dumps(self.state))
+
+    def published_state(self) -> dict:
+        """A private copy of the state as last persisted, readable without the engine lock."""
+        view = self._state_view
+        if view is None:
+            return json.loads(json.dumps(self.state))
+        return view
 
     def _reapply_exit_node(self, saved_en: str, why: str) -> bool:
         """Re-applies a pending exit node unless the user has set one since. True when nothing is pending."""
@@ -2440,7 +2471,9 @@ class GamingModeEngine:
         with self.lock:
             merged = patch_config_file(ops)
             if merged is None:
-                cfg_patch.apply(self.cfg, ops)
+                updated = copy.deepcopy(self.cfg)
+                cfg_patch.apply(updated, ops)
+                self.cfg = updated
                 return False
             self.cfg = merged
             return True
@@ -2497,9 +2530,7 @@ class GamingModeEngine:
         auto_gen = resolved.get("auto_generated_profile")
         if auto_gen and not force_full_lockdown:
             ag_key = auto_gen["profile_key"]
-            profs = self.cfg.setdefault("profiles", {})
-            if ag_key not in profs:
-                profs[ag_key] = auto_gen["profile"]
+            if ag_key not in (self.cfg.get("profiles") or {}):
                 # setdefault: a profile for this game saved on disk meanwhile (UI, agent) wins over Day-1.
                 self.persist_config_changes([("setdefault", ("profiles", ag_key), auto_gen["profile"])])
                 log(
@@ -2984,7 +3015,9 @@ class GamingModeEngine:
     # --- Public Commands (from IPC / CLI / Raycast / Start Menu) ---
     def handle_command(self, raw_cmd: str) -> dict:
         cmd = (raw_cmd or "").strip().lower()
-        with self.lock:
+        read_only = cmd in READ_ONLY_COMMANDS
+        with (contextlib.nullcontext() if read_only else self.lock):
+            state = self.published_state() if read_only else self.state
             procs = self.fx.snapshot_processes()
             games, game_paths = self.fx.detect_active_games_detailed(procs, self.cfg)
             # Only the bypass list is needed here, and that comes from explicit profiles alone (auto
@@ -2995,8 +3028,8 @@ class GamingModeEngine:
                 else None
             )
             bypassed_games = (resolved_now.get("bypassed_games") or []) if resolved_now else []
-            is_active = bool(self.state.get("active"))
-            snap = self.state.get("snapshot") or {}
+            is_active = bool(state.get("active"))
+            snap = state.get("snapshot") or {}
             is_multitask_active = bool(is_active and snap.get("multitask_mode", False))
             cur_state = ("multitask" if is_multitask_active else "lockdown") if is_active else "off"
 
@@ -3011,7 +3044,7 @@ class GamingModeEngine:
                     "active": is_active,
                     "multitask_active": is_multitask_active,
                     "state": cur_state,
-                    "source": self.state.get("source", ""),
+                    "source": state.get("source", ""),
                     "manual_suppressed": self.manual_suppressed,
                     "active_games": games,
                     "bypassed_games": bypassed_games,
@@ -3023,8 +3056,8 @@ class GamingModeEngine:
                     "apollo_streaming": apollo_s,
                     "apollo_status": apollo_r,
                     "snapshot": snap,
-                    "restore_attempts": int(self.state.get("restore_attempts", 0) or 0),
-                    "unrestored": self.state.get("unrestored") or {},
+                    "restore_attempts": int(state.get("restore_attempts", 0) or 0),
+                    "unrestored": state.get("unrestored") or {},
                     "uptime_sec": round(self.fx.monotonic() - self.started_at, 1),
                 }
 
@@ -3143,13 +3176,14 @@ class GamingModeEngine:
                 return self.fx.validate_display_isolation()
 
             if cmd == "telemetry":
-                nv = self.nvml.sample()
-                wmi = self.fx.hw.read_wmi_sensors()
-                ram = self.fx.hw.get_ram_info()
-                topo = self.fx.hw.get_core_topology()
-                oc = self.fx.hw.get_gpu_oc()
-                cpu_det = self.cpu_sampler.sample_detailed()
-                pm_bin = self.fx.hw.find_presentmon_exe()
+                with self._telemetry_lock:
+                    nv = self.nvml.sample()
+                    wmi = self.fx.hw.read_wmi_sensors()
+                    ram = self.fx.hw.get_ram_info()
+                    topo = self.fx.hw.get_core_topology()
+                    oc = self.fx.hw.get_gpu_oc()
+                    cpu_det = self.cpu_sampler.sample_detailed()
+                    pm_bin = self.fx.hw.find_presentmon_exe()
                 return {
                     "ok": True,
                     "nvml": nv,

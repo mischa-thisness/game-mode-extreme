@@ -566,6 +566,58 @@ class HandleCommandTests(_EngineTestBase):
         self.assertEqual(res["state"], "off")
         self.assertEqual(res["active_games"], ["exe:game.exe"])
 
+    def _while_engine_lock_held(self, fn):
+        """Runs fn() while another thread holds the engine lock; returns its result (None if it blocked)."""
+        import threading
+        held, release = threading.Event(), threading.Event()
+
+        def holder():
+            with self.eng.lock:
+                held.set()
+                release.wait(10)
+
+        t = threading.Thread(target=holder)
+        t.start()
+        held.wait(5)
+        out = []
+        worker = threading.Thread(target=lambda: out.append(fn()))
+        worker.start()
+        worker.join(2.0)
+        blocked = worker.is_alive()
+        release.set()
+        t.join(5)
+        worker.join(5)
+        return None if blocked else out[0]
+
+    def test_read_only_commands_do_not_wait_for_the_engine_lock(self):
+        # A lockdown transition holds the lock for seconds; status/telemetry polls must still answer (PERF-9).
+        self.eng.handle_command("lockdown --sync")
+        for cmd in ("status", "telemetry", "sessions", "gpu-oc-get", "dry-run", "auto-classify-status"):
+            with self.subTest(cmd=cmd):
+                res = self._while_engine_lock_held(lambda: self.eng.handle_command(cmd))
+                self.assertIsNotNone(res, f"{cmd} blocked on the engine lock")
+        res = self._while_engine_lock_held(lambda: self.eng.handle_command("status"))
+        self.assertEqual(res["state"], "lockdown")  # the published state, as last persisted
+        self.assertTrue(res["active"])
+
+    def test_write_commands_still_take_the_engine_lock(self):
+        self.assertIsNone(self._while_engine_lock_held(lambda: self.eng.handle_command("off")))
+
+    def test_status_reflects_each_persisted_change(self):
+        self.eng.handle_command("lockdown --sync")
+        self.assertEqual(self.eng.handle_command("status")["state"], "lockdown")
+        self.eng.handle_command("off")
+        self.assertEqual(self.eng.handle_command("status")["state"], "off")
+
+    def test_config_is_replaced_not_mutated_when_the_file_cannot_be_written(self):
+        before = self.eng.cfg
+        snapshot = json.dumps(before, sort_keys=True)
+        with mock.patch.object(w, "patch_config_file", return_value=None):
+            self.assertFalse(self.eng.persist_config_changes([("set", ("enabled",), False)]))
+        self.assertIsNot(self.eng.cfg, before)
+        self.assertFalse(self.eng.cfg["enabled"])
+        self.assertEqual(json.dumps(before, sort_keys=True), snapshot, "a reader's reference changed under it")
+
     def test_light_multitask_keeps_the_custom_name_as_typed(self):
         res = self.eng.handle_command("light-multitask  My Indie Game ")
         self.assertEqual(res["state"], "multitask")

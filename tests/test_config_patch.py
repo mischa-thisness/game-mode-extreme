@@ -178,6 +178,23 @@ class AgentControllerWriteTests(_ConfigFileTestBase):
         self.assertEqual(set(on_disk["profiles"]), {"steam:1", "steam:2"})
         self.assertEqual(set(eng.cfg["profiles"]), {"steam:1", "steam:2"})
 
+    def test_config_reads_do_not_take_the_engine_lock(self):
+        # Every HTTP request's security check reads the agent settings; a lockdown holding the engine
+        # lock must not stall it (PERF-9 / SEC-15).
+        _write(self.path, {"agent": {"agent_mcp_enabled": True}})
+        eng = self.make_engine(w.load_config())
+        ctrl = agent.GmeAgentController(engine=eng)
+        out = []
+        with eng.lock:
+            t = threading.Thread(target=lambda: out.extend([ctrl._agent_cfg(), ctrl._load_cfg()]))
+            t.start()
+            t.join(2.0)
+            self.assertFalse(t.is_alive(), "config read waited for the engine lock")
+        self.assertTrue(out[0]["agent_mcp_enabled"])
+        self.assertIs(out[1].baseline, eng.cfg)
+        out[1]["enabled"] = False
+        self.assertTrue(eng.cfg["enabled"], "the tool's copy is not the engine's config")
+
     def test_standalone_save_keeps_kill_switch_set_elsewhere(self):
         _write(self.path, {"profiles": {"steam:1": {"label": "x"}}, "agent": {"agent_mcp_enabled": True}})
         ctrl = agent.GmeAgentController(engine=None)
