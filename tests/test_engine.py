@@ -393,6 +393,37 @@ class TickTransitionTests(_TickTestBase):
         self.tick(6.0)
         self.assertEqual(self.state(), "multitask")
 
+    def test_reclassifying_the_running_light_game_does_not_flip_the_session(self):
+        # COR-8: the async Steam metadata fetch rewrites the Day-1 profile of the game being played.
+        self.run_games("light.exe")
+        self.tick()
+        self.tick(2.0)
+        self.assertEqual(self.state(), "multitask")
+        self.eng.cfg["profiles"]["exe:light.exe"]["multitask_mode"] = False
+        for _ in range(5):
+            self.tick(2.0)
+        self.assertEqual(self.state(), "multitask")
+        self.assertTrue(any("keeping tier 1" in m for m in self.logs))
+        # The new tier applies to the next session.
+        self.run_games()
+        self.tick(1.0)
+        self.tick(20.0)
+        self.assertEqual(self.state(), "off")
+        self.run_games("light.exe")
+        self.tick()
+        self.tick(2.0)
+        self.assertEqual(self.state(), "lockdown")
+
+    def test_reclassifying_the_running_heavy_game_does_not_downgrade_the_session(self):
+        self.run_games("heavy.exe")
+        self.tick()
+        self.tick(2.0)
+        self.assertEqual(self.state(), "lockdown")
+        self.eng.cfg["profiles"]["exe:heavy.exe"]["multitask_mode"] = True
+        for _ in range(5):
+            self.tick(10.0)
+        self.assertEqual(self.state(), "lockdown")
+
     def test_bypassed_game_never_triggers(self):
         self.run_games("skip.exe")
         for _ in range(5):

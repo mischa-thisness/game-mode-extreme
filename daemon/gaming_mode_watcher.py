@@ -1848,6 +1848,16 @@ PUBLIC_SNAPSHOT_KEYS = (
 )
 
 
+def _candidate_tiers(resolved: dict) -> dict:
+    """{profile key: tier} for every game in a profile resolution (0 bypass, 1 light, 2 full)."""
+    out = {}
+    for c in (resolved or {}).get("all_candidates") or [resolved or {}]:
+        key = c.get("profile_key") or c.get("game_name") or ""
+        if key:
+            out[key] = int(c.get("tier", 0) or 0)
+    return out
+
+
 def public_snapshot(snap) -> dict:
     """The parts of a lockdown snapshot that status readers need: names and flags, no identifiers."""
     if not isinstance(snap, dict):
@@ -2330,6 +2340,7 @@ class GamingModeEngine:
         self.last_seen_lockdown_game_ts = 0.0
         self.lockdown_upgrade_first_seen_ts = 0.0
         self.last_display_guard_ts = 0.0
+        self._tier_change_logged = set()
         self.nvml = self.fx.hw.NvmlMonitor()
         self.cpu_sampler = self.fx.hw.CpuUtilSampler()
         self.cpu_sampler.sample_pct()
@@ -2896,6 +2907,8 @@ class GamingModeEngine:
             "profile_key": resolved["profile_key"],
             "profile_used": resolved["matched_profile_name"],
             "multitask_mode": is_multitask,
+            # Tier of every game in the session as it started (see _session_has_lockdown_game).
+            "session_tiers": _candidate_tiers(resolved),
             "prior_power_mode": prior_power,
             "power_mode_applied": "",
             "exit_node": exit_node,
@@ -2948,6 +2961,7 @@ class GamingModeEngine:
         self.state["trigger_games"] = sorted(games)
         self.state["snapshot"] = rec
         self._save_state()
+        self._tier_change_logged = set()
         # Reset exit-debounce clock AFTER lockdown completes so app shutdown time never eats exit debounce
         self.last_seen_game_ts = self.fx.monotonic()
         self.last_display_guard_ts = self.last_seen_game_ts
@@ -3764,6 +3778,40 @@ class GamingModeEngine:
 
             return {"ok": False, "error": f"Unknown command: {cmd!r}"}
 
+    def _session_has_lockdown_game(self, resolved: dict) -> bool:
+        """has_lockdown_game for the running session, with every game kept at the tier it had when it joined.
+
+        The auto-classifier can rewrite a running game's profile mid-session (the async Steam metadata
+        fetch started by _enter_lockdown, the background scan). Without pinning, a Day-1 Light Multitask game
+        whose metadata then says "heavy" would flip the session to Full Lockdown a few seconds into play
+        (displays, apps and audio switched mid-game), and the reverse. The new tier applies from the next
+        session; only a game that was not part of the session yet can upgrade or downgrade it. Bypass
+        (tier 0) is never pinned, so marking a game as bypassed still takes effect at once."""
+        snap = self.state.get("snapshot") or {}
+        tiers = snap.get("session_tiers")
+        if not isinstance(tiers, dict):
+            return bool(resolved.get("has_lockdown_game", False))  # session started by an older version
+        logged = self.__dict__.setdefault("_tier_change_logged", set())
+        changed = False
+        heavy = False
+        for c in resolved.get("all_candidates") or [resolved]:
+            key = c.get("profile_key") or c.get("game_name") or ""
+            cur = int(c.get("tier", 0) or 0)
+            if cur == 0 or not key:
+                heavy = heavy or cur == 2
+                continue
+            if key not in tiers:
+                tiers[key] = cur
+                changed = True
+            elif tiers[key] != cur and key not in logged:
+                logged.add(key)
+                log(f"Profile tier of {c.get('game_name') or key!r} changed to {cur} during the session; "
+                    f"keeping tier {tiers[key]} until the session ends")
+            heavy = heavy or tiers[key] == 2
+        if changed:
+            self._save_state()
+        return heavy
+
     # --- Automatic Watcher Tick (Game-Only, Profile-Tiered: Bypass / Light Multitask / Full Lockdown) ---
     def tick(self):
         with self.lock:
@@ -3791,6 +3839,8 @@ class GamingModeEngine:
             # If all detected games are explicitly bypassed (skip_lockdown: true), treat as no triggerable games
             trigger_games = raw_games if (resolved and not resolved.get("skip_lockdown", False)) else []
             has_lockdown_game = bool(resolved and resolved.get("has_lockdown_game", False))
+            if is_active and resolved:
+                has_lockdown_game = self._session_has_lockdown_game(resolved)
 
             snap = self.state.get("snapshot") or {}
             is_multitask_active = bool(is_active and snap.get("multitask_mode", False))
