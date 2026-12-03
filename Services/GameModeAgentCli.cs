@@ -383,6 +383,13 @@ public static class GameModeAgentCli
         return sync ? ReadTimeoutModeSync : ReadTimeoutMode;
     }
 
+    /// <summary>Walks the whole tree so every lazily built JsonObject dictionary exists (and a duplicate key throws) now.</summary>
+    private static void MaterializeJson(JsonNode? node)
+    {
+        if (node is JsonObject o) { foreach (var kv in o) MaterializeJson(kv.Value); }
+        else if (node is JsonArray a) { foreach (var item in a) MaterializeJson(item); }
+    }
+
     /// <summary>A JSON string value, or null for anything else (number, object, missing): never throws.</summary>
     private static string? JsonString(JsonNode? node) =>
         node is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
@@ -408,6 +415,9 @@ public static class GameModeAgentCli
             try
             {
                 req = JsonNode.Parse(line) as JsonObject;
+                // JsonObject builds its dictionary lazily and throws on a duplicate key at first access; force that
+                // here for the whole tree so such a request is a parse error instead of ending the server.
+                MaterializeJson(req);
             }
             catch (Exception ex)
             {
