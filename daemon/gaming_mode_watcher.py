@@ -335,19 +335,203 @@ def _merge_with_defaults(raw: dict) -> dict:
     return cfg
 
 
-def load_config() -> dict:
-    cfg = _default_config()
-    if CONFIG_FILE.exists():
+# Numeric settings the engine uses directly: (low, high) per key, inclusive. Values outside are clamped.
+CONFIG_NUMERIC_RANGES = {
+    ("poll_interval_sec",): (0.5, 30.0),
+    ("game_start_confirm_sec",): (0.0, 120.0),
+    ("game_exit_debounce_sec",): (0.0, 600.0),
+    ("telemetry", "sample_interval_sec"): (0.5, 60.0),
+    ("telemetry", "max_saved_sessions"): (1, 10000),
+    ("telemetry", "session_retention_days"): (0, 3650),
+    ("agent", "agent_mcp_port"): (1, 65535),
+}
+
+_STR_LIST_KEYS = ("game_path_roots", "ignore_game_path_substrings", "ignore_game_exes", "extra_game_exes")
+
+
+def _coerce_number(value, default):
+    """`value` as the numeric type of `default` (int or float), or None when it is not a usable number.
+    Booleans, NaN / infinity and non-numeric strings are not numbers here."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, str):
         try:
-            raw = json.loads(CONFIG_FILE.read_text(encoding="utf-8-sig"))
-            cfg = _merge_with_defaults(raw)
+            value = float(value.strip())
+        except ValueError:
+            return None
+    if not isinstance(value, (int, float)) or value != value or value in (float("inf"), float("-inf")):
+        return None
+    return int(round(value)) if isinstance(default, int) else float(value)
+
+
+def _validate_block(block: dict, defaults: dict, prefix: tuple, rejected: list, fill_missing: bool = True) -> dict:
+    """Copy of `block` in which every key known in `defaults` has the default's type.
+
+    A value of the wrong type falls back to the default (or is dropped when `fill_missing` is False, as for
+    per-profile overrides that fall back to the global setting); numbers given as strings are converted.
+    Each correction adds one note to `rejected` (key names and expected types only, never the value)."""
+    out = dict(block)
+    for key, dflt in defaults.items():
+        if key not in out:
+            continue
+        val = out[key]
+        if val is None and not fill_missing:
+            out.pop(key)  # an override left empty: the global setting applies
+            continue
+        name = ".".join(prefix + (key,))
+        if isinstance(dflt, bool):
+            ok = isinstance(val, bool)
+            expected = "true or false"
+        elif isinstance(dflt, (int, float)):
+            num = _coerce_number(val, dflt)
+            ok = num is not None
+            expected = "a number"
+            if ok:
+                if num != val or type(num) is not type(val):
+                    if isinstance(val, str):
+                        rejected.append(f"{name}: number given as text; using it as a number")
+                    out[key] = num
+        elif isinstance(dflt, str):
+            ok = isinstance(val, str)
+            expected = "text"
+        elif isinstance(dflt, list):
+            ok = isinstance(val, list)
+            expected = "a list"
+        elif isinstance(dflt, dict):
+            ok = isinstance(val, dict)
+            expected = "an object"
+        else:
+            ok = True
+            expected = ""
+        if not ok:
+            if fill_missing:
+                out[key] = copy.deepcopy(dflt)
+                rejected.append(f"{name}: expected {expected}; using the default")
+            else:
+                out.pop(key, None)
+                rejected.append(f"{name}: expected {expected}; ignored")
+    return out
+
+
+def validate_config(cfg: dict) -> "tuple[dict, list]":
+    """Type-checks and range-limits a merged config (see _merge_with_defaults).
+
+    Returns the corrected copy and a list of notes, one per value that was replaced, converted or clamped.
+    Only the in-memory config is corrected: config.json keeps what the user wrote, so the notes stay
+    visible (log, `status`) until the file is fixed."""
+    defaults = _default_config()
+    rejected: list = []
+    out = _validate_block(cfg, {k: v for k, v in defaults.items() if k != "profiles"}, (), rejected)
+    for key in ("actions", "tuning", "telemetry", "auto_classify", "agent"):
+        out[key] = _validate_block(out[key], defaults[key], (key,), rejected)
+    for key in _STR_LIST_KEYS:
+        items = out[key]
+        kept = [s for s in items if isinstance(s, str)]
+        if len(kept) != len(items):
+            rejected.append(f"{key}: {len(items) - len(kept)} entr{'y' if len(items) - len(kept) == 1 else 'ies'} "
+                            "that are not text ignored")
+        out[key] = kept
+    ids = []
+    for item in out["ignore_steam_appids"]:
+        num = _coerce_number(item, 0)
+        if num is None:
+            rejected.append("ignore_steam_appids: an entry that is not a number ignored")
+        else:
+            ids.append(num)
+    out["ignore_steam_appids"] = ids
+    for path, (lo, hi) in CONFIG_NUMERIC_RANGES.items():
+        holder = out
+        for part in path[:-1]:
+            holder = holder[part]
+        val = holder[path[-1]]
+        clamped = max(lo, min(hi, val))
+        if clamped != val:
+            rejected.append(f"{'.'.join(path)}: outside {lo}..{hi}; using {clamped}")
+            holder[path[-1]] = clamped
+    profiles = out.get("profiles")
+    if not isinstance(profiles, dict):
+        if profiles is not None:
+            rejected.append("profiles: expected an object; no per-game profiles are used")
+        out["profiles"] = {}
+    else:
+        clean = {}
+        for pkey, prof in profiles.items():
+            if not isinstance(prof, dict):
+                rejected.append(f"profiles.{pkey}: expected an object; profile ignored")
+                continue
+            prof = dict(prof)
+            for sect in ("actions", "tuning"):
+                if sect in prof and prof[sect] is not None:
+                    if not isinstance(prof[sect], dict):
+                        rejected.append(f"profiles.{pkey}.{sect}: expected an object; ignored")
+                        prof.pop(sect)
+                    else:
+                        prof[sect] = _validate_block(prof[sect], defaults[sect], ("profiles", pkey, sect), rejected,
+                                                     fill_missing=False)
+            clean[pkey] = prof
+        out["profiles"] = clean
+    return out, rejected
+
+
+# Outcome of the most recent load_config(): the parse error (None when the file was usable), the
+# validation notes and the path of the copy kept of an unreadable file. Exposed through `status`.
+_config_report = {"error": None, "rejected": [], "backup": ""}
+_config_report_lock = threading.Lock()
+
+
+def config_load_report() -> dict:
+    with _config_report_lock:
+        return copy.deepcopy(_config_report)
+
+
+def _keep_unreadable_copy(data: bytes) -> str:
+    """Keeps a byte-exact copy of an unreadable config.json next to it (config.json.corrupt-<hash>), once
+    per distinct content, and returns its path ('' when the copy could not be written)."""
+    import hashlib
+
+    target = CONFIG_FILE.with_name(f"{CONFIG_FILE.name}.corrupt-{hashlib.sha256(data).hexdigest()[:12]}")
+    try:
+        if not target.exists():
+            # latin-1 maps every byte to one character and back, so the copy is exact.
+            safe_io.write_text_atomic(target, data.decode("latin-1"), encoding="latin-1")
+        return str(target)
+    except Exception as e:
+        log(f"WARN could not keep a copy of the unreadable config.json: {e}")
+        return ""
+
+
+def load_config() -> dict:
+    """config.json merged over the defaults and validated (see validate_config).
+
+    A file that cannot be parsed is never replaced: the defaults are returned, a copy of the file is kept,
+    and config_load_report() carries the error so callers can keep their last good config and `status`
+    can show it. Writers (gme_config_patch) refuse to overwrite such a file until it is fixed."""
+    cfg = _default_config()
+    report = {"error": None, "rejected": [], "backup": ""}
+    if CONFIG_FILE.exists():
+        data = b""
+        try:
+            data = CONFIG_FILE.read_bytes()
+            raw = json.loads(data.decode("utf-8-sig"))
+            if not isinstance(raw, dict):
+                raise ValueError("config.json does not contain a JSON object")
+            cfg, report["rejected"] = validate_config(_merge_with_defaults(raw))
+            for note in report["rejected"]:
+                log(f"WARN config.json {note}")
         except Exception as e:
-            log(f"WARN invalid config.json, using defaults: {e}")
+            report["error"] = f"config.json cannot be read: {e}"
+            if data:
+                report["backup"] = _keep_unreadable_copy(data)
+            log(f"ERROR {report['error']}. It is left untouched and nothing is saved to it until it is fixed"
+                + (f"; a copy is kept at {report['backup']}" if report["backup"] else "") + ".")
     else:
         try:
             safe_io.write_text_atomic(CONFIG_FILE, json.dumps(cfg, indent=2))
         except Exception:
             pass
+    with _config_report_lock:
+        _config_report.clear()
+        _config_report.update(report)
     return cfg
 
 
@@ -365,7 +549,7 @@ def patch_config_file(ops) -> "dict | None":
     except Exception as e:
         log(f"WARN failed to save config.json: {e}")
         return None
-    return _merge_with_defaults(raw)
+    return validate_config(_merge_with_defaults(raw))[0]
 
 
 def get_boot_epoch() -> int:
@@ -1535,6 +1719,7 @@ class Effects:
 
     # Config and boot identity
     load_config = _effect("load_config")
+    config_load_report = _effect("config_load_report")
     get_boot_epoch = _effect("get_boot_epoch")
     get_boot_id = _effect("get_boot_id")
 
@@ -2071,6 +2256,7 @@ class GamingModeEngine:
         self._auto_scan_seq = 0
         self._auto_scan_last = None
         self.cfg = self.fx.load_config()
+        self.config_report = self.fx.config_load_report()
         self.boot_epoch = self.fx.get_boot_epoch()
         self.boot_id = self.fx.get_boot_id()
         self.started_at = self.fx.monotonic()
@@ -2513,9 +2699,18 @@ class GamingModeEngine:
 
     def reload_config(self) -> dict:
         with self.lock:
-            self.cfg = self.fx.load_config()
+            fresh = self.fx.load_config()
+            report = self.fx.config_load_report()
+            self.config_report = report
+            if report.get("error"):
+                # Keep the config in use rather than falling back to the defaults mid-session.
+                log("Reload skipped: config.json cannot be read; keeping the config in use")
+                return {"ok": False, "error": "config_unreadable", "message": report["error"],
+                        "config_path": str(CONFIG_FILE)}
+            self.cfg = fresh
             log("Reloaded config.json")
-            return {"ok": True, "config_path": str(CONFIG_FILE)}
+            return {"ok": True, "config_path": str(CONFIG_FILE),
+                    "config_warnings": list(report.get("rejected") or [])}
 
     def _refresh_cfg_from_disk(self) -> None:
         """Adopt config.json as it is on disk (hand edits, UI and agent saves) before a read-modify-write.
@@ -2529,7 +2724,7 @@ class GamingModeEngine:
             return
         if raw is not None:
             with self.lock:
-                self.cfg = _merge_with_defaults(raw)
+                self.cfg = validate_config(_merge_with_defaults(raw))[0]
 
     def persist_config_changes(self, ops) -> bool:
         """Persist only `ops` (see gme_config_patch) and adopt the merged config that is now on disk.
@@ -3180,6 +3375,10 @@ class GamingModeEngine:
                     "restore_attempts": int(state.get("restore_attempts", 0) or 0),
                     "unrestored": public_unrestored(state.get("unrestored")),
                     "uptime_sec": round(self.fx.monotonic() - self.started_at, 1),
+                    # config.json problems: a parse error (the file is then left untouched and not saved
+                    # to) and the values replaced by defaults or clamped while loading it.
+                    "config_error": (getattr(self, "config_report", None) or {}).get("error") or "",
+                    "config_warnings": list((getattr(self, "config_report", None) or {}).get("rejected") or []),
                 }
 
             if cmd in ("dry-run", "inspect"):
@@ -3673,11 +3872,14 @@ def main():
 
         log("Game Mode Extreme Daemon v3.2 started (Game-Only Lockdown + Light Multitask + Embedded MCP).")
         while True:
+            poll = 2.0
             try:
                 engine.tick()
+                poll = float(engine.cfg.get("poll_interval_sec", 2.0))
             except Exception as e:
                 log(f"ERROR in watcher tick: {e}\n{traceback.format_exc()}")
-            time.sleep(float(engine.cfg.get("poll_interval_sec", 2.0)))
+            # load_config clamps the interval; this guards against a value set some other way.
+            time.sleep(min(30.0, max(0.5, poll)) if poll == poll else 2.0)
     except Exception:
         log(f"FATAL daemon startup error:\n{traceback.format_exc()}")
         raise

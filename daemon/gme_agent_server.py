@@ -468,6 +468,18 @@ def load_config_file() -> Dict[str, Any]:
     return cfg
 
 
+def config_file_problem() -> str:
+    """Why config.json cannot be parsed ('' when it can, or does not exist). Such a file is shown as the
+    defaults and never written to (see gme_config_patch) until the user fixes it."""
+    try:
+        cfg_patch.read_document(get_config_file())
+    except cfg_patch.ConfigUnreadableError as e:
+        return f"config.json cannot be read: {e}"
+    except OSError as e:
+        return f"config.json cannot be read: {e}"
+    return ""
+
+
 def save_config_file(cfg: Dict[str, Any]) -> bool:
     path = get_config_file()
     try:
@@ -1294,6 +1306,10 @@ class GmeAgentController:
                     "pid": int(st.get("daemon_pid", 0) or 0),
                     "uptime_sec": float(st.get("uptime_sec", 0.0) or 0.0),
                 },
+                # config.json could not be parsed (the daemon keeps its last good config and nothing is
+                # saved until the file is fixed) or had values replaced while loading.
+                "config_error": str(st.get("config_error") or ""),
+                "config_warnings": [untrusted_text(n) for n in (st.get("config_warnings") or [])],
                 "safety_guardrails": {
                     "agent_mcp_enabled": ag["agent_mcp_enabled"],
                     "agent_allow_oc": ag["agent_allow_oc"],
@@ -1334,6 +1350,8 @@ class GmeAgentController:
                 "pid": 0,
                 "uptime_sec": 0.0,
             },
+            "config_error": config_file_problem(),
+            "config_warnings": [],
             "safety_guardrails": {
                 "agent_mcp_enabled": ag["agent_mcp_enabled"],
                 "agent_allow_oc": ag["agent_allow_oc"],

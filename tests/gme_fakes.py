@@ -147,6 +147,7 @@ class RecordingEffects:
         self.clock = 1000.0
         self.run_spawned = False  # True: spawn() runs the target synchronously instead of only recording it
         self.config = {}
+        self.config_report = {"error": None, "rejected": [], "backup": ""}
         self.boot_epoch = 1
         self.boot_id = 7
         self.procs = {}  # pid -> {"name": lower-case exe name}
@@ -306,6 +307,9 @@ class RecordingEffects:
     @_recorded
     def load_config(self):
         return copy.deepcopy(self.config)
+
+    def config_load_report(self):
+        return copy.deepcopy(self.config_report)
 
     def get_boot_epoch(self):
         return self.boot_epoch
