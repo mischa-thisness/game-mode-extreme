@@ -21,7 +21,7 @@ param(
     [int]$GpuPwrOff = -1,
     [int]$CpuBoostEn = -1,
     [int]$GpuBoostEn = -1,
-    # wmi-custom-set only: comma-separated machine-type prefixes (Win32_ComputerSystem.Model) on which EC
+    # wmi-custom-set / wmi-restore: comma-separated machine-type prefixes (Win32_ComputerSystem.Model) on which EC
     # power/temperature limits may be written; the daemon passes ec_machine_types from hardware-policy.json.
     [string]$EcMachineTypes = "83F5"
 )
@@ -157,6 +157,12 @@ function Get-MachineTypes {
     return @($names | Where-Object { $_ } | ForEach-Object { $_.Trim() })
 }
 
+function Test-EcMachineTypeAllowed([string[]]$machineTypes) {
+    # True when a machine type starts with one of the -EcMachineTypes prefixes (hardware-policy.json).
+    $allowedTypes = @($EcMachineTypes.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^[A-Za-z0-9]{2,16}$' })
+    return [bool]($machineTypes | Where-Object { $mt = $_; $allowedTypes | Where-Object { $mt -like "$_*" } })
+}
+
 if ($Action -eq "wmi-limits-get") {
     $other = Get-CimInstance -Namespace root\WMI -ClassName LENOVO_OTHER_METHOD -ErrorAction SilentlyContinue
     if (-not $other) {
@@ -173,6 +179,13 @@ if ($Action -eq "wmi-restore") {
     $other = Get-CimInstance -Namespace root\WMI -ClassName LENOVO_OTHER_METHOD -ErrorAction SilentlyContinue
     if (-not $other) {
         @{ ok = $false; error = "LENOVO_OTHER_METHOD unavailable" } | ConvertTo-Json -Compress
+        exit 0
+    }
+    # The values come from the user-writable state file: like wmi-custom-set, write nothing on a machine type
+    # the hardware policy does not list (sessions there never write EC limits, so there is nothing to restore).
+    $machineTypes = Get-MachineTypes
+    if (-not (Test-EcMachineTypeAllowed $machineTypes)) {
+        @{ ok = $false; error = "ec_model_not_allowed"; machine_type = (@($machineTypes) + @(''))[0]; applied = @{} } | ConvertTo-Json -Depth 4 -Compress
         exit 0
     }
     # Values captured before a session. Only the same safety ceilings as wmi-custom-set apply (no floor:
@@ -226,9 +239,7 @@ if ($Action -eq "wmi-custom-set") {
     # EC limits are only written on machine types the hardware policy lists (default: 83F5, the model
     # these ceilings were verified on).
     $machineTypes = Get-MachineTypes
-    $allowedTypes = @($EcMachineTypes.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^[A-Za-z0-9]{2,16}$' })
-    $modelAllowed = [bool]($machineTypes | Where-Object { $mt = $_; $allowedTypes | Where-Object { $mt -like "$_*" } })
-    if (-not $modelAllowed) {
+    if (-not (Test-EcMachineTypeAllowed $machineTypes)) {
         @{ ok = $false; error = "ec_model_not_allowed"; machine_type = (@($machineTypes) + @(''))[0]; applied = @{} } | ConvertTo-Json -Depth 4 -Compress
         exit 0
     }
@@ -417,9 +428,11 @@ if ($Action -eq "gpu-oc-set") {
             if ($wantVf.Count -gt 0) {
                 # Restore a previously captured curve: only the graphics points this helper ever changes,
                 # clamped to the driver's allowed delta range, and only when the table layout still matches.
+                # The deltas come from the user-writable state file, so no point may be raised above the core
+                # offset limit (450 MHz, HW_LIMITS in daemon\gme_hw_limits.py); lower is always allowed.
                 if ($wantVf.Count -eq $curTbl.GPUDeltas.Length) {
                     for ($i = $firstIdx; $i -le $lastIdx; $i++) {
-                        $d = [Math]::Max($minKHz, [Math]::Min($maxKHz, [int]$wantVf[$i]))
+                        $d = [Math]::Max($minKHz, [Math]::Min([Math]::Min($maxKHz, 450000), [int]$wantVf[$i]))
                         $deltas[$i] = [NvAPIWrapper.Native.GPU.Structures.PrivateClockBoostTableV1+GPUDelta]::new($d)
                     }
                     $newTbl = [NvAPIWrapper.Native.GPU.Structures.PrivateClockBoostTableV1]::new($deltas)

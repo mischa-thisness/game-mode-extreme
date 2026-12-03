@@ -124,6 +124,17 @@ class PolicyFileTests(_PolicyFileMixin, unittest.TestCase):
         hl.load_policy()["ec_machine_types"].append("XXXX")
         self.assertEqual(hl.load_policy()["ec_machine_types"], ["83F5"])
 
+    def test_default_file_outside_an_admin_only_directory_is_ignored(self):
+        # Next to a checkout or a per-user copy (standalone MCP server run from the repo), any user-level
+        # process could plant agent_allow_oc=true; only the admin-only install directory is trusted.
+        self.write_policy({"agent_allow_oc": True, "ec_machine_types": ["82WM"]})
+        with mock.patch.object(hl, "_DEFAULT_POLICY_FILE", self.policy_file):
+            hl._policy_cache["key"] = None
+            pol = hl.load_policy()
+        hl._policy_cache["key"] = None
+        self.assertIs(pol["agent_allow_oc"], False)
+        self.assertEqual(pol["ec_machine_types"], ["83F5"])
+
 
 class HelperUsesTheSameLimitsTests(unittest.TestCase):
     """gaming_hw_helper.ps1 is the last clamp before NVAPI / the EC; its literals must equal HW_LIMITS."""
@@ -145,6 +156,8 @@ class HelperUsesTheSameLimitsTests(unittest.TestCase):
         self.assertIn(f"[Math]::Max({lo}, [Math]::Min({hi}, $MemMhz))", blk)
         lo, hi = hl.HW_LIMITS["gpu_volt_cap_mv"]
         self.assertIn(f"$VoltCapMv -ge {lo} -and $VoltCapMv -le {hi}", blk)
+        # A restored VF curve (from the user-writable state file) never raises a point above the core limit.
+        self.assertIn(f"[Math]::Min([Math]::Min($maxKHz, {hl.HW_LIMITS['gpu_core_offset_mhz'][1] * 1000}), [int]$wantVf[$i])", blk)
 
     def test_wmi_custom_set_ranges(self):
         blk = self.block("wmi-custom-set")

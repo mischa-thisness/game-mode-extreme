@@ -1427,13 +1427,21 @@ def read_wmi_limits() -> dict:
     return _call_hw_helper(["-Action", "wmi-limits-get"], timeout=8)
 
 
-def restore_wmi_limits(prior: dict) -> dict:
-    """Writes back EC values captured by read_wmi_limits() (keys of EC_LIMIT_PARAMS; others ignored)."""
+def restore_wmi_limits(prior: dict, ec_machine_types=None) -> dict:
+    """Writes back EC values captured by read_wmi_limits() (keys of EC_LIMIT_PARAMS; others ignored).
+
+    The prior values come from the user-writable state file, so the helper writes them only on the machine
+    types of the hardware policy (`ec_machine_types`, default: hardware-policy.json), like wmi-custom-set.
+    Sessions on other machine types never write EC limits, so they have nothing to restore."""
+    types = list(hw_limits.load_policy()["ec_machine_types"] if ec_machine_types is None else ec_machine_types)
+    if not types:
+        return {"ok": False, "error": "ec_model_not_allowed", "machine_type": "", "applied": {}}
     args = ["-Action", "wmi-restore"]
     for key, param in EC_LIMIT_PARAMS.items():
         val = prior.get(key)
         if isinstance(val, int) and not isinstance(val, bool) and val >= 0:
             args += [param, str(val)]
+    args += ["-EcMachineTypes", ",".join(types)]
     return _call_hw_helper(args, timeout=10)
 
 

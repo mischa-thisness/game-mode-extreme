@@ -551,8 +551,20 @@ class EcTuningPriorValueTests(unittest.TestCase):
         seen = []
         with mock.patch.object(hw, "_call_hw_helper", lambda args, timeout=12: seen.append(args) or {"ok": True}):
             self.REAL_RESTORE_WMI_LIMITS({"cpu_pl2": 140, "gpu_ctgp": 95, "cpu_cross": -1, "bogus": 5,
-                                   "gpu_boost_en": True})
-        self.assertEqual(seen, [["-Action", "wmi-restore", "-CpuPl2", "140", "-GpuCtgp", "95"]])
+                                   "gpu_boost_en": True}, ec_machine_types=["83F5"])
+        self.assertEqual(seen, [["-Action", "wmi-restore", "-CpuPl2", "140", "-GpuCtgp", "95",
+                                 "-EcMachineTypes", "83F5"]])
+
+    def test_restore_wmi_limits_obeys_the_ec_machine_type_policy(self):
+        # The prior values come from the user-writable state file: a planted snapshot must not write EC
+        # limits on a machine type the hardware policy does not list.
+        with mock.patch.object(hw, "_call_hw_helper") as call:
+            res = self.REAL_RESTORE_WMI_LIMITS({"gpu_ctgp": 175}, ec_machine_types=[])
+        call.assert_not_called()
+        self.assertEqual(res["error"], "ec_model_not_allowed")
+        src = (DAEMON / "gaming_hw_helper.ps1").read_text(encoding="utf-8")
+        block = src.split('if ($Action -eq "wmi-restore")', 1)[1].split("\nif ($Action -eq", 1)[0]
+        self.assertLess(block.index("Test-EcMachineTypeAllowed"), block.index("Set-WmiFeature"))
 
     def test_helper_gates_fixed_gpu_wattages_on_the_83f5_machine_type(self):
         src = (DAEMON / "gaming_hw_helper.ps1").read_text(encoding="utf-8")

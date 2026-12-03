@@ -54,7 +54,21 @@ _MACHINE_TYPE_RE = re.compile(r"^[A-Za-z0-9]{2,16}$")
 # Tests point this at a temporary file. Never derived from an environment variable: the elevated
 # daemon inherits the user's environment.
 POLICY_FILE: Path = Path(__file__).resolve().parent / POLICY_FILE_NAME
+# The file next to the modules is only trusted where only administrators can write it (the install directory
+# under Program Files). Next to a checkout or a per-user copy (e.g. the standalone MCP server run from the repo)
+# any process running as the user could plant agent_allow_oc=true there, so the safe defaults apply instead.
+_DEFAULT_POLICY_FILE: Path = POLICY_FILE
 _policy_cache: Dict[str, Any] = {"key": None, "policy": None}
+
+
+def _policy_location_trusted(path: Path) -> bool:
+    if Path(path) != _DEFAULT_POLICY_FILE:
+        return True  # explicitly configured (tests, self-test)
+    try:
+        import gme_paths
+        return bool(gme_paths.is_protected_location(Path(path).parent))
+    except Exception:
+        return False
 
 
 def _as_int(value: Any) -> Optional[int]:
@@ -151,7 +165,8 @@ def _clean_policy(raw: Any) -> Dict[str, Any]:
 
 
 def load_policy() -> Dict[str, Any]:
-    """The hardware policy (defaults when the file is missing or unreadable). Cached by mtime/size, so the
+    """The hardware policy (defaults when the file is missing, unreadable or not in an admin-only location).
+    Cached by mtime/size, so the
     per-request HTTP check does not re-parse it."""
     path = POLICY_FILE
     try:
@@ -162,7 +177,7 @@ def load_policy() -> Dict[str, Any]:
     if _policy_cache["key"] == key and _policy_cache["policy"] is not None:
         return dict(_policy_cache["policy"], ec_machine_types=list(_policy_cache["policy"]["ec_machine_types"]))
     raw = None
-    if key[1] is not None:
+    if key[1] is not None and _policy_location_trusted(path):
         try:
             raw = json.loads(Path(path).read_text(encoding="utf-8-sig"))
         except Exception:
