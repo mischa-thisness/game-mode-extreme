@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -32,6 +33,7 @@ proxy = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(proxy)
 
 TOKEN = "proxy-retry-token-0123456789abcdef"
+INTL_NAME = "Zażółć · 東京 °C"  # outside cp1252: used to raise UnicodeEncodeError on a piped stdout
 WRITE_LINE = json.dumps(
     {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "gme_profiles", "arguments": {"action": "upsert"}}}
 )
@@ -73,6 +75,14 @@ class _Daemon(BaseHTTPRequestHandler):
         if self.mode == "error":
             body = b"Internal Server Error"
             self.send_response(500)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.mode == "intl":
+            body = json.dumps({"jsonrpc": "2.0", "id": 7, "result": {"name": INTL_NAME}}, ensure_ascii=False).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -151,6 +161,20 @@ class ProxyRetryTests(unittest.TestCase):
     def test_connect_failure_raises_daemon_unreachable(self):
         with self.assertRaises(proxy.DaemonUnreachable):
             proxy.http_exchange("http://127.0.0.1:9", "GET", "/", None, {}, 1.0)
+
+    def test_proxied_utf8_reaches_a_piped_client_intact(self):
+        self.start_daemon("intl")
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONIOENCODING"}
+        env["PYTHONUTF8"] = "0"  # the ANSI code page, as for any MCP client on Windows
+        child = subprocess.run(
+            [sys.executable, str(REPO / "mcp" / "game_mode_extreme_mcp.py")],
+            input=(WRITE_LINE + "\n").encode("utf-8"),
+            capture_output=True,
+            env=env,
+            timeout=60,
+        )
+        self.assertEqual(child.returncode, 0, child.stderr.decode("utf-8", "replace"))
+        self.assertEqual(json.loads(child.stdout.decode("utf-8"))["result"]["name"], INTL_NAME)
 
     def test_mode_changes_get_a_longer_read_timeout(self):
         def call(args):

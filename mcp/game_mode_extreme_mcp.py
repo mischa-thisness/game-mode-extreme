@@ -31,6 +31,7 @@ import os
 from pathlib import Path
 import secrets
 import signal
+import subprocess
 import sys
 import tempfile
 import time
@@ -343,7 +344,20 @@ def print_client_config(client: str, host: str = core.DEFAULT_MCP_HOST, port: in
     print(json.dumps(out, indent=2))
 
 
+def _use_utf8_stdio() -> None:
+    """MCP stdio is UTF-8. Piped stdio on Windows otherwise uses the ANSI code page: '·' or '°C' from the
+    daemon would arrive as invalid UTF-8 and a CJK or Polish game name would kill the server."""
+    for stream, errors in ((sys.stdin, "replace"), (sys.stdout, "replace")):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors=errors, newline="\n" if stream is sys.stdout else None)
+            except (ValueError, OSError):
+                pass
+
+
 def serve_stdio() -> int:
+    _use_utf8_stdio()
     ctrl = core.GmeAgentController(engine=None)
     for raw in sys.stdin:
         line = raw.strip()
@@ -655,6 +669,36 @@ def run_self_test() -> int:
 
             ok_gm2, _ = ctrl.call_tool("gme_services_policy", {"action": "set", "updates": {"power_mode": "godmode"}, "confirm": True, "reload": False})
             check("power_mode=godmode allowed with the policy opt-in and confirm=true", ok_gm2)
+
+            # Piped stdio speaks UTF-8 whatever the ANSI code page (text outside cp1252 used to be garbled or
+            # kill the server): a non-ASCII name must survive the output, a non-ASCII argument the input.
+            intl_name = "Zażółć Gęślą · 東京 °C"
+            intl_key = "exe:zażółć_東京.exe"  # not a valid key: the error echoes it back unchanged
+            c_intl = core.load_config_file()
+            c_intl["profiles"]["exe:intl.exe"] = {"enabled": True, "name": intl_name, "label": "Light Multitask", "actions": {}, "tuning": {}}
+            core.save_config_file(c_intl)
+            child_env = {k: v for k, v in os.environ.items() if k != "PYTHONIOENCODING"}
+            child_env["PYTHONUTF8"] = "0"
+            lines_in = "".join(
+                json.dumps(
+                    {"jsonrpc": "2.0", "id": rid, "method": "tools/call", "params": {"name": "gme_profiles", "arguments": {"action": "get", "profile_key": key}}},
+                    ensure_ascii=False,
+                )
+                + "\n"
+                for rid, key in ((21, "exe:intl.exe"), (22, intl_key))
+            )
+            try:
+                child = subprocess.run(
+                    [sys.executable, str(_THIS_FILE)], input=lines_in.encode("utf-8"), capture_output=True, env=child_env, timeout=60
+                )
+                outs = [json.loads(ln) for ln in child.stdout.decode("utf-8").splitlines() if ln.strip()]
+                got_name = outs[0]["result"]["structuredContent"]["profile"]["name"]
+                got_key = outs[1]["result"]["structuredContent"]["profile_key"]
+                stdio_detail = f"exit {child.returncode}"
+            except Exception as e:  # noqa: BLE001 - reported as a failed check
+                got_name = got_key = None
+                stdio_detail = f"{type(e).__name__}: {e}"
+            check("stdio MCP reads and writes UTF-8 (non-ASCII names)", got_name == intl_name and got_key == intl_key, stdio_detail)
 
             # 3. Live ephemeral HTTP server tests (port 0 on 127.0.0.1)
             srv = core.GmeAgentHttpServer(engine=None, host="127.0.0.1", port=0)
