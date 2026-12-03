@@ -585,6 +585,25 @@ class WaitForDisplaysTests(unittest.TestCase):
         self.assertEqual(after, [EXTERNAL, INTERNAL])
 
 
+class IsolationTargetTests(unittest.TestCase):
+    """Which external monitor display isolation keeps (COR-10)."""
+    SECOND = dict(EXTERNAL, name="Second External", gdi=r"\\.\DISPLAY3")
+
+    def test_primary_external_wins_over_ccd_order(self):
+        displays = [self.SECOND, INTERNAL, EXTERNAL]
+        self.assertEqual(w._pick_isolation_target(displays, [(-3840, 0), (3840, 0), (0, 0)]), 2)
+
+    def test_first_external_when_the_primary_is_not_external(self):
+        displays = [INTERNAL, self.SECOND, EXTERNAL]
+        self.assertEqual(w._pick_isolation_target(displays, [(0, 0), (2560, 0), (-3840, 0)]), 1)
+
+    def test_unknown_origins_fall_back_to_the_first_external(self):
+        self.assertEqual(w._pick_isolation_target([INTERNAL, EXTERNAL, self.SECOND], [None, None]), 1)
+
+    def test_no_external_display(self):
+        self.assertIsNone(w._pick_isolation_target([INTERNAL], [(0, 0)]))
+
+
 class LoadOrRecoverStateTests(_EngineTestBase):
     def test_missing_or_corrupt_state_starts_clean(self):
         eng = self.engine()

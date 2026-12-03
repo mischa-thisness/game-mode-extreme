@@ -908,6 +908,7 @@ SDC_APPLY = 0x00000080
 SDC_ALLOW_CHANGES = 0x00000400
 
 DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME = 1
+DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE = 1
 DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME = 2
 
 INTERNAL_TECHS = {0x80000000, 6, 11, 13}  # INTERNAL, LVDS, eDP (11), UDI_EMBEDDED
@@ -1126,10 +1127,24 @@ def _wait_for_displays(done, timeout_sec: float = 3.0, interval_sec: float = 0.2
             return after
 
 
+def _pick_isolation_target(displays: list, origins: list):
+    """Index of the external display to keep: the primary one (source at desktop origin 0,0) when it is
+    external, else the first external one in CCD order. origins[i] is path i's source position or None."""
+    externals = [i for i, d in enumerate(displays) if d.get("is_external")]
+    if not externals:
+        return None
+    for i in externals:
+        if i < len(origins) and origins[i] == (0, 0):
+            return i
+    return externals[0]
+
+
 def _build_single_external_ccd():
     """
     Builds a clean compacted 1-path + 2-mode CCD payload keeping ONLY the primary external
     physical monitor (PG32UCDP) at desktop origin (0,0), removing internal & virtual paths.
+    With several external monitors the one Windows has as primary (source at 0,0) is kept; the first
+    external path in CCD order only when the primary display is not external.
     """
     np = wintypes.UINT(0)
     nm = wintypes.UINT(0)
@@ -1142,7 +1157,14 @@ def _build_single_external_ccd():
     if rc != 0:
         return None
     displays = query_active_displays()
-    ext_idx = next((i for i, d in enumerate(displays) if d["is_external"]), None)
+    origins = []
+    for i in range(min(len(displays), int(np.value))):
+        m_idx = paths[i].sourceInfo.modeInfoIdx
+        if m_idx < nm.value and modes[m_idx].infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE:
+            origins.append(struct.unpack_from("<ii", bytes(modes[m_idx].data), 12))
+        else:
+            origins.append(None)
+    ext_idx = _pick_isolation_target(displays, origins)
     if ext_idx is None or ext_idx >= np.value:
         return None
 
