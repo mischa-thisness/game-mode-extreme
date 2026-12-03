@@ -17,7 +17,7 @@ Before opening a pull request, run all checks below and ensure zero warnings and
 dotnet build GameModeExtremeWin.csproj -c Release
 
 # 2. Verify Python syntax across daemon and MCP server
-python -m py_compile daemon\gaming_mode_watcher.py daemon\gaming_telemetry_hw.py daemon\gaming_auto_classifier.py daemon\gme_agent_server.py daemon\gme_config_patch.py daemon\gme_paths.py daemon\gme_safe_io.py daemon\gme_win32.py mcp\game_mode_extreme_mcp.py
+python -m py_compile daemon\gaming_mode_watcher.py daemon\gaming_telemetry_hw.py daemon\gaming_auto_classifier.py daemon\gme_agent_server.py daemon\gme_config_patch.py daemon\gme_paths.py daemon\gme_pipe.py daemon\gme_safe_io.py daemon\gme_win32.py mcp\game_mode_extreme_mcp.py
 
 # 3. Run isolated 34-check MCP/REST/SSE/security self-test (never touches your real config or GPU)
 python mcp\game_mode_extreme_mcp.py --self-test
