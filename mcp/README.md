@@ -79,6 +79,8 @@ python mcp\game_mode_extreme_mcp.py --print-config vscode
 GameModeExtreme.exe --mcp-config native
 ```
 
+`scripts\install.ps1` / `scripts\sync-daemon.ps1` also deploy `game_mode_extreme_mcp.py` into the install directory (`%ProgramFiles%\GameModeExtreme`, next to the daemon modules it imports), so `GameModeExtreme.exe --mcp-config python` prints that path for installed copies and the `mcp\` path for a repo checkout.
+
 ---
 
 ## MCP Capabilities (Protocol `2024-11-05` .. `2026-01-26`)

@@ -2,8 +2,9 @@
 .SYNOPSIS
     Deploys the daemon from this checkout to the installed copy. One-way: repo -> install directory.
 .DESCRIPTION
-    The repository is the only source of truth. This script copies daemon\* into the admin-only install
-    directory (default: %ProgramFiles%\GameModeExtreme) and optionally restarts the watcher task.
+    The repository is the only source of truth. This script copies daemon\* and the Python stdio MCP server
+    (mcp\game_mode_extreme_mcp.py) into the admin-only install directory (default:
+    %ProgramFiles%\GameModeExtreme) and optionally restarts the watcher task.
     It needs an elevated Administrator PowerShell.
 
     There is no "pull": never edit the installed copy, edit the checkout and deploy. To iterate without
@@ -69,7 +70,7 @@ if (-not (Test-GmeAdministrator)) {
     Write-Error "Deploying to '$InstallDir' requires an elevated Administrator PowerShell session."
     exit 1
 }
-Copy-GmeDaemonFiles -SourceDir $daemonDir -InstallDir $InstallDir
+Copy-GmeDaemonFiles -SourceDir $daemonDir -InstallDir $InstallDir -McpSourceDir (Join-Path $repoRoot "mcp")
 if ($RestartDaemon) {
     $schtasks = Join-Path ([Environment]::SystemDirectory) "schtasks.exe"
     & $schtasks /End /TN "\$($script:GmeTaskName)" 2>$null

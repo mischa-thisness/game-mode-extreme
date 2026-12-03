@@ -38,9 +38,11 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 import urllib.parse
 
-# Locate sibling daemon/ module (repo checkout) or the installed copy (%ProgramFiles%\GameModeExtreme)
+# Locate the daemon modules: next to this script (the install directory scripts\sync-daemon.ps1 deploys it
+# to), the sibling daemon/ folder (repo checkout), or the default installed copy (%ProgramFiles%\GameModeExtreme)
 _THIS_FILE = Path(__file__).resolve()
 _CANDIDATE_DIRS = [
+    _THIS_FILE.parent,
     _THIS_FILE.parent.parent / "daemon",
     Path(os.environ.get("ProgramW6432") or os.environ.get("ProgramFiles") or r"C:\Program Files") / "GameModeExtreme",
 ]

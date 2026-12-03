@@ -27,6 +27,12 @@ $script:GmeDaemonFiles = @(
     "gaming-mode.cmd"
 )
 
+# The Python stdio MCP server (repo mcp\), deployed next to the daemon modules it imports so that
+# `GameModeExtreme.exe --mcp-config python` can point installed copies at it.
+$script:GmeMcpFiles = @(
+    "game_mode_extreme_mcp.py"
+)
+
 # Principals that may hold write access to elevated code: SYSTEM, Administrators, TrustedInstaller,
 # and CREATOR OWNER (a placeholder that only ever resolves to whoever created a child object).
 $script:GmeTrustedSids = @(
@@ -217,12 +223,15 @@ function Resolve-GmePython {
 function Copy-GmeDaemonFiles {
     param(
         [Parameter(Mandatory = $true)][string]$SourceDir,
-        [Parameter(Mandatory = $true)][string]$InstallDir
+        [Parameter(Mandatory = $true)][string]$InstallDir,
+        [string]$McpSourceDir
     )
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
     Assert-GmeAdminOnlyPath -Path $InstallDir -What "Install directory"
-    foreach ($f in $script:GmeDaemonFiles) {
-        $src = Join-Path $SourceDir $f
+    $sources = @($script:GmeDaemonFiles | ForEach-Object { Join-Path $SourceDir $_ })
+    if ($McpSourceDir) { $sources += @($script:GmeMcpFiles | ForEach-Object { Join-Path $McpSourceDir $_ }) }
+    foreach ($src in $sources) {
+        $f = Split-Path -Leaf $src
         if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { throw "Missing daemon file: $src" }
         $dst = Join-Path $InstallDir $f
         Copy-Item -LiteralPath $src -Destination $dst -Force

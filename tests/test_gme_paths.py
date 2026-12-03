@@ -146,13 +146,28 @@ class InstallerSourceTests(unittest.TestCase):
         self.assertIn("Resolve-GmePython", text)
         self.assertNotIn("Get-Command pythonw.exe", text)
 
-    def test_every_deployed_python_module_exists(self):
+    def _listed(self, variable):
         text = (REPO / "scripts" / "GmeInstall.Common.ps1").read_text(encoding="utf-8")
-        listed = set(re.findall(r'"([\w.-]+\.(?:py|ps1|cmd))"', text))
+        block = text[text.index(f"${variable} = @("):]
+        block = block[: block.index(")")]
+        return set(re.findall(r'"([\w.-]+\.(?:py|ps1|cmd))"', block))
+
+    def test_every_deployed_python_module_exists(self):
+        listed = self._listed("script:GmeDaemonFiles")
         for src in DAEMON_SOURCES:
             self.assertIn(src.name, listed, f"{src.name} is not deployed by the installer")
         for name in listed:
             self.assertTrue((DAEMON / name).is_file(), name)
+
+    def test_python_mcp_server_is_deployed_next_to_the_daemon(self):
+        self.assertEqual(self._listed("script:GmeMcpFiles"), {"game_mode_extreme_mcp.py"})
+        self.assertTrue((REPO / "mcp" / "game_mode_extreme_mcp.py").is_file())
+        sync = (REPO / "scripts" / "sync-daemon.ps1").read_text(encoding="utf-8")
+        self.assertIn('-McpSourceDir (Join-Path $repoRoot "mcp")', sync)
+        # The deployed script must find the daemon modules beside it before anything else.
+        mcp = (REPO / "mcp" / "game_mode_extreme_mcp.py").read_text(encoding="utf-8")
+        candidates = mcp[mcp.index("_CANDIDATE_DIRS = ["):]
+        self.assertTrue(candidates.split("\n")[1].strip().startswith("_THIS_FILE.parent,"), candidates[:200])
 
     def test_every_deployed_file_is_checked_after_the_copy(self):
         text = (REPO / "scripts" / "GmeInstall.Common.ps1").read_text(encoding="utf-8")

@@ -166,9 +166,7 @@ public static class GameModeAgentCli
         }
         else if (t == "python")
         {
-            string pyScript = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "mcp", "game_mode_extreme_mcp.py"));
-            if (!File.Exists(pyScript))
-                pyScript = @"C:\path\to\game-mode-extreme\mcp\game_mode_extreme_mcp.py";
+            string pyScript = FindPythonMcpScript() ?? @"C:\path\to\game-mode-extreme\mcp\game_mode_extreme_mcp.py";
             root = new JsonObject
             {
                 ["mcpServers"] = new JsonObject
@@ -198,6 +196,25 @@ public static class GameModeAgentCli
         }
 
         return root.ToJsonString(PrettyJson);
+    }
+
+    private const string PythonMcpScriptName = "game_mode_extreme_mcp.py";
+
+    /// <summary>
+    /// The Python stdio MCP server: next to the exe in an install (scripts\sync-daemon.ps1 deploys it there),
+    /// else mcp\ of the repo checkout the exe was built in (bin\Release\net8.0-windows sits three levels down).
+    /// </summary>
+    internal static string? FindPythonMcpScript()
+    {
+        string installed = Path.Combine(AppContext.BaseDirectory, PythonMcpScriptName);
+        if (File.Exists(installed)) return Path.GetFullPath(installed);
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        for (int depth = 0; dir != null && depth <= 4; depth++, dir = dir.Parent)
+        {
+            string candidate = Path.Combine(dir.FullName, "mcp", PythonMcpScriptName);
+            if (File.Exists(candidate)) return candidate;
+        }
+        return null;
     }
 
     private static string ResolveMcpBaseUrl()
