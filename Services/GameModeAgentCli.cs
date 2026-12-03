@@ -95,7 +95,8 @@ public static class GameModeAgentCli
                 "Environment Variables:\n" +
                 "  GME_MCP_HOST   Embedded MCP host (default: 127.0.0.1)\n" +
                 "  GME_MCP_PORT   Embedded MCP port (default: 18440)\n" +
-                "  GME_MCP_TOKEN  Optional Bearer token for remote MCP authentication"
+                "  GME_MCP_TOKEN  Bearer token override (default: the per-user token file\n" +
+                "                 %USERPROFILE%\\.config\\gaming-mode\\agent_token the daemon creates)"
             );
             return 0;
         }
@@ -208,16 +209,29 @@ public static class GameModeAgentCli
         return $"http://{host}:{port}";
     }
 
+    /// <summary>Per-user API token file the daemon creates on first start (owner-only ACL).</summary>
+    public static string AgentTokenPath => Path.Combine(GamingModeConfig.ConfigDir, "agent_token");
+
+    /// <summary>GME_MCP_TOKEN when set (e.g. for a remote daemon), else the per-user token file.</summary>
+    private static string ResolveClientToken()
+    {
+        string env = Environment.GetEnvironmentVariable("GME_MCP_TOKEN")?.Trim() ?? "";
+        if (!string.IsNullOrEmpty(env)) return env;
+        try
+        {
+            return File.Exists(AgentTokenPath) ? File.ReadAllText(AgentTokenPath).Trim() : "";
+        }
+        catch
+        {
+            return "";
+        }
+    }
+
     private static async Task<int> RunStdioMcpAsync()
     {
         string baseUrl = ResolveMcpBaseUrl();
-        string token = Environment.GetEnvironmentVariable("GME_MCP_TOKEN")?.Trim() ?? "";
 
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(12) };
-        if (!string.IsNullOrEmpty(token))
-        {
-            http.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
-        }
 
         using var stdin = new StreamReader(Console.OpenStandardInput(), Utf8NoBom);
         using var stdout = new StreamWriter(Console.OpenStandardOutput(), Utf8NoBom) { AutoFlush = true };
@@ -244,8 +258,15 @@ public static class GameModeAgentCli
             bool proxied = false;
             try
             {
-                using var content = new StringContent(line, Utf8NoBom, "application/json");
-                using var resp = await http.PostAsync($"{baseUrl}/mcp", content).ConfigureAwait(false);
+                // Read the token per request: the daemon creates the file on its first start.
+                string token = ResolveClientToken();
+                using var post = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/mcp")
+                {
+                    Content = new StringContent(line, Utf8NoBom, "application/json")
+                };
+                if (!string.IsNullOrEmpty(token))
+                    post.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+                using var resp = await http.SendAsync(post).ConfigureAwait(false);
                 if (resp.StatusCode == HttpStatusCode.Accepted)
                 {
                     proxied = true;
@@ -407,7 +428,8 @@ public static class GameModeAgentCli
                 {
                     agent_mcp_enabled = cfg.Agent.AgentMcpEnabled,
                     agent_allow_oc = cfg.Agent.AgentAllowOc,
-                    token_configured = !string.IsNullOrWhiteSpace(cfg.Agent.AgentRemoteToken)
+                    token_required = true,
+                    legacy_config_token = !string.IsNullOrWhiteSpace(cfg.Agent.AgentRemoteToken)
                 }
             }, CompactJson)!);
         }

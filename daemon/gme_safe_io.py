@@ -51,6 +51,7 @@ if _IS_NT:
 
     _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
     _ntdll = ctypes.WinDLL("ntdll")
+    _advapi = ctypes.WinDLL("advapi32", use_last_error=True)
 
     _INVALID_HANDLE = ctypes.c_void_p(-1).value
 
@@ -189,6 +190,12 @@ if _IS_NT:
     _ntdll.NtSetInformationFile.restype = ctypes.c_long
     _ntdll.RtlNtStatusToDosError.argtypes = [ctypes.c_long]
     _ntdll.RtlNtStatusToDosError.restype = wintypes.ULONG
+    _advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.ULONG),
+    ]
+    _advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = wintypes.BOOL
+    _k32.LocalFree.argtypes = [ctypes.c_void_p]
+    _k32.LocalFree.restype = ctypes.c_void_p
 
     _anchor_lock = threading.Lock()
     _anchor_cache: Optional[List[Tuple[str, str]]] = None
@@ -302,8 +309,11 @@ if _IS_NT:
             raise UnsafePathError(f"invalid file name: {name!r}")
         return name
 
-    def _nt_open(dir_handle, name: str, access: int, disposition: int, options: int, share: int = _SHARE_ALL):
-        """NtCreateFile relative to an already verified directory handle. Returns (handle, created)."""
+    def _nt_open(dir_handle, name: str, access: int, disposition: int, options: int, share: int = _SHARE_ALL,
+                 security_descriptor=None):
+        """NtCreateFile relative to an already verified directory handle. Returns (handle, created).
+
+        `security_descriptor` (a pointer) is applied only when the call creates the file."""
         buf = ctypes.create_unicode_buffer(name)
         ustr = _UNICODE_STRING()
         ustr.Length = len(name) * 2
@@ -314,6 +324,7 @@ if _IS_NT:
         oa.RootDirectory = dir_handle
         oa.ObjectName = ctypes.pointer(ustr)
         oa.Attributes = _OBJ_CASE_INSENSITIVE
+        oa.SecurityDescriptor = security_descriptor
         iosb = _IO_STATUS_BLOCK()
         handle = wintypes.HANDLE()
         status = _ntdll.NtCreateFile(
@@ -445,16 +456,33 @@ if _IS_NT:
         finally:
             _close(handle)
 
-    def write_text_atomic(path, text: str, encoding: str = "utf-8") -> None:
-        """Write `text` to a new temporary file beside `path` and rename it over `path`."""
+    def _security_descriptor(sddl: str) -> ctypes.c_void_p:
+        """Self-relative security descriptor for an SDDL string; free it with _k32.LocalFree."""
+        sd = ctypes.c_void_p()
+        if not _advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, ctypes.byref(sd), None):
+            raise _oserror(ctypes.get_last_error(), "security descriptor")
+        return sd
+
+    def write_text_atomic(path, text: str, encoding: str = "utf-8", security_descriptor: Optional[str] = None) -> None:
+        """Write `text` to a new temporary file beside `path` and rename it over `path`.
+
+        `security_descriptor` (SDDL) is set on the file as it is created, so it is never readable with
+        the folder's inherited permissions, and the rename carries it over to `path`."""
         parent, leaf = _split(path)
         data = text.encode(encoding)
-        dir_handle = _open_dir(parent)
+        sd = _security_descriptor(security_descriptor) if security_descriptor else None
+        try:
+            dir_handle = _open_dir(parent)
+        except BaseException:
+            if sd is not None:
+                _k32.LocalFree(sd)
+            raise
         try:
             # FILE_CREATE with a random name: nothing can be planted where the temp file goes.
             tmp_name = f"{leaf}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
             handle, _ = _nt_open(dir_handle, tmp_name, _GENERIC_WRITE | _DELETE | _SYNCHRONIZE, _NT_FILE_CREATE,
-                                 _NT_SYNCHRONOUS_IO_NONALERT | _NT_NON_DIRECTORY_FILE, share=_SHARE_READ)
+                                 _NT_SYNCHRONOUS_IO_NONALERT | _NT_NON_DIRECTORY_FILE, share=_SHARE_READ,
+                                 security_descriptor=sd.value if sd is not None else None)
             try:
                 _write_all(handle, data)
                 _rename_within_dir(handle, leaf)
@@ -468,6 +496,8 @@ if _IS_NT:
                 _close(handle)
         finally:
             _close(dir_handle)
+            if sd is not None:
+                _k32.LocalFree(sd)
 
     def append_text(path, text: str, encoding: str = "utf-8", rotate_bytes: int = 0, keep_bytes: int = 0) -> None:
         """Append to a log file; when it exceeds `rotate_bytes`, keep only the last `keep_bytes`."""
@@ -534,7 +564,8 @@ else:  # pragma: no cover - the daemon only runs on Windows
     def ensure_dir(path) -> None:
         os.makedirs(os.fspath(path), exist_ok=True)
 
-    def write_text_atomic(path, text: str, encoding: str = "utf-8") -> None:
+    def write_text_atomic(path, text: str, encoding: str = "utf-8", security_descriptor: Optional[str] = None) -> None:
+        # security_descriptor is Windows-only; the 0o600 mode below already keeps other users out.
         full = os.path.abspath(os.fspath(path))
         tmp = f"{full}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)

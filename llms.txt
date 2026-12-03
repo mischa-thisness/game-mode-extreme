@@ -10,6 +10,7 @@
 - **OpenAPI 3.1 Schema:** `http://127.0.0.1:18440/openapi.json`
 - **Live SSE State Stream:** `http://127.0.0.1:18440/api/v1/events`
 - **Agent Discovery Manifest:** `http://127.0.0.1:18440/.well-known/agent.json`
+- **Auth:** every HTTP route except discovery needs `Authorization: Bearer <token>` (per-user token in `%USERPROFILE%\.config\gaming-mode\agent_token`); the stdio servers send it automatically.
 
 ## MCP Tools (10)
 - `gme_status` (read-only): Active mode (`off` / `full` / `light_multitask` / `bypass`), detected games, active profile, paused apps/services, displays, Apollo guard, watcher health, and safety guardrails

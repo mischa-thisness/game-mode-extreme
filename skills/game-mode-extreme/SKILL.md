@@ -10,10 +10,11 @@ Use this skill whenever the user wants to inspect or control Windows 11 gaming l
 ## Preferred Control Ladder
 
 1. **MCP First (Fastest & Richest):**
-   - Connect via Streamable HTTP at `http://127.0.0.1:18440/mcp` (embedded in `\LegionGamingModeWatcher`), OR stdio via `python mcp/game_mode_extreme_mcp.py` / `GameModeExtreme.exe --mcp`.
+   - Connect via stdio with `GameModeExtreme.exe --mcp` / `python mcp/game_mode_extreme_mcp.py` (they authenticate for you), OR Streamable HTTP at `http://127.0.0.1:18440/mcp` (embedded in `\LegionGamingModeWatcher`) with `Authorization: Bearer <token>`.
    - Call `gme_status` (or read `gme://status`) first whenever active mode or guardrails are unknown.
 2. **Local REST API / SSE (Non-MCP Agents):**
    - Inspect live schema at `GET http://127.0.0.1:18440/openapi.json`.
+   - Every route except discovery needs `Authorization: Bearer <token>` with the per-user token from `%USERPROFILE%\.config\gaming-mode\agent_token`.
    - Read state via `GET http://127.0.0.1:18440/api/v1/status`, subscribe to live state changes via `GET http://127.0.0.1:18440/api/v1/events`, or invoke any tool via `POST http://127.0.0.1:18440/api/v1/tool/<tool_name>`.
 3. **CLI Fallback:**
    - `gaming-mode status`, `gaming-mode dry-run`, `gaming-mode telemetry`, `gaming-mode sessions`, `gaming-mode classify-preview`, `gaming-mode on|light-multitask|bypass|off|reload`.
@@ -34,4 +35,4 @@ Use this skill whenever the user wants to inspect or control Windows 11 gaming l
 - **Respect `agent_allow_oc: false` (default):** Never attempt to bypass OC protection. If the user wants GPU Core/VRAM offsets, VF voltage caps, or EC power limits adjusted, first check `gme_oc_profile(action="get")`. If `agent_allow_oc` is `false`, instruct the user to opt in manually in `%USERPROFILE%\.config\gaming-mode\config.json` (`"agent": { "agent_allow_oc": true }`), then ask for explicit confirmation before calling `gme_oc_profile(action="set", ..., confirm=true)`.
 - **Never enable `lock_vram_p0: true`** on RTX 5090 Laptop (`GB203`) — it triggers a mobile driver 125 W TGP fallback (`-50 W`).
 - **Always audit stability after OC changes:** Run `gme_health_audit` after benchmark/game sessions to verify `0` `nvlddmkm`, `0` Display-4101 TDR, and `0` WHEA errors.
-- **No secret leakage:** Never print or store `agent_remote_token`; `gme://config` and `gme_config` redact it automatically.
+- **No secret leakage:** Never print, log or store the API token (`agent_token` file, legacy `agent_remote_token`) anywhere but the request header; `gme://config` and `gme_config` redact it automatically.

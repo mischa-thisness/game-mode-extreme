@@ -7,9 +7,12 @@ Runs cleanly in two modes:
   2. Standalone / offline backend for mcp/game_mode_extreme_mcp.py (stdio or --http)
 
 Security guardrails:
-  - Loopback-only (127.0.0.1) by default (override host via agent_mcp_host / GME_MCP_HOST)
-  - Browser Origin: CSRF rejection (403) + Cache-Control: no-store on every response
-  - Optional constant-time Bearer token auth (agent_remote_token / GME_MCP_TOKEN)
+  - Loopback-only (127.0.0.1) by default; a non-loopback bind is refused unless TLS is configured
+  - Mandatory constant-time Bearer token on every route but discovery, loopback included. The token is
+    per user, generated on first start into an owner-only file (agent_token in the config folder)
+  - Host allow-list (DNS-rebinding guard, 421) and browser Origin rejection (CSRF, 403)
+  - Server proof (/api/v1/auth/proof): clients check HMAC(token, nonce) before they send the token
+  - Cache-Control: no-store on every response
   - Master kill switch (agent_mcp_enabled -> 503 on /mcp & /api/v1/*)
   - Strict agent_allow_oc: false default + confirm: true + hard hardware safety ceilings
   - Automatic secret redaction in config outputs (gme://config, gme_config, GET /api/v1/config)
@@ -18,6 +21,7 @@ from __future__ import annotations
 
 import copy
 from datetime import datetime, timedelta
+import hashlib
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
@@ -26,7 +30,9 @@ import os
 from pathlib import Path
 import queue
 import re
+import secrets
 import socket
+import ssl
 import sys
 import threading
 import time
@@ -63,6 +69,17 @@ MAX_HTTP_CONNECTIONS = 32
 MAX_SSE_SUBSCRIBERS = 8
 HTTP_SOCKET_TIMEOUT_SEC = 10.0
 
+# Per-user API token (see ensure_local_token) and the routes that are served without it: the discovery
+# documents and the server proof a client checks *before* it sends the token. Everything else needs
+# `Authorization: Bearer <token>`, from loopback too, because port forwards (ssh -R, tailscale serve,
+# dev tunnels, WSL/containers) and other local accounts all arrive from 127.0.0.1.
+LOCAL_TOKEN_FILE_NAME = "agent_token"
+TOKEN_PROOF_ROUTE = "/api/v1/auth/proof"
+SERVER_PROOF_CONTEXT = "gme-server-proof:"
+UNAUTHENTICATED_ROUTES = frozenset({"/.well-known/agent.json", "/openapi.json", TOKEN_PROOF_ROUTE})
+_TOKEN_RE = re.compile(r"^[A-Za-z0-9._~+/=-]{16,512}$")
+_NONCE_RE = re.compile(r"^[0-9a-fA-F]{32,128}$")
+
 DEFAULT_AGENT_CONFIG: Dict[str, Any] = {
     "agent_mcp_enabled": True,
     "agent_mcp_host": DEFAULT_MCP_HOST,
@@ -70,6 +87,16 @@ DEFAULT_AGENT_CONFIG: Dict[str, Any] = {
     "agent_remote_token": "",
     "agent_allow_oc": False,
 }
+
+# Agent settings only a human may change (gme_config answers human_edit_required).
+_HUMAN_ONLY_AGENT_KEYS = frozenset({
+    "agent_remote_token",
+    "agent_mcp_host",
+    "agent_mcp_port",
+    "agent_tls_cert_file",
+    "agent_tls_key_file",
+    "agent_allowed_hosts",
+})
 
 VALID_POWER_MODES = {"", "quiet", "balance", "performance", "extreme", "godmode"}
 
@@ -331,7 +358,13 @@ class _ConfigSnapshot(dict):
     baseline: Optional[Dict[str, Any]] = None
 
 
-def get_agent_cfg(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def get_agent_cfg(cfg: Optional[Dict[str, Any]] = None, honor_env: bool = True) -> Dict[str, Any]:
+    """Agent settings from config.json.
+
+    `honor_env=False` is for the elevated daemon: GME_MCP_HOST / GME_MCP_PORT come from the user's
+    environment, which must not be able to move the elevated listener. GME_MCP_TOKEN is a client-side
+    setting only; the server's token lives in the per-user token file (ensure_local_token).
+    """
     c = cfg if isinstance(cfg, dict) else load_config_file()
     out = dict(DEFAULT_AGENT_CONFIG)
     block = c.get("agent")
@@ -341,20 +374,18 @@ def get_agent_cfg(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     for k in DEFAULT_AGENT_CONFIG:
         if k in c and c[k] is not None:
             out[k] = c[k]
-    env_host = os.environ.get("GME_MCP_HOST", "").strip()
-    if env_host:
-        out["agent_mcp_host"] = env_host
-    env_port = os.environ.get("GME_MCP_PORT", "").strip()
-    if env_port:
-        try:
-            p = int(env_port)
-            if 1 <= p <= 65535:
-                out["agent_mcp_port"] = p
-        except ValueError:
-            pass
-    env_token = os.environ.get("GME_MCP_TOKEN", "").strip()
-    if env_token:
-        out["agent_remote_token"] = env_token
+    if honor_env:
+        env_host = os.environ.get("GME_MCP_HOST", "").strip()
+        if env_host:
+            out["agent_mcp_host"] = env_host
+        env_port = os.environ.get("GME_MCP_PORT", "").strip()
+        if env_port:
+            try:
+                p = int(env_port)
+                if 1 <= p <= 65535:
+                    out["agent_mcp_port"] = p
+            except ValueError:
+                pass
     out["agent_mcp_enabled"] = bool(out.get("agent_mcp_enabled", True))
     out["agent_allow_oc"] = bool(out.get("agent_allow_oc", False))
     out["agent_mcp_host"] = str(out.get("agent_mcp_host") or DEFAULT_MCP_HOST).strip()
@@ -363,7 +394,17 @@ def get_agent_cfg(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         out["agent_mcp_port"] = port_i if 0 <= port_i <= 65535 else DEFAULT_MCP_PORT
     except Exception:
         out["agent_mcp_port"] = DEFAULT_MCP_PORT
+    # Legacy: a token kept in config.json is still accepted, and moved into the token file on start.
     out["agent_remote_token"] = str(out.get("agent_remote_token") or "").strip()
+    ag_block = block if isinstance(block, dict) else {}
+    out["agent_tls_cert_file"] = str(ag_block.get("agent_tls_cert_file") or "").strip()
+    out["agent_tls_key_file"] = str(ag_block.get("agent_tls_key_file") or "").strip()
+    hosts = ag_block.get("agent_allowed_hosts")
+    out["agent_allowed_hosts"] = (
+        [str(h).strip().lower().rstrip(".") for h in hosts if isinstance(h, str) and h.strip()]
+        if isinstance(hosts, list)
+        else []
+    )
     return out
 
 
@@ -399,6 +440,100 @@ def _constant_time_equals(a: str, b: str) -> bool:
     if not a or not b:
         return False
     return hmac.compare_digest(a.encode("utf-8"), b.encode("utf-8"))
+
+
+def _host_allowed(host_header: Optional[str], extra_hosts: List[str]) -> bool:
+    """DNS-rebinding guard for the Host header.
+
+    A rebinding page reaches 127.0.0.1 under its own DNS name and sends that name as Host. Loopback
+    names and IP literals cannot be rebound, so only those and the names the owner listed in
+    agent.agent_allowed_hosts are served. The port is not checked, so port forwards keep working.
+    """
+    if host_header is None:
+        return True  # browsers always send Host; only non-browser HTTP/1.0 clients omit it
+    h = host_header.strip().lower()
+    if not h:
+        return False
+    if h.startswith("["):
+        end = h.find("]")
+        if end < 0:
+            return False
+        name = h[1:end]
+    elif h.count(":") == 1:
+        name = h.rsplit(":", 1)[0]
+    else:
+        name = h
+    name = name.rstrip(".")
+    if name == "localhost":
+        return True
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        pass
+    return name in extra_hosts
+
+
+# ---------------------------------------------------------------------------
+# Per-User API Token (owner-only file) & Server Proof
+# ---------------------------------------------------------------------------
+
+
+def get_local_token_file() -> Path:
+    return get_config_dir() / LOCAL_TOKEN_FILE_NAME
+
+
+def _valid_token(value: str) -> bool:
+    return bool(_TOKEN_RE.match(value or ""))
+
+
+def read_local_token(path: Optional[Path] = None) -> str:
+    """The per-user API token from its file, or '' when the file is missing or malformed."""
+    p = path or get_local_token_file()
+    try:
+        with open(p, "r", encoding="utf-8-sig") as f:
+            value = f.read(1024).strip()
+    except OSError:
+        return ""
+    return value if _valid_token(value) else ""
+
+
+def _token_file_sddl() -> Optional[str]:
+    """Owner-only token file: SYSTEM, Administrators and this account, nothing inherited; the
+    NO_READ_UP label keeps low-integrity processes (browser and app sandboxes) out as well."""
+    if os.name != "nt":
+        return None
+    import gme_pipe
+
+    user_sid = gme_pipe.current_user_sid()
+    if not user_sid:
+        raise OSError("cannot read this account's SID for the token file permissions")
+    return f"D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{user_sid})S:(ML;;NWNR;;;ME)"
+
+
+def ensure_local_token(seed: str = "") -> str:
+    """The per-user API token, creating its file on first use.
+
+    A missing or malformed file gets a fresh 256-bit token -- or `seed`, the legacy
+    agent.agent_remote_token from config.json, so remote clients set up with it keep working. The file
+    is created with an owner-only ACL (it is never readable with the folder's inherited permissions).
+    Raises OSError when it cannot be written.
+    """
+    path = get_local_token_file()
+    current = read_local_token(path)
+    if current:
+        return current
+    seed = (seed or "").strip()
+    token = seed if _valid_token(seed) else secrets.token_urlsafe(32)
+    safe_io.ensure_dir(path.parent)
+    safe_io.write_text_atomic(path, token + "\n", security_descriptor=_token_file_sddl())
+    # Another server may have created it at the same moment; whatever is on disk now is what clients read.
+    return read_local_token(path) or token
+
+
+def server_proof(token: str, nonce: str) -> str:
+    """HMAC-SHA256(token, context + nonce): proves the server knows the token without revealing it."""
+    return hmac.new(token.encode("utf-8"), (SERVER_PROOF_CONTEXT + nonce).encode("utf-8"), hashlib.sha256).hexdigest()
 
 
 # ---------------------------------------------------------------------------
@@ -816,8 +951,10 @@ class GmeAgentController:
         return snap
 
     def _agent_cfg(self) -> Dict[str, Any]:
-        """Agent settings for the per-request security check: no engine lock and no config copy."""
-        return get_agent_cfg(self.engine.cfg if self.engine is not None else None)
+        """Agent settings for the per-request security check: no engine lock and no config copy.
+
+        Inside the daemon (engine set) GME_MCP_* environment overrides are ignored."""
+        return get_agent_cfg(self.engine.cfg if self.engine is not None else None, honor_env=self.engine is None)
 
     def _save_cfg(self, cfg: Dict[str, Any], reload_watcher: bool = True) -> bool:
         # Persist only what the tool changed relative to the config it loaded (a field patch), never the
@@ -1009,8 +1146,9 @@ class GmeAgentController:
                 "safety_guardrails": {
                     "agent_mcp_enabled": ag["agent_mcp_enabled"],
                     "agent_allow_oc": ag["agent_allow_oc"],
-                    "loopback_only": _is_loopback_ip(ag["agent_mcp_host"]) and not bool(ag["agent_remote_token"]),
-                    "token_configured": bool(ag["agent_remote_token"]),
+                    "loopback_only": _is_loopback_ip(ag["agent_mcp_host"]),
+                    "token_required": True,
+                    "legacy_config_token": bool(ag["agent_remote_token"]),
                     "oc_safety_ceilings": OC_SAFETY_CEILINGS,
                     "lock_vram_p0_warning": VRAM_P0_WARNING,
                 },
@@ -1047,8 +1185,9 @@ class GmeAgentController:
             "safety_guardrails": {
                 "agent_mcp_enabled": ag["agent_mcp_enabled"],
                 "agent_allow_oc": ag["agent_allow_oc"],
-                "loopback_only": _is_loopback_ip(ag["agent_mcp_host"]) and not bool(ag["agent_remote_token"]),
-                "token_configured": bool(ag["agent_remote_token"]),
+                "loopback_only": _is_loopback_ip(ag["agent_mcp_host"]),
+                "token_required": True,
+                "legacy_config_token": bool(ag["agent_remote_token"]),
                 "oc_safety_ceilings": OC_SAFETY_CEILINGS,
                 "lock_vram_p0_warning": VRAM_P0_WARNING,
             },
@@ -2048,7 +2187,7 @@ class GmeAgentController:
                     return False, {"ok": False, "error": "invalid_type", "key": k, "expected": "object"}
                 ag_block = dict(cfg.get("agent") or DEFAULT_AGENT_CONFIG)
                 for ak, av in v.items():
-                    # Hard anti-escalation rule: agents cannot enable agent_allow_oc or alter agent_remote_token/host/port
+                    # Hard anti-escalation rule: agents cannot enable agent_allow_oc or alter the token, bind or TLS settings
                     if ak == "agent_allow_oc":
                         if av is True:
                             return False, {
@@ -2058,7 +2197,7 @@ class GmeAgentController:
                             }
                         if av is False:
                             ag_block["agent_allow_oc"] = False
-                    elif ak in ("agent_remote_token", "agent_mcp_host", "agent_mcp_port"):
+                    elif ak in _HUMAN_ONLY_AGENT_KEYS:
                         return False, {
                             "ok": False,
                             "error": "human_edit_required",
@@ -2070,7 +2209,7 @@ class GmeAgentController:
                         return False, {"ok": False, "error": "invalid_agent_field", "field": ak}
                 cfg["agent"] = ag_block
                 updated_keys.append("agent")
-            elif k in ("agent_allow_oc", "agent_remote_token", "agent_mcp_host", "agent_mcp_port"):
+            elif k == "agent_allow_oc" or k in _HUMAN_ONLY_AGENT_KEYS:
                 return False, {
                     "ok": False,
                     "error": "human_edit_required",
@@ -2346,9 +2485,11 @@ class GmeAgentController:
             "security": {
                 "loopback_default": True,
                 "rejects_browser_origin": True,
+                "rejects_foreign_host": True,
                 "cache_control": "no-store",
-                "bearer_token_supported": True,
-                "token_configured": bool(ag["agent_remote_token"]),
+                "bearer_token_required": True,
+                "token_file": "%USERPROFILE%\\.config\\gaming-mode\\" + LOCAL_TOKEN_FILE_NAME,
+                "server_proof": TOKEN_PROOF_ROUTE,
                 "agent_allow_oc": ag["agent_allow_oc"],
                 "oc_requires_confirm": True,
                 "secrets_redacted": True,
@@ -2374,6 +2515,12 @@ class GmeAgentController:
                 },
                 "/openapi.json": {
                     "get": {"summary": "OpenAPI 3.1.0 Schema", "responses": {"200": {"description": "OpenAPI JSON"}}}
+                },
+                TOKEN_PROOF_ROUTE: {
+                    "get": {
+                        "summary": "Server proof: HMAC-SHA256(token, 'gme-server-proof:' + nonce) for a hex nonce, checked by clients before they send the token",
+                        "responses": {"200": {"description": "Proof JSON"}},
+                    }
                 },
                 "/mcp": {
                     "get": {"summary": "MCP Streamable HTTP Server Info", "responses": {"200": {"description": "Metadata"}}},
@@ -2439,11 +2586,13 @@ class _GmeThreadingHTTPServer(ThreadingHTTPServer):
         self,
         server_address: Tuple[str, int],
         controller: GmeAgentController,
-        require_token_on_loopback: bool = False,
+        local_token: str = "",
         max_connections: int = MAX_HTTP_CONNECTIONS,
+        ssl_context: Optional[ssl.SSLContext] = None,
     ) -> None:
         self.controller = controller
-        self.require_token_on_loopback = require_token_on_loopback
+        self.local_token = local_token
+        self.ssl_context = ssl_context
         self.stop_event = threading.Event()
         self._conn_slots = threading.BoundedSemaphore(max(1, int(max_connections)))
         super().__init__(server_address, _GmeRequestHandler)
@@ -2470,6 +2619,22 @@ class _GmeThreadingHTTPServer(ThreadingHTTPServer):
         finally:
             self._conn_slots.release()
 
+    def finish_request(self, request: Any, client_address: Any) -> None:
+        if self.ssl_context is None:
+            super().finish_request(request, client_address)
+            return
+        # TLS handshake in the connection's own thread (bounded by the socket timeout), so a slow or
+        # silent client cannot stall the accept loop.
+        request.settimeout(HTTP_SOCKET_TIMEOUT_SEC)
+        tls = self.ssl_context.wrap_socket(request, server_side=True)
+        try:
+            super().finish_request(tls, client_address)
+        finally:
+            try:
+                tls.close()
+            except OSError:
+                pass
+
     def handle_error(self, request: Any, client_address: Any) -> None:
         exc_type = sys.exc_info()[0]
         if exc_type in (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError):
@@ -2489,7 +2654,8 @@ class _GmeRequestHandler(BaseHTTPRequestHandler):
     def _base_url(self) -> str:
         host, port = self.server.server_address[:2]
         disp_host = "127.0.0.1" if host in ("0.0.0.0", "") else host
-        return f"http://{disp_host}:{port}"
+        scheme = "https" if self.server.ssl_context is not None else "http"  # type: ignore[attr-defined]
+        return f"{scheme}://{disp_host}:{port}"
 
     def _send_json(self, code: int, payload: Any, extra_headers: Optional[Dict[str, str]] = None) -> None:
         body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
@@ -2535,37 +2701,43 @@ class _GmeRequestHandler(BaseHTTPRequestHandler):
             return False, f"invalid_json: {e}"
 
     def _check_security(self, route: str) -> bool:
-        # 1. Strict Browser CSRF / DNS-Rebinding Guard: reject any Origin header
+        ag = self.server.controller._agent_cfg()  # type: ignore[attr-defined]
+
+        # 1. DNS-rebinding guard: Host must be a loopback name, an IP literal or an owner-listed name
+        if not _host_allowed(self.headers.get("Host"), ag["agent_allowed_hosts"]):
+            self._send_json(421, {"ok": False, "error": "host_not_allowed"})
+            return False
+
+        # 2. Browser CSRF guard: reject any Origin header
         if self.headers.get("Origin") is not None:
             self._send_json(403, {"ok": False, "error": "browser_origin_forbidden"})
             return False
 
-        # 2. Loopback + constant-time Bearer Token Authorization
-        ag = self.server.controller._agent_cfg()  # type: ignore[attr-defined]
-        token = ag["agent_remote_token"]
-        remote_ip = self.client_address[0]
-        is_loopback = _is_loopback_ip(remote_ip)
+        # 3. Peers off this machine only over TLS
+        if not _is_loopback_ip(self.client_address[0]) and self.server.ssl_context is None:  # type: ignore[attr-defined]
+            self._send_json(403, {"ok": False, "error": "loopback_only"})
+            return False
 
-        auth_hdr = (self.headers.get("Authorization") or "").strip()
-        provided = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
-
-        if not is_loopback:
-            if not token:
-                self._send_json(403, {"ok": False, "error": "loopback_only"})
+        # 4. Constant-time Bearer token on every route but discovery and the server proof, loopback included.
+        #    The per-user token file is the credential; a legacy agent_remote_token in config.json still works.
+        if route not in UNAUTHENTICATED_ROUTES:
+            auth_hdr = (self.headers.get("Authorization") or "").strip()
+            provided = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
+            local_token = self.server.local_token  # type: ignore[attr-defined]
+            if not (_constant_time_equals(provided, local_token) or _constant_time_equals(provided, ag["agent_remote_token"])):
+                self._send_json(
+                    401,
+                    {
+                        "ok": False,
+                        "error": "unauthorized",
+                        "hint": "Send 'Authorization: Bearer <token>' with the token from %USERPROFILE%\\.config\\gaming-mode\\agent_token, or use the stdio proxy (GameModeExtreme.exe --mcp), which does this for you.",
+                    },
+                    {"WWW-Authenticate": "Bearer"},
+                )
                 return False
-            if not _constant_time_equals(provided, token):
-                self._send_json(401, {"ok": False, "error": "unauthorized"}, {"WWW-Authenticate": "Bearer"})
-                return False
-        else:
-            # On loopback: if caller supplies an Authorization header when token is set, validate strictly;
-            # also enforce if require_token_on_loopback is enabled.
-            if token and (auth_hdr or self.server.require_token_on_loopback):  # type: ignore[attr-defined]
-                if not _constant_time_equals(provided, token):
-                    self._send_json(401, {"ok": False, "error": "unauthorized"}, {"WWW-Authenticate": "Bearer"})
-                    return False
 
-        # 3. Master Kill Switch (discovery manifest & OpenAPI stay readable with mcp_enabled=false)
-        if route not in ("/.well-known/agent.json", "/openapi.json") and not ag["agent_mcp_enabled"]:
+        # 5. Master Kill Switch (discovery manifest, OpenAPI and the proof stay readable with mcp_enabled=false)
+        if route not in UNAUTHENTICATED_ROUTES and not ag["agent_mcp_enabled"]:
             self._send_json(
                 503,
                 {
@@ -2614,6 +2786,22 @@ class _GmeRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(405, {"ok": False, "error": "method_not_allowed"})
                 return
             self._send_json(200, ctrl.build_openapi_schema(base_url))
+            return
+
+        # Server proof: lets a client confirm it reached the real server before it sends the token
+        if route == TOKEN_PROOF_ROUTE:
+            if method not in ("GET", "HEAD"):
+                self._send_json(405, {"ok": False, "error": "method_not_allowed"})
+                return
+            nonce = qs.get("nonce", [""])[0]
+            if not _NONCE_RE.match(nonce):
+                self._send_json(400, {"ok": False, "error": "invalid_nonce", "expected": "32-128 hex characters"})
+                return
+            token = self.server.local_token  # type: ignore[attr-defined]
+            if not token:
+                self._send_json(503, {"ok": False, "error": "token_unavailable"})
+                return
+            self._send_json(200, {"ok": True, "alg": "HMAC-SHA256", "proof": server_proof(token, nonce)})
             return
 
         # Streamable HTTP MCP
@@ -2831,15 +3019,19 @@ class GmeAgentHttpServer:
         engine: Any = None,
         host: Optional[str] = None,
         port: Optional[int] = None,
-        require_token_on_loopback: bool = False,
     ) -> None:
         cfg = engine.cfg if engine is not None else load_config_file()
-        ag = get_agent_cfg(cfg)
-        self.host = host if host is not None else ag["agent_mcp_host"]
-        self.port = int(port if port is not None else ag["agent_mcp_port"])
+        # The elevated daemon (engine set) takes host and port from config.json only, never the environment.
+        self._ag = get_agent_cfg(cfg, honor_env=engine is None)
+        self.engine = engine
+        self.host = host if host is not None else self._ag["agent_mcp_host"]
+        self.port = int(port if port is not None else self._ag["agent_mcp_port"])
         self.sse_hub = SseEventHub()
         self.controller = GmeAgentController(engine=engine, sse_hub=self.sse_hub)
-        self.require_token_on_loopback = require_token_on_loopback
+        self.token_file = get_local_token_file()
+        self.local_token = ""
+        self.tls_enabled = False
+        self.migrated_legacy_token = False
         self._httpd: Optional[_GmeThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
 
@@ -2849,13 +3041,64 @@ class GmeAgentHttpServer:
             return int(self._httpd.server_address[1])
         return self.port
 
+    def _tls_context(self) -> Tuple[Optional[ssl.SSLContext], str]:
+        """(context, '') when TLS is configured, (None, '') for plain loopback, (None, reason) to refuse."""
+        cert, key = self._ag["agent_tls_cert_file"], self._ag["agent_tls_key_file"]
+        if not cert and not key:
+            if _is_loopback_ip(self.host):
+                return None, ""
+            return None, (
+                f"refusing to listen on non-loopback host {self.host!r} without TLS "
+                "(set agent.agent_tls_cert_file and agent.agent_tls_key_file, see SECURITY.md)"
+            )
+        if not (cert and key):
+            return None, "agent.agent_tls_cert_file and agent.agent_tls_key_file must both be set"
+        try:
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+            ctx.load_cert_chain(cert, key)
+        except (OSError, ssl.SSLError, ValueError) as e:
+            return None, f"cannot load the TLS certificate / key: {e}"
+        return ctx, ""
+
+    def _migrate_legacy_token(self) -> None:
+        """agent_remote_token used to sit in config.json in plain text. Once the token file holds the
+        same value, drop the config copy; clients that use the value keep working unchanged."""
+        legacy = self._ag["agent_remote_token"]
+        if not legacy or not _constant_time_equals(legacy, self.local_token):
+            return
+        cfg = self.engine.cfg if self.engine is not None else load_config_file()
+        ops: List[Any] = []
+        if isinstance(cfg.get("agent"), dict) and cfg["agent"].get("agent_remote_token"):
+            ops.append(("set", ("agent", "agent_remote_token"), ""))
+        if cfg.get("agent_remote_token"):
+            ops.append(("del", ("agent_remote_token",), None))
+        if not ops:
+            return
+        persist = getattr(self.engine, "persist_config_changes", None) if self.engine is not None else None
+        ok = bool(persist(ops)) if callable(persist) else patch_config_file(ops)
+        self.migrated_legacy_token = ok
+
     def start(self) -> Tuple[bool, str]:
+        ctx, refusal = self._tls_context()
+        if refusal:
+            return False, refusal
+        try:
+            self.local_token = ensure_local_token(seed=self._ag["agent_remote_token"])
+        except Exception as e:
+            return False, f"cannot create the API token file {self.token_file}: {e}"
+        try:
+            self._migrate_legacy_token()
+        except Exception:
+            pass  # the legacy token keeps working; the next start tries again
         try:
             self._httpd = _GmeThreadingHTTPServer(
                 (self.host, self.port),
                 controller=self.controller,
-                require_token_on_loopback=self.require_token_on_loopback,
+                local_token=self.local_token,
+                ssl_context=ctx,
             )
+            self.tls_enabled = ctx is not None
             self._thread = threading.Thread(
                 target=self._httpd.serve_forever,
                 kwargs={"poll_interval": 0.25},
@@ -2863,7 +3106,8 @@ class GmeAgentHttpServer:
                 daemon=True,
             )
             self._thread.start()
-            return True, f"http://{self.host}:{self.bound_port}"
+            scheme = "https" if ctx is not None else "http"
+            return True, f"{scheme}://{self.host}:{self.bound_port}"
         except OSError as e:
             return False, str(e)
 
@@ -2893,8 +3137,10 @@ def start_embedded_agent_server(engine: Any, log_fn: Optional[Callable[[str], No
     ok, info = srv.start()
     if ok:
         if log_fn:
-            log_fn(f"Embedded Agent MCP/REST/SSE server listening on {info}/mcp")
+            log_fn(f"Embedded Agent MCP/REST/SSE server listening on {info}/mcp (Bearer token: {srv.token_file})")
+            if srv.migrated_legacy_token:
+                log_fn("Moved agent.agent_remote_token out of config.json into the owner-only token file (same value).")
         return srv
     if log_fn:
-        log_fn(f"WARN Embedded Agent MCP server failed to bind {srv.host}:{srv.port}: {info}")
+        log_fn(f"WARN Embedded Agent MCP server failed to start on {srv.host}:{srv.port}: {info}")
     return None

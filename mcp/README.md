@@ -9,19 +9,22 @@
 - **Live Server-Sent Events (SSE):** `GET http://127.0.0.1:18440/api/v1/events`
 - **Agent Discovery Manifest:** `GET http://127.0.0.1:18440/.well-known/agent.json`
 
-Override the port or auth token anytime via `GME_MCP_PORT`, `GME_MCP_HOST`, and `GME_MCP_TOKEN` environment variables or the `"agent"` section in `%USERPROFILE%\.config\gaming-mode\config.json`.
+Override the port or host for clients via `GME_MCP_PORT`, `GME_MCP_HOST` and `GME_MCP_URL`, or the `"agent"` section in `%USERPROFILE%\.config\gaming-mode\config.json` (the elevated daemon reads only the config file).
+
+**Authentication:** every route except `/.well-known/agent.json`, `/openapi.json` and `/api/v1/auth/proof` requires `Authorization: Bearer <token>`, also on loopback. The daemon generates the per-user token on its first start into `%USERPROFILE%\.config\gaming-mode\agent_token` (owner-only file). Both stdio servers read it themselves; `GME_MCP_TOKEN` overrides it for clients.
 
 ---
 
 ## 1-Step MCP Client Setup
 
-### Option A — Embedded Streamable HTTP MCP (Recommended · Zero Dependencies)
-Works with **Antigravity, Cursor, Claude Code, Codex, Windsurf, and OpenAI Agents SDK**:
+### Option A — Embedded Streamable HTTP MCP (Zero Dependencies)
+Works with **Antigravity, Cursor, Claude Code, Codex, Windsurf, and OpenAI Agents SDK**. Replace `<agent_token>` with the content of `%USERPROFILE%\.config\gaming-mode\agent_token` and keep the file with this config private (never commit it). Option B needs no token in the client config.
 ```json
 {
   "mcpServers": {
     "game-mode-extreme": {
-      "url": "http://127.0.0.1:18440/mcp"
+      "url": "http://127.0.0.1:18440/mcp",
+      "headers": { "Authorization": "Bearer <agent_token>" }
     }
   }
 }
@@ -33,7 +36,8 @@ Works with **Antigravity, Cursor, Claude Code, Codex, Windsurf, and OpenAI Agent
   "servers": {
     "game-mode-extreme": {
       "type": "http",
-      "url": "http://127.0.0.1:18440/mcp"
+      "url": "http://127.0.0.1:18440/mcp",
+      "headers": { "Authorization": "Bearer <agent_token>" }
     }
   }
 }
@@ -112,48 +116,52 @@ All tools declare MCP annotations (`readOnlyHint`, `destructiveHint`, `idempoten
 Every tool is also available over standard local HTTP on `http://127.0.0.1:18440`:
 
 ```bash
-# Discover capabilities & OpenAPI 3.1 schema
+# Discover capabilities & OpenAPI 3.1 schema (no token needed)
 curl -s http://127.0.0.1:18440/.well-known/agent.json
 curl -s http://127.0.0.1:18440/openapi.json
 
+# Everything else needs the per-user token
+AUTH="Authorization: Bearer $(cat "$USERPROFILE/.config/gaming-mode/agent_token")"
+
 # Read live status & telemetry
-curl -s http://127.0.0.1:18440/api/v1/status
-curl -s http://127.0.0.1:18440/api/v1/telemetry
+curl -s -H "$AUTH" http://127.0.0.1:18440/api/v1/status
+curl -s -H "$AUTH" http://127.0.0.1:18440/api/v1/telemetry
 
 # Classify an executable through the 3-Layer Auto-Classifier
 curl -s -X POST http://127.0.0.1:18440/api/v1/classify \
-  -H "Content-Type: application/json" \
+  -H "$AUTH" -H "Content-Type: application/json" \
   -d '{"steam_appid": 2379780, "game_name": "Balatro"}'
 
 # Keep Chrome open during Full Lockdown
 curl -s -X POST http://127.0.0.1:18440/api/v1/services \
-  -H "Content-Type: application/json" \
+  -H "$AUTH" -H "Content-Type: application/json" \
   -d '{"action":"set","updates":{"stop_chrome":false}}'
 
 # Subscribe to real-time mode & state updates (SSE)
-curl -N http://127.0.0.1:18440/api/v1/events
+curl -N -H "$AUTH" http://127.0.0.1:18440/api/v1/events
 ```
 
 ---
 
 ## Security & Hardware Safety Guardrails
 
-1. **Loopback-Only by Default (`127.0.0.1:18440`):** Non-loopback requests are rejected (`403 loopback_only`) unless you explicitly configure `agent.agent_remote_token` (or `GME_MCP_TOKEN`) and bind a non-loopback host, in which case requests must pass constant-time `Authorization: Bearer <token>`.
-2. **Browser CSRF / DNS-Rebinding Protection:** Every HTTP endpoint rejects requests carrying a browser `Origin:` header (`403 browser_origin_forbidden`) and returns `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
-3. **Master Kill Switch (`agent_mcp_enabled`):** Setting `"agent_mcp_enabled": false` immediately disables `/mcp` and `/api/v1/*` with `503 Service Unavailable` (while leaving `/.well-known/agent.json` readable with `"mcp_enabled": false`).
-4. **Hardware OC Double-Gate (`agent_allow_oc: false` by Default):**
+1. **Mandatory Bearer Token, Loopback Included:** Every route except discovery and the server proof requires the per-user token from `%USERPROFILE%\.config\gaming-mode\agent_token` (`401` otherwise), compared in constant time. Loopback is not trusted by itself: other accounts, WSL/containers and port forwards also arrive from `127.0.0.1`. A legacy `agent.agent_remote_token` in `config.json` is still accepted and is moved into the token file on the next start.
+2. **Loopback-Only Bind, TLS for Remote:** The server binds `127.0.0.1`; a non-loopback `agent_mcp_host` is refused unless `agent.agent_tls_cert_file` / `agent.agent_tls_key_file` are set (HTTPS). Peers off the machine are rejected (`403 loopback_only`) without TLS. The elevated daemon ignores `GME_MCP_HOST` / `GME_MCP_PORT` / `GME_MCP_TOKEN`.
+3. **DNS-Rebinding & Browser CSRF Protection:** A `Host` header other than `localhost`, an IP literal or an `agent.agent_allowed_hosts` entry gets `421 host_not_allowed`; any browser `Origin:` header gets `403 browser_origin_forbidden`; every response carries `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
+4. **Master Kill Switch (`agent_mcp_enabled`):** Setting `"agent_mcp_enabled": false` immediately disables `/mcp` and `/api/v1/*` with `503 Service Unavailable` (while leaving `/.well-known/agent.json` readable with `"mcp_enabled": false`).
+5. **Hardware OC Double-Gate (`agent_allow_oc: false` by Default):**
    - Any OC/EC mutation via `gme_oc_profile` OR OC tuning keys inside `gme_profiles` is blocked (`agent_oc_disabled`) unless the human explicitly edits `config.json` to set `"agent_allow_oc": true`.
    - Agents **cannot** self-enable `agent_allow_oc` via `gme_config` (`403 human_edit_required`).
    - Even when opted in, every OC write requires `confirm: true` and enforces hard hardware ceilings (`Core -250..+450 MHz`, `VRAM -500..+2000 MHz`, `VF Cap 750..1050 mV` or `0`, `CPU PL2 60..210 W`, `PL1 50..165 W`, `Cross-Load 30..105 W`, `CPU Temp 85..105 C`, `GPU Temp 75..87 C`).
    - Setting `lock_vram_p0: true` is additionally guarded behind `acknowledge_vram_p0_tgp_warning: true` because it triggers a `-50 W` (125 W TGP fallback) on RTX 5090 Laptop (`GB203`).
-5. **Automatic Secret Redaction:** `gme://config`, `gme_config`, and `GET /api/v1/config` automatically replace any configured tokens/secrets with `***REDACTED***`.
+6. **Automatic Secret Redaction:** `gme://config`, `gme_config`, and `GET /api/v1/config` automatically replace any configured tokens/secrets with `***REDACTED***`.
 
 ---
 
 ## Self-Test & Standalone HTTP Server
 
 ```powershell
-# Run 34-check isolated verification suite (temp dir only — zero mutation to real config or hardware!)
+# Run 38-check isolated verification suite (temp dir only — zero mutation to real config or hardware!)
 python mcp\game_mode_extreme_mcp.py --self-test
 
 # Run standalone HTTP MCP/REST/SSE server without the elevated daemon

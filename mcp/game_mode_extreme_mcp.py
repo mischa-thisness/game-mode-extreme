@@ -6,7 +6,8 @@ for Game Mode Extreme v3.2 (pure Python 3.12+ stdlib, zero pip packages).
 Modes:
   1. Default (stdio MCP):
        Fast-path proxies JSON-RPC 2.0 to the embedded Streamable HTTP MCP server
-       at http://127.0.0.1:18440/mcp (override via GME_MCP_URL / GME_MCP_PORT / GME_MCP_TOKEN).
+       at http://127.0.0.1:18440/mcp (override via GME_MCP_URL / GME_MCP_PORT / GME_MCP_TOKEN), sending
+       the per-user Bearer token from the agent_token file in the config folder.
        When the daemon HTTP server is offline, seamlessly falls back to local Named Pipe IPC
        and direct ~/.config/gaming-mode/config.json + session telemetry + 3-Layer Auto-Classifier.
   2. --http [--host 127.0.0.1] [--port 18440]:
@@ -69,11 +70,16 @@ def _mcp_base_url() -> str:
     return f"http://{host}:{port}"
 
 
+def _client_token() -> str:
+    """GME_MCP_TOKEN when set (e.g. for a remote daemon), else the per-user token file the server created."""
+    return os.environ.get("GME_MCP_TOKEN", "").strip() or core.read_local_token()
+
+
 def proxy_to_embedded_mcp(raw_line: str) -> Optional[Tuple[int, str]]:
     if os.environ.get("GME_SKIP_PROXY", "").strip() in ("1", "true", "yes"):
         return None
     base_url = _mcp_base_url()
-    token = os.environ.get("GME_MCP_TOKEN", "").strip()
+    token = _client_token()
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
@@ -449,7 +455,7 @@ def run_self_test() -> int:
             check("gme_oc_profile allows safe confirmed write when opted in", ok_oc_good and res_oc["global_tuning"]["gpu_core_offset_mhz"] == 150)
 
             # 3. Live ephemeral HTTP server tests (port 0 on 127.0.0.1)
-            srv = core.GmeAgentHttpServer(engine=None, host="127.0.0.1", port=0, require_token_on_loopback=True)
+            srv = core.GmeAgentHttpServer(engine=None, host="127.0.0.1", port=0)
             started, _ = srv.start()
             port = srv.bound_port
             check("HTTP server binds loopback ephemeral port", started and port > 0, f"127.0.0.1:{port}")
@@ -457,18 +463,45 @@ def run_self_test() -> int:
                 auth_ok = {"Authorization": "Bearer test-secret-token-12345"}
                 auth_bad = {"Authorization": "Bearer wrong-token"}
 
+                # Legacy plaintext agent_remote_token moved into the owner-only token file (same value)
+                cfg_after = core.load_config_file()
+                check(
+                    "Legacy config token migrated to token file",
+                    core.read_local_token() == "test-secret-token-12345"
+                    and srv.local_token == "test-secret-token-12345"
+                    and cfg_after["agent"]["agent_remote_token"] == "",
+                )
+
                 # Browser Origin rejection (403)
                 sc, hdrs, _ = _http_req(port, "GET", "/api/v1/status", headers={**auth_ok, "Origin": "https://evil.example"})
                 check("HTTP rejects browser Origin header (403)", sc == 403 and hdrs.get("cache-control") == "no-store")
 
-                # Bearer token enforcement (401 vs 200)
+                # DNS-rebinding guard: foreign Host header (421), discovery included
+                sc_h1, _, _ = _http_req(port, "GET", "/api/v1/status", headers={**auth_ok, "Host": "rebind.example:18440"})
+                sc_h2, _, _ = _http_req(port, "GET", "/.well-known/agent.json", headers={"Host": "rebind.example"})
+                check("HTTP rejects foreign Host header (421)", sc_h1 == 421 and sc_h2 == 421)
+
+                # Bearer token enforcement on loopback (401 none / 401 bad / 200 good)
+                sc_none, _, _ = _http_req(port, "GET", "/api/v1/status")
+                sc_none_rpc, _, _ = _http_req(port, "POST", "/mcp", body={"jsonrpc": "2.0", "id": 9, "method": "ping"})
+                check("HTTP requires Bearer token on loopback (401 without)", sc_none == 401 and sc_none_rpc == 401)
                 sc_bad, _, _ = _http_req(port, "GET", "/api/v1/status", headers=auth_bad)
                 sc_good, hdrs_g, body_g = _http_req(port, "GET", "/api/v1/status", headers=auth_ok)
                 check("HTTP constant-time Bearer auth (401 bad / 200 good)", sc_bad == 401 and sc_good == 200 and hdrs_g.get("cache-control") == "no-store")
 
-                # Discovery manifest & OpenAPI 3.1
-                sc_m, _, body_m = _http_req(port, "GET", "/.well-known/agent.json", headers=auth_ok)
-                sc_o, _, body_o = _http_req(port, "GET", "/openapi.json", headers=auth_ok)
+                # Server proof (no token needed; HMAC of the nonce, never the token itself)
+                nonce = "0123456789abcdef0123456789abcdef"
+                sc_p, _, body_p = _http_req(port, "GET", f"{core.TOKEN_PROOF_ROUTE}?nonce={nonce}")
+                check(
+                    "GET server proof (HMAC-SHA256 over nonce)",
+                    sc_p == 200
+                    and json.loads(body_p).get("proof") == core.server_proof("test-secret-token-12345", nonce)
+                    and "test-secret-token-12345" not in body_p,
+                )
+
+                # Discovery manifest & OpenAPI 3.1 (served without a token)
+                sc_m, _, body_m = _http_req(port, "GET", "/.well-known/agent.json")
+                sc_o, _, body_o = _http_req(port, "GET", "/openapi.json")
                 check("GET /.well-known/agent.json", sc_m == 200 and json.loads(body_m)["name"] == "game-mode-extreme")
                 check("GET /openapi.json (OpenAPI 3.1.0)", sc_o == 200 and json.loads(body_o)["openapi"] == "3.1.0")
 
@@ -489,7 +522,7 @@ def run_self_test() -> int:
 
                 # Config redaction over REST
                 sc_cfg, _, body_cfg = _http_req(port, "GET", "/api/v1/config", headers=auth_ok)
-                check("GET /api/v1/config redacts secrets", sc_cfg == 200 and "***REDACTED***" in body_cfg and "test-secret-token-12345" not in body_cfg)
+                check("GET /api/v1/config never returns the token", sc_cfg == 200 and "test-secret-token-12345" not in body_cfg)
 
                 # Master kill switch -> 503 on /mcp & /api/v1/status, 200 on manifest
                 c_kill = core.load_config_file()

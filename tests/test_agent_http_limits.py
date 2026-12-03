@@ -69,7 +69,8 @@ class HttpLimitTests(unittest.TestCase):
 
     def get(self, port, path):
         s = self.connect(port)
-        s.sendall(f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".encode())
+        auth = f"Authorization: Bearer {self.srv.local_token}\r\n"
+        s.sendall(f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{auth}\r\n".encode())
         return s
 
     def test_silent_connection_is_dropped_after_the_socket_timeout(self):
