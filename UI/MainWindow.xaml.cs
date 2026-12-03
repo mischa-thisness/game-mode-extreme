@@ -1071,8 +1071,8 @@ public partial class MainWindow : Window
         {
             ["fan_full_speed"] = fan,
             ["gpu_oc_enabled"] = oc,
-            ["gpu_core_offset_mhz"] = core,
-            ["gpu_mem_offset_mhz"] = mem,
+            ["gpu_core_offset_mhz"] = HardwareLimits.Clamp("gpu_core_offset_mhz", core),
+            ["gpu_mem_offset_mhz"] = HardwareLimits.Clamp("gpu_mem_offset_mhz", mem),
             ["custom_power_limits_enabled"] = customCpu,
         };
         if (multitask)
@@ -1210,13 +1210,31 @@ public partial class MainWindow : Window
         LstInstalledGames.SelectedIndex = idx;
     }
 
+    /// <summary>Reads a per-game clock offset. Anything that is not a whole number inside the hardware limits
+    /// is rejected with a message instead of being saved as 0 or beyond the limits.</summary>
+    private bool TryReadOffsetMhz(System.Windows.Controls.TextBox box, string key, string label, out int value)
+    {
+        var (min, max) = HardwareLimits.Get(key);
+        string text = (box.Text ?? "").Trim();
+        bool parsed = int.TryParse(text, System.Globalization.NumberStyles.AllowLeadingSign,
+            System.Globalization.CultureInfo.InvariantCulture, out value);
+        if (parsed && value >= min && value <= max) return true;
+        MessageBox.Show(
+            $"{label} must be a whole number from {min:+#;-#;0} to {max:+#;-#;0} (you entered \"{text}\"). The profile was not saved.",
+            "Per-Game GPU OC", MessageBoxButton.OK, MessageBoxImage.Warning);
+        box.Focus();
+        box.SelectAll();
+        return false;
+    }
+
     private async void SaveGameProfile_Click(object sender, RoutedEventArgs e)
     {
         bool isSkip = ChkProfSkipLockdown.IsChecked == true;
         bool isMt = ChkProfMultitask.IsChecked == true && !isSkip;
         string pwr = (CmbProfPower.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? (isMt ? "balance" : "extreme");
-        int.TryParse(TxtProfCoreMhz.Text, out int cMhz);
-        int.TryParse(TxtProfMemMhz.Text, out int mMhz);
+        if (!TryReadOffsetMhz(TxtProfCoreMhz, "gpu_core_offset_mhz", "Core MHz", out int cMhz)
+            || !TryReadOffsetMhz(TxtProfMemMhz, "gpu_mem_offset_mhz", "VRAM MHz", out int mMhz))
+            return;
         string lbl = isSkip
             ? "Bypass Completely (Ignore Game)"
             : (isMt ? "Light Multitask (Custom)" : "Custom");

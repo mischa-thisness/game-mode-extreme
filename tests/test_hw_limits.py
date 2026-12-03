@@ -191,6 +191,15 @@ class UiUsesTheSameLimitsTests(unittest.TestCase):
                 self.assertIsNotNone(m)
                 self.assertEqual((int(m.group(1)), int(m.group(2))), hl.HW_LIMITS[key])
 
+    def test_per_game_offsets_are_validated_before_saving(self):
+        cs = (REPO / "UI" / "MainWindow.xaml.cs").read_text(encoding="utf-8-sig")
+        handler = cs[cs.index("private async void SaveGameProfile_Click"):]
+        handler = handler[:handler.index("\n    }\n")]
+        self.assertNotIn("int.TryParse(TxtProf", handler, "a parse failure must not silently become 0")
+        self.assertIn('TryReadOffsetMhz(TxtProfCoreMhz, "gpu_core_offset_mhz"', handler)
+        self.assertIn('TryReadOffsetMhz(TxtProfMemMhz, "gpu_mem_offset_mhz"', handler)
+        self.assertLess(handler.index("TryReadOffsetMhz"), handler.index("ApplyProfileForSelectedAsync"))
+
 
 class TelemetryHwArgumentTests(unittest.TestCase):
     def test_only_in_range_ec_values_reach_the_helper(self):
