@@ -397,7 +397,11 @@ public static class GameModeAgentCli
                 await stdout.WriteLineAsync(JsonRpcError(null, -32700, $"Parse error: {ex.Message}").ToJsonString(CompactJson)).ConfigureAwait(false);
                 continue;
             }
-            if (req == null) continue;
+            if (req == null)
+            {
+                await stdout.WriteLineAsync(JsonRpcError(null, -32600, "Invalid Request: expected a JSON object").ToJsonString(CompactJson)).ConfigureAwait(false);
+                continue;
+            }
 
             // Fast path: proxy to live daemon embedded HTTP MCP (:18440/mcp)
             bool proxied = false;
@@ -502,11 +506,26 @@ public static class GameModeAgentCli
 
             if (proxied) continue;
 
-            string method = req["method"]?.GetValue<string>() ?? "";
+            if (JsonString(req["method"]) is not string method)
+            {
+                // A missing or non-string method is an invalid request, never a reason to stop serving.
+                if (req.ContainsKey("id"))
+                    await stdout.WriteLineAsync(JsonRpcError(req["id"]?.DeepClone(), -32600, "Invalid Request: 'method' must be a string").ToJsonString(CompactJson)).ConfigureAwait(false);
+                continue;
+            }
             if (!req.ContainsKey("id") || method.StartsWith("notifications/", StringComparison.Ordinal))
                 continue;
 
-            var fallback = await HandleFallbackRpcAsync(req).ConfigureAwait(false);
+            JsonObject? fallback;
+            try
+            {
+                fallback = await HandleFallbackRpcAsync(req).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                // One malformed request (e.g. a parameter of the wrong JSON type) must not end the server.
+                fallback = JsonRpcError(req["id"]?.DeepClone(), -32603, $"Internal error: {ex.Message}");
+            }
             if (fallback != null)
             {
                 await stdout.WriteLineAsync(fallback.ToJsonString(CompactJson)).ConfigureAwait(false);
@@ -517,7 +536,7 @@ public static class GameModeAgentCli
 
     private static async Task<JsonObject?> HandleFallbackRpcAsync(JsonObject req)
     {
-        string method = req["method"]?.GetValue<string>() ?? "";
+        string method = JsonString(req["method"]) ?? "";
         JsonNode? idNode = req["id"]?.DeepClone();
         var paramObj = req["params"] as JsonObject ?? new JsonObject();
 
@@ -525,7 +544,7 @@ public static class GameModeAgentCli
         {
             case "initialize":
             {
-                string reqVer = paramObj["protocolVersion"]?.GetValue<string>() ?? "2025-11-25";
+                string reqVer = JsonString(paramObj["protocolVersion"]) ?? "2025-11-25";
                 string negotiated = SupportedProtocols.Contains(reqVer) ? reqVer : "2025-11-25";
                 return JsonRpcResult(idNode, new JsonObject
                 {
@@ -551,7 +570,7 @@ public static class GameModeAgentCli
                 return JsonRpcResult(idNode, new JsonObject { ["resources"] = BuildResourcesList() });
             case "resources/read":
             {
-                string uri = paramObj["uri"]?.GetValue<string>() ?? "";
+                string uri = JsonString(paramObj["uri"]) ?? "";
                 var (ok, text) = await ReadResourceAsync(uri).ConfigureAwait(false);
                 if (!ok) return JsonRpcError(idNode, -32602, $"Resource not found: {uri}");
                 return JsonRpcResult(idNode, new JsonObject
@@ -571,14 +590,14 @@ public static class GameModeAgentCli
                 return JsonRpcResult(idNode, new JsonObject { ["prompts"] = BuildPromptsList() });
             case "prompts/get":
             {
-                string pname = paramObj["name"]?.GetValue<string>() ?? "";
+                string pname = JsonString(paramObj["name"]) ?? "";
                 var pargs = paramObj["arguments"] as JsonObject ?? new JsonObject();
                 var pr = GetPrompt(pname, pargs);
                 return pr != null ? JsonRpcResult(idNode, pr) : JsonRpcError(idNode, -32602, $"Prompt not found: {pname}");
             }
             case "tools/call":
             {
-                string tname = paramObj["name"]?.GetValue<string>() ?? "";
+                string tname = JsonString(paramObj["name"]) ?? "";
                 var targs = paramObj["arguments"] as JsonObject ?? new JsonObject();
                 var (ok, payload) = await ExecuteToolSanitizedAsync(tname, targs).ConfigureAwait(false);
                 return JsonRpcResult(idNode, new JsonObject
@@ -740,7 +759,7 @@ public static class GameModeAgentCli
 
         if (name == "gme_mode")
         {
-            string act = (args["action"]?.GetValue<string>() ?? "").Trim().ToLowerInvariant();
+            string act = (JsonString(args["action"]) ?? "").Trim().ToLowerInvariant();
             string pipeCmd = act switch
             {
                 "engage_full" => "on",
@@ -764,7 +783,7 @@ public static class GameModeAgentCli
             // Saves below write only the profile that changed into config.json as it is on disk now, so other
             // settings (kill switch, OC opt-in, profiles written by the daemon meanwhile) are never reverted.
             var baseline = cfg.Clone();
-            string act = (args["action"]?.GetValue<string>() ?? "list").Trim().ToLowerInvariant();
+            string act = (JsonString(args["action"]) ?? "list").Trim().ToLowerInvariant();
             if (act == "list")
             {
                 var list = cfg.Profiles.OrderBy(kv => kv.Key).Select(kv => new
@@ -778,7 +797,7 @@ public static class GameModeAgentCli
                 }).ToList();
                 return (true, JsonSerializer.SerializeToNode(new { ok = true, count = list.Count, profiles = list }, CompactJson)!);
             }
-            string pkey = (args["profile_key"]?.GetValue<string>() ?? "").Trim();
+            string pkey = (JsonString(args["profile_key"]) ?? "").Trim();
             if (string.IsNullOrEmpty(pkey))
                 return (false, JsonSerializer.SerializeToNode(new { ok = false, error = "missing_profile_key" }, CompactJson)!);
             if (act == "get")
@@ -798,9 +817,9 @@ public static class GameModeAgentCli
             if (act == "upsert")
             {
                 var p = cfg.Profiles.TryGetValue(pkey, out var existing) ? existing : new PerGameProfile { Name = pkey };
-                if (args["name"]?.GetValue<string>() is string nm && !string.IsNullOrWhiteSpace(nm)) p.Name = nm.Trim();
-                if (args["label"]?.GetValue<string>() is string lb && !string.IsNullOrWhiteSpace(lb)) p.Label = lb.Trim();
-                if (args["tier"]?.GetValue<string>() is string tier)
+                if (JsonString(args["name"]) is string nm && !string.IsNullOrWhiteSpace(nm)) p.Name = nm.Trim();
+                if (JsonString(args["label"]) is string lb && !string.IsNullOrWhiteSpace(lb)) p.Label = lb.Trim();
+                if (JsonString(args["tier"]) is string tier)
                 {
                     switch (tier.Trim().ToLowerInvariant())
                     {
@@ -826,7 +845,7 @@ public static class GameModeAgentCli
 
         if (name == "gme_config")
         {
-            string act = (args["action"]?.GetValue<string>() ?? "get").Trim().ToLowerInvariant();
+            string act = (JsonString(args["action"]) ?? "get").Trim().ToLowerInvariant();
             if (act == "get")
             {
                 return (true, new JsonObject
@@ -848,7 +867,7 @@ public static class GameModeAgentCli
 
         if (name == "gme_oc_profile")
         {
-            string act = (args["action"]?.GetValue<string>() ?? "get").Trim().ToLowerInvariant();
+            string act = (JsonString(args["action"]) ?? "get").Trim().ToLowerInvariant();
             if (act == "get")
             {
                 return (true, JsonSerializer.SerializeToNode(new
@@ -911,7 +930,7 @@ public static class GameModeAgentCli
     private static JsonNode RedactConfigNode(GamingModeConfig cfg)
     {
         var node = JsonSerializer.SerializeToNode(cfg, CompactJson) as JsonObject ?? new JsonObject();
-        if (node["agent"] is JsonObject ag && ag["agent_remote_token"] is JsonValue tok && !string.IsNullOrWhiteSpace(tok.GetValue<string>()))
+        if (node["agent"] is JsonObject ag && !string.IsNullOrWhiteSpace(JsonString(ag["agent_remote_token"])))
         {
             ag["agent_remote_token"] = "***REDACTED***";
         }
@@ -974,7 +993,7 @@ public static class GameModeAgentCli
     {
         if (name == "tune-game-profile")
         {
-            string game = args["game"]?.GetValue<string>() ?? "<game>";
+            string game = JsonString(args["game"]) ?? "<game>";
             return new JsonObject
             {
                 ["description"] = $"Tune a Game Mode Extreme profile for {game}.",

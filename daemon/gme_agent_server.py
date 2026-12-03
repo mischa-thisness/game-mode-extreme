@@ -27,6 +27,7 @@ import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
 import json
+import math
 import os
 from pathlib import Path
 import queue
@@ -2868,10 +2869,12 @@ class _GmeThreadingHTTPServer(ThreadingHTTPServer):
         local_token: str = "",
         max_connections: int = MAX_HTTP_CONNECTIONS,
         ssl_context: Optional[ssl.SSLContext] = None,
+        log_fn: Optional[Callable[[str], None]] = None,
     ) -> None:
         self.controller = controller
         self.local_token = local_token
         self.ssl_context = ssl_context
+        self.log_fn = log_fn
         self.stop_event = threading.Event()
         self._conn_slots = threading.BoundedSemaphore(max(1, int(max_connections)))
         super().__init__(server_address, _GmeRequestHandler)
@@ -2914,11 +2917,45 @@ class _GmeThreadingHTTPServer(ThreadingHTTPServer):
             except OSError:
                 pass
 
+    def log(self, message: str) -> None:
+        """The daemon's log when embedded, else stderr (absent under pythonw.exe); never raises."""
+        try:
+            if self.log_fn is not None:
+                self.log_fn(message)
+            elif sys.stderr is not None:
+                sys.stderr.write(message + "\n")
+                sys.stderr.flush()
+        except Exception:
+            pass
+
     def handle_error(self, request: Any, client_address: Any) -> None:
-        exc_type = sys.exc_info()[0]
-        if exc_type in (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError):
+        exc_type, exc, _ = sys.exc_info()
+        # A client that hangs up, stalls or fails the TLS handshake is routine, not a server fault.
+        if exc_type is None or issubclass(exc_type, (ConnectionError, TimeoutError, ssl.SSLError)):
             return
-        return
+        self.log(f"WARN Agent HTTP server: unhandled {exc_type.__name__} serving a request: {exc}")
+
+
+class _BadQuery(ValueError):
+    """A query parameter that cannot be parsed: answered with 400, not a dropped connection."""
+
+    def __init__(self, name: str, value: str) -> None:
+        super().__init__(name)
+        self.name = name
+        self.value = value
+
+
+def _qs_number(qs: Dict[str, List[str]], name: str, default: float, cast: Callable[[str], Any]) -> Any:
+    raw = (qs.get(name, [""])[0] or "").strip()
+    if not raw:
+        return cast(str(default))
+    try:
+        value = cast(raw)
+    except (TypeError, ValueError):
+        raise _BadQuery(name, raw) from None
+    if isinstance(value, float) and not math.isfinite(value):
+        raise _BadQuery(name, raw)
+    return value
 
 
 class _GmeRequestHandler(BaseHTTPRequestHandler):
@@ -2926,6 +2963,11 @@ class _GmeRequestHandler(BaseHTTPRequestHandler):
     # Socket timeout for every read and write: a client that stalls (slow headers or body, an SSE
     # stream it never reads) is dropped instead of holding a thread forever.
     timeout = HTTP_SOCKET_TIMEOUT_SEC
+    _response_started = False
+
+    def send_response(self, code: int, message: Optional[str] = None) -> None:
+        self._response_started = True
+        super().send_response(code, message)
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         return  # Keep stdout/stderr spotless (critical for stdio & pythonw.exe)
@@ -3042,6 +3084,25 @@ class _GmeRequestHandler(BaseHTTPRequestHandler):
         self._dispatch("DELETE")
 
     def _dispatch(self, method: str) -> None:
+        self._response_started = False
+        try:
+            self._route(method)
+        except _BadQuery as e:
+            if not self._response_started:
+                self._send_json(
+                    400, {"ok": False, "error": "invalid_query_parameter", "parameter": e.name, "value": e.value[:64]}
+                )
+        except (ConnectionError, TimeoutError):
+            raise  # the client went away; handle_error ignores these
+        except Exception as e:
+            route = urlparse(self.path).path
+            self.server.log(  # type: ignore[attr-defined]
+                f"WARN Agent HTTP server: {type(e).__name__} handling {method} {route[:120]}: {e}"
+            )
+            if not self._response_started:
+                self._send_json(500, {"ok": False, "error": "internal_error", "detail": type(e).__name__})
+
+    def _route(self, method: str) -> None:
         parsed = urlparse(self.path)
         route = parsed.path.rstrip("/") or "/"
         qs = parse_qs(parsed.query)
@@ -3143,14 +3204,14 @@ class _GmeRequestHandler(BaseHTTPRequestHandler):
         if route == "/api/v1/session" and method in ("GET", "HEAD"):
             m = qs.get("mode", ["current"])[0]
             sid = qs.get("session_id", [""])[0]
-            lim = int(qs.get("limit", ["10"])[0] or "10")
+            lim = _qs_number(qs, "limit", 10, int)
             inc_s = qs.get("include_series", ["0"])[0] in ("1", "true", "yes")
             ok, data = ctrl.call_tool("gme_live_session", {"mode": m, "session_id": sid, "limit": lim, "include_series": inc_s})
             self._send_json(200 if ok else 404, data)
             return
 
         if route == "/api/v1/health" and method in ("GET", "HEAD"):
-            hrs = float(qs.get("hours", ["24"])[0] or "24")
+            hrs = _qs_number(qs, "hours", 24, float)
             ok, data = ctrl.call_tool("gme_health_audit", {"hours": hrs, "include_recent_sessions": True})
             self._send_json(200 if ok else 500, data)
             return
@@ -3298,11 +3359,13 @@ class GmeAgentHttpServer:
         engine: Any = None,
         host: Optional[str] = None,
         port: Optional[int] = None,
+        log_fn: Optional[Callable[[str], None]] = None,
     ) -> None:
         cfg = engine.cfg if engine is not None else load_config_file()
         # The elevated daemon (engine set) takes host and port from config.json only, never the environment.
         self._ag = get_agent_cfg(cfg, honor_env=engine is None)
         self.engine = engine
+        self.log_fn = log_fn
         self.host = host if host is not None else self._ag["agent_mcp_host"]
         self.port = int(port if port is not None else self._ag["agent_mcp_port"])
         self.sse_hub = SseEventHub()
@@ -3376,6 +3439,7 @@ class GmeAgentHttpServer:
                 controller=self.controller,
                 local_token=self.local_token,
                 ssl_context=ctx,
+                log_fn=self.log_fn,
             )
             self.tls_enabled = ctx is not None
             self._thread = threading.Thread(
@@ -3412,7 +3476,7 @@ class GmeAgentHttpServer:
 
 def start_embedded_agent_server(engine: Any, log_fn: Optional[Callable[[str], None]] = None) -> Optional[GmeAgentHttpServer]:
     """Non-blocking helper called by gaming_mode_watcher.py at startup."""
-    srv = GmeAgentHttpServer(engine=engine)
+    srv = GmeAgentHttpServer(engine=engine, log_fn=log_fn)
     ok, info = srv.start()
     if ok:
         if log_fn:
