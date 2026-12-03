@@ -2298,7 +2298,8 @@ class GamingModeEngine:
         self._state_view = json.loads(json.dumps(self.state))
 
     def published_state(self) -> dict:
-        """A private copy of the state as last persisted, readable without the engine lock."""
+        """The state as last persisted, readable without the engine lock. The view is shared by all
+        readers and replaced (never mutated) on every save: callers must treat it as read-only."""
         view = self._state_view
         if view is None:
             return json.loads(json.dumps(self.state))
