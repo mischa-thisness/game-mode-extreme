@@ -51,6 +51,9 @@
   - AI agents cannot change `agent_allow_oc` or the other hardware policy keys, or modify `agent_remote_token`, the bind address or the TLS / Host settings, through `gme_config` (`403 human_edit_required`).
   - Even when opted in, OC/EC mutations require explicit `confirm: true`, enforce the shared hardware limits, and block `lock_vram_p0: true` without explicit `acknowledge_vram_p0_tgp_warning: true`. Selecting `power_mode: "godmode"` (which runs the EC's custom power limits) through `gme_services_policy` or `gme_profiles` is gated the same way.
   - The AI-coach brief and the MCP `instructions` tell agents to change settings only through the tools, never by editing `config.json`.
+  - `gme_classify_game` only scans an `exe_path` folder on disk (size and marker file names) when, after junctions and `..` are resolved, it lies inside an installed catalog game folder or matches a valid `game_path_roots` entry. Other folders (another profile, admin-only directories, relative, UNC or device paths) are not walked by the elevated daemon; the result carries `fingerprint_skipped` instead.
+  - `gme_services_policy` and `gme_profiles` refuse `restore_all_on_exit` (only the user may turn off restoring stopped apps), and `gme_config` refuses `game_path_roots` entries that do not name a folder (such as `\` or `C:\`), which would turn nearly every process into a lockdown trigger.
+  - Tool results are stripped of control and bidi-override characters; game, process, profile and session names and Steam Store metadata are truncated and labelled with an `untrusted_text` notice so agents treat them as data.
   - **Upgrade:** an `agent_allow_oc: true` in `config.json` no longer opts in. Re-run `scripts\install.ps1 -AllowAgentOc` elevated to keep agent OC access.
 - **Secret Redaction:** `gme://config`, `gme_config`, and `GET /api/v1/config` automatically mask any secret/token fields as `***REDACTED***`.
 

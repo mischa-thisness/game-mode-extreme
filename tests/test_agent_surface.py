@@ -137,5 +137,73 @@ class UntrustedTextTests(_Base):
         self.assertNotRegex(res["profile"]["name"], "[\x00-\x1f]")
 
 
+class ClassifyPathTests(_Base):
+    """gme_classify_game never makes the (elevated) server walk an arbitrary caller-supplied folder."""
+
+    def setUp(self):
+        super().setUp()
+        self.walked = []
+        real_fp = agent.auto_clf.fingerprint_game_on_disk
+
+        def recording_fp(install_path="", *a, **k):
+            self.walked.append(install_path)
+            return real_fp(install_path, *a, **k)
+
+        p = mock.patch.object(agent.auto_clf, "fingerprint_game_on_disk", recording_fp)
+        p.start()
+        self.addCleanup(p.stop)
+        self.root = Path(tempfile.mkdtemp(dir=_TMP.name))
+
+    def classify(self, exe_path):
+        ok, res = self.ctrl.call_tool("gme_classify_game", {"exe_path": exe_path})
+        self.assertTrue(ok, res)
+        return res
+
+    def test_folder_outside_roots_and_catalog_is_not_walked(self):
+        secret = self.root / "OtherProfile" / "Documents"
+        secret.mkdir(parents=True)
+        (secret / "file.bin").write_bytes(b"x" * 1024)
+        res = self.classify(str(secret))
+        self.assertIn("fingerprint_skipped", res)
+        self.assertEqual([p for p in self.walked if p], [])
+        self.assertEqual(res["classifier"]["fingerprint"]["size_gb"], 0)
+
+    def test_dotdot_escape_from_a_game_root_is_not_walked(self):
+        game = self.root / "steamapps" / "common" / "Game"
+        game.mkdir(parents=True)
+        res = self.classify(str(game / ".." / ".." / ".." / "x"))
+        self.assertIn("fingerprint_skipped", res)
+        self.assertEqual([p for p in self.walked if p], [])
+
+    def test_relative_and_unc_paths_are_not_walked(self):
+        for p in ("relative\\steamapps\\common\\g", "\\\\server\\share\\steamapps\\common\\g", "\\\\?\\C:\\x"):
+            with self.subTest(p=p):
+                self.walked.clear()
+                res = self.classify(p)
+                self.assertIn("fingerprint_skipped", res)
+                self.assertEqual([x for x in self.walked if x], [])
+
+    def test_folder_inside_a_game_root_is_walked(self):
+        game = self.root / "steamapps" / "common" / "Game"
+        game.mkdir(parents=True)
+        res = self.classify(str(game / "game.exe"))
+        self.assertNotIn("fingerprint_skipped", res)
+        self.assertEqual(len([p for p in self.walked if p]), 1)
+        self.assertEqual(Path(self.walked[-1]), Path(os.path.realpath(game)))
+
+    def test_folder_inside_the_catalog_is_walked(self):
+        lib = self.root / "Library" / "Game"
+        lib.mkdir(parents=True)
+        d, why = agent.resolve_fingerprint_dir(str(lib / "bin"), [], [str(lib)])
+        self.assertEqual((Path(d), why), (Path(os.path.realpath(lib / "bin")), ""))
+        d, why = agent.resolve_fingerprint_dir(str(self.root / "Library" / "Gamer"), [], [str(lib)])
+        self.assertEqual(d, "")
+        self.assertTrue(why)
+
+    def test_degenerate_roots_in_config_do_not_open_the_walk(self):
+        d, why = agent.resolve_fingerprint_dir(str(self.root / "anything"), ["\\", "c:\\"], [])
+        self.assertEqual(d, "")
+
+
 if __name__ == "__main__":
     unittest.main()

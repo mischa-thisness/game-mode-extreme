@@ -394,13 +394,14 @@ def run_self_test() -> int:
             }
             core.save_config_file(seed_cfg)
 
-            # Seed synthetic game folders for real 3-Layer Classifier verification
-            heavy_game_dir = tmp_root / "games" / "CyberDemo"
+            # Seed synthetic game folders for real 3-Layer Classifier verification. They sit under a default
+            # game_path_roots entry: the classifier only scans folders inside a game root or the catalog.
+            heavy_game_dir = tmp_root / "steamapps" / "common" / "CyberDemo"
             heavy_game_dir.mkdir(parents=True, exist_ok=True)
             (heavy_game_dir / "nvngx_dlss.dll").write_bytes(b"MZ")
             (heavy_game_dir / "CyberDemo.exe").write_bytes(b"MZ")
 
-            light_game_dir = tmp_root / "games" / "IndieCards"
+            light_game_dir = tmp_root / "steamapps" / "common" / "IndieCards"
             light_game_dir.mkdir(parents=True, exist_ok=True)
             (light_game_dir / "love.dll").write_bytes(b"MZ")
             (light_game_dir / "IndieCards.exe").write_bytes(b"MZ" * 1024)

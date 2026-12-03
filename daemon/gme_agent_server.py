@@ -229,8 +229,47 @@ def validate_game_path_root(root: str) -> Optional[str]:
     named = [p for p in segments if not re.fullmatch(r"[A-Za-z]:", p.strip()) and len(p.strip()) >= 2
              and _PATH_SEGMENT_RE.search(p)]
     if not named:
-        return "must name at least one folder (e.g. '\\\\steamapps\\\\common\\\\'), not a drive or separator"
+        return "must name at least one folder (e.g. '\\steamapps\\common\\'), not a drive or separator"
     return None
+
+
+def resolve_fingerprint_dir(path: str, roots: List[str], catalog_dirs: List[str]) -> Tuple[str, str]:
+    """(directory, "") when the classifier may walk `path` on disk, else ("", reason).
+
+    The embedded server runs elevated, so a caller-supplied folder is walked only when it is (after junctions
+    and '..' are resolved) inside an installed-catalog game folder or matches a valid game_path_roots entry.
+    Anything else (another profile, an admin-only folder, a UNC or device path) is not walked and would
+    otherwise leak its size and file names to a caller that cannot read it.
+    """
+    s = str(path or "").strip()
+    if not s:
+        return "", ""
+    if s.startswith(("\\\\", "//")):
+        return "", "UNC and device paths are not walked"
+    if not os.path.isabs(s):
+        return "", "exe_path must be an absolute path"
+    try:
+        real = os.path.realpath(s)
+    except (OSError, ValueError):
+        return "", "exe_path could not be resolved"
+    if real.lower().endswith(".exe"):
+        real = os.path.dirname(real)
+    if real.startswith(("\\\\", "//")):
+        return "", "UNC and device paths are not walked"
+    norm = os.path.normcase(real).rstrip("\\/")
+    for d in catalog_dirs:
+        try:
+            dn = os.path.normcase(os.path.realpath(str(d))).rstrip("\\/")
+        except (OSError, ValueError):
+            continue
+        if dn and (norm == dn or norm.startswith(dn + os.sep)):
+            return real, ""
+    probe = norm.replace("/", "\\").lower() + "\\"
+    for r in roots:
+        rs = str(r or "").strip()
+        if validate_game_path_root(rs) is None and rs.lower().replace("/", "\\") in probe:
+            return real, ""
+    return "", "exe_path is outside the installed game catalog and game_path_roots; the disk fingerprint was skipped"
 
 
 # Text that comes from third parties (Steam Store data written by publishers) or that any local process
@@ -824,7 +863,7 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
         "Run 3-Layer Auto-Classifier on a Game",
         "Evaluate any executable path, Steam AppID, or process name through the real 3-Layer Auto-Classifier and runtime detection rules to explain why it triggers full, light_multitask, bypass, or ignore.",
         {
-            "exe_path": {"type": "string", "description": "Path to game executable or installation folder."},
+            "exe_path": {"type": "string", "description": "Absolute path to a game executable or installation folder. Its folder is only scanned on disk when it lies inside an installed catalog game or a game_path_roots entry."},
             "steam_appid": {"type": "integer", "description": "Steam AppID (e.g. 1091500 or 2379780)."},
             "process_name": {"type": "string", "description": "Executable name (e.g. 'Balatro.exe' or 'Cyberpunk2077.exe')."},
             "game_name": {"type": "string", "description": "Optional friendly game title."},
@@ -1745,6 +1784,7 @@ class GmeAgentController:
 
         # Look up installed Steam/Epic catalog if available and not skipping HW
         cat_match = None
+        catalog: List[Dict[str, Any]] = []
         if not self._skip_hw() and _hw_mod is not None:
             try:
                 catalog = _hw_mod.discover_installed_games(use_cache=True)
@@ -1767,9 +1807,14 @@ class GmeAgentController:
             install_dir = cat_match.get("install_path", "")
             size_bytes = int(cat_match.get("size_bytes") or 0)
             profile_key = cat_match.get("key", "")
+        fingerprint_skipped = ""
         if not install_dir and exe_path:
-            p_obj = Path(exe_path)
-            install_dir = str(p_obj.parent) if p_obj.suffix.lower() == ".exe" else str(p_obj)
+            # Never walk an arbitrary caller-supplied folder with the daemon's rights (see resolve_fingerprint_dir).
+            install_dir, fingerprint_skipped = resolve_fingerprint_dir(
+                exe_path,
+                list(cfg.get("game_path_roots") or []),
+                [str(g.get("install_path") or "") for g in catalog if isinstance(g, dict) and g.get("install_path")],
+            )
         if not profile_key:
             if appid > 0:
                 profile_key = f"steam:{appid}"
@@ -1834,6 +1879,7 @@ class GmeAgentController:
                 # Publisher-written Steam Store text: sanitised, truncated and labelled (UNTRUSTED_TEXT_NOTICE)
                 "steam_meta": sanitize_untrusted(clf["signals"]["steam_meta"]),
             },
+            **({"fingerprint_skipped": fingerprint_skipped} if fingerprint_skipped else {}),
             "detection_checks": {
                 "would_ignore": bool(ignored_reasons),
                 "ignored_reasons": ignored_reasons,
