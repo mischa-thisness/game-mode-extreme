@@ -722,7 +722,9 @@ public static class GameModeAgentCli
                 {
                     ["ok"] = true,
                     ["config_path"] = GamingModeConfig.ConfigPath,
-                    ["config"] = RedactConfigNode(cfg)
+                    ["config"] = RedactConfigNode(cfg),
+                    // Non-empty when config.json cannot be parsed: "config" then shows defaults, not the file.
+                    ["config_error"] = cfgReadable ? "" : $"config.json cannot be read: {cfgError}"
                 });
             }
             return (false, JsonSerializer.SerializeToNode(new

@@ -233,6 +233,22 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class ConfigGetTests(_Base):
+    """gme_config get says when config.json cannot be parsed instead of passing defaults off as it (COR-2)."""
+
+    def test_unreadable_config_is_reported(self):
+        agent.get_config_file().write_text('{"enabled": true,}', encoding="utf-8")
+        ok, res = self.ctrl.call_tool("gme_config", {"action": "get"})
+        self.assertTrue(ok)
+        self.assertIn("cannot be read", res["config_error"])
+
+    def test_readable_config_has_no_error(self):
+        agent.get_config_file().write_text('{"enabled": true}', encoding="utf-8")
+        ok, res = self.ctrl.call_tool("gme_config", {"action": "get"})
+        self.assertTrue(ok)
+        self.assertEqual(res["config_error"], "")
+
+
 class ModeBypassTests(_Base):
     """gme_mode bypass never reports a session bypass that the watcher dropped (COR-25)."""
 

@@ -2346,6 +2346,8 @@ class GmeAgentController:
                 "ok": True,
                 "config_path": str(get_config_file()),
                 "config": redact_config(cfg),
+                # Non-empty when config.json cannot be parsed: "config" then shows defaults, not the file.
+                "config_error": config_file_problem(),
             }
 
         if action != "set":
