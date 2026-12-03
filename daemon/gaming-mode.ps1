@@ -15,6 +15,7 @@ Usage:
   gaming-mode dry-run          Inspect exact apps, displays & services Lockdown will pause (no changes)
   gaming-mode telemetry        Print live NVIDIA NVML, Lenovo EC CPU/Fan, RAM & GPU OC telemetry
   gaming-mode sessions         List recorded game telemetry sessions & bottleneck diagnoses
+  gaming-mode clear-history    Delete saved sessions, Steam/fingerprint caches and the AI Coach brief
   gaming-mode auto-classify    Auto-classify unprofiled installed games (3-layer heuristic)
   gaming-mode classify-preview Preview heuristic scores across all installed games (read-only)
   gaming-mode purge-ram        Run one-shot Windows Standby RAM purge right now
@@ -207,7 +208,7 @@ if ($cmd -eq "status") {
         $paused = @()
         if ($obj.snapshot.display_switched_external) { $paused += "internal-display" }
         if ($obj.snapshot.audio_switched_headphones) { $paused += "audio->headphones" }
-        if ($obj.snapshot.exit_node) { $paused += "vpn($($obj.snapshot.exit_node))" }
+        if ($obj.snapshot.exit_node_paused -or $obj.snapshot.exit_node) { $paused += "vpn-exit-node" }
         foreach ($p in $obj.snapshot.PSObject.Properties) {
             if ($p.Name.EndsWith("_stopped") -and $p.Value -eq $true) {
                 $paused += $p.Name.Replace("_stopped", "")
@@ -296,6 +297,12 @@ if ($cmd -eq "classify-preview") {
     foreach ($g in $obj.games) {
         Write-Output ("{0,-34} | {1,6:F2} GB | {2,-15} | {3,-10} | {4}" -f $g.name, $g.size_gb, $g.suggested, $g.ownership, $g.reason)
     }
+    exit 0
+}
+
+if ($cmd -eq "clear-history") {
+    $kept = if ($obj.live_session_kept) { " (the session recording now was kept)" } else { "" }
+    Write-Output ("History cleared: {0} session file(s), caches [{1}], AI brief removed: {2}{3}" -f $obj.sessions_removed, ($obj.caches_removed -join ", "), $obj.brief_removed, $kept)
     exit 0
 }
 

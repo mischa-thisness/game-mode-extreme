@@ -67,7 +67,7 @@ class FakeRecorder:
     def stop_sampling(self):
         pass
 
-    def stop_and_save(self, max_saved=40, discard=False):
+    def stop_and_save(self, max_saved=40, discard=False, retention_days=0.0):
         return ""
 
     def update_target_exes(self, exes):
@@ -76,7 +76,7 @@ class FakeRecorder:
     def get_live_report(self):
         return None
 
-    def save_checkpoint(self, max_saved=40):
+    def save_checkpoint(self, max_saved=40, retention_days=0.0):
         return ""
 
 
@@ -109,6 +109,7 @@ class FakeHw:
             "read_wmi_sensors": {"ok": True},
             "find_presentmon_exe": "",
             "list_saved_sessions": [],
+            "clear_saved_sessions": 0,
             "installed_catalog_signature": "",
             "discover_installed_games": lambda use_cache=True: list(self.catalog),
             "resolve_game_identity_and_profile": self._resolve,

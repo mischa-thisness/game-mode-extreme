@@ -111,7 +111,8 @@
     "record_sessions": true,
     "record_fps_etw": true,
     "sample_interval_sec": 1,
-    "max_saved_sessions": 40
+    "max_saved_sessions": 40,
+    "session_retention_days": 0
   },
   "auto_classify": {
     "enabled": true,

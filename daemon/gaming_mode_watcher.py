@@ -72,6 +72,7 @@ CONFIG_FILE = CONFIG_DIR / "config.json"
 STATE_FILE = LOCALAPPDATA / "legion-gaming-mode.state"
 LOG_DIR = USERPROFILE / ".local" / "state" / "gaming-mode"
 LOG_FILE = LOG_DIR / "watcher.log"
+AI_BRIEF_FILE = LOG_DIR / "latest_ai_brief.md"  # written by the Control Center's AI Coach
 
 PIPE_NAME = gme_pipe.PIPE_NAME
 MUTEX_NAME = rf"Global\LegionGamingModeWatcherMutex_{USERNAME}"
@@ -211,6 +212,7 @@ DEFAULT_CONFIG = {
         "record_fps_etw": True,
         "sample_interval_sec": 1.0,
         "max_saved_sessions": 40,
+        "session_retention_days": 0,  # 0 = no age limit; otherwise reports older than this are deleted
     },
     "auto_classify": dict(auto_clf.DEFAULT_AUTO_CLASSIFY_CONFIG),
     "agent": {
@@ -1588,6 +1590,61 @@ def _unrestored_exit_node(raw_state: dict) -> str:
     return str(unrestored["snapshot"].get("exit_node") or "")
 
 
+# Snapshot fields the `status` command returns. The rest (VPN exit node name, prior audio endpoint IDs, the
+# saved display topology, prior hardware values, pinned PIDs) stays in the state file for the restore only.
+PUBLIC_SNAPSHOT_KEYS = (
+    "enabled_at", "game_name", "profile_key", "profile_used", "multitask_mode", "power_mode_applied",
+    "apollo_streaming_guard", "display_switched_external", "audio_switched_headphones", "gpu_oc_applied",
+    "vram_p0_locked", "fan_fullspeed_set", "ec_limits_written",
+)
+
+
+def public_snapshot(snap) -> dict:
+    """The parts of a lockdown snapshot that status readers need: names and flags, no identifiers."""
+    if not isinstance(snap, dict):
+        return {}
+    out = {k: snap[k] for k in PUBLIC_SNAPSHOT_KEYS if k in snap}
+    for k, v in snap.items():
+        if k.endswith("_stopped") and isinstance(v, bool):
+            out[k] = v
+    if snap:
+        out["exit_node_paused"] = bool(snap.get("exit_node"))
+    return out
+
+
+def public_unrestored(unrestored) -> dict:
+    """state['unrestored'] for status readers: when and what failed, without the snapshot's identifiers."""
+    if not isinstance(unrestored, dict) or not unrestored:
+        return {}
+    out = {k: unrestored[k] for k in ("at", "reason", "failed_steps") if k in unrestored}
+    if isinstance(unrestored.get("snapshot"), dict):
+        out["snapshot"] = public_snapshot(unrestored["snapshot"])
+    return out
+
+
+def _display_names_only(displays) -> list:
+    """Display records without the monitor device path (it carries EDID-derived instance IDs)."""
+    keep = ("name", "gdi", "hz", "is_internal", "is_virtual", "is_external")
+    return [{k: d[k] for k in keep if k in d} for d in (displays or []) if isinstance(d, dict)]
+
+
+def _audio_names_only(info):
+    """audio_info without endpoint IDs: every 'id' becomes a has_id flag so callers can still tell a match."""
+    if isinstance(info, dict):
+        out = {}
+        for k, v in info.items():
+            if k.lower() == "id":
+                out["has_id"] = bool(v)
+            elif k.lower().endswith("_id") or k.endswith("Id"):
+                continue
+            else:
+                out[k] = _audio_names_only(v)
+        return out
+    if isinstance(info, list):
+        return [_audio_names_only(v) for v in info]
+    return info
+
+
 def _raise(message: str):
     """Raises from inside a lambda restore step, so a step that reports failure is kept for retry."""
     raise RuntimeError(message)
@@ -2916,11 +2973,44 @@ class GamingModeEngine:
             except Exception:
                 pass
 
+    def _session_retention(self) -> tuple:
+        """(max_saved_sessions, session_retention_days) from the telemetry config, with safe fallbacks."""
+        tel = self.cfg.get("telemetry") or {}
+        try:
+            max_sess = int(tel.get("max_saved_sessions", 40))
+        except (TypeError, ValueError):
+            max_sess = 40
+        try:
+            keep_days = max(0.0, float(tel.get("session_retention_days", 0) or 0))
+        except (TypeError, ValueError):
+            keep_days = 0.0
+        return max_sess, keep_days
+
+    def clear_history(self) -> dict:
+        """Deletes the play history kept on disk: saved session reports, the live checkpoint (unless a session
+        is recording right now), the Steam metadata / fingerprint caches and the AI Coach brief."""
+        recording = bool(self.recorder.get_live_report())
+        sessions = self.fx.hw.clear_saved_sessions(include_live_checkpoint=not recording)
+        caches = auto_clf.clear_caches()
+        brief = False
+        try:
+            brief = safe_io.unlink(AI_BRIEF_FILE)
+        except Exception as e:
+            log(f"WARN clear-history: could not delete the AI brief: {e!r}")
+        log(f"clear-history: removed {sessions} session file(s), caches={caches}, brief={brief}")
+        return {
+            "ok": True,
+            "sessions_removed": sessions,
+            "live_session_kept": recording,
+            "caches_removed": caches,
+            "brief_removed": bool(brief),
+        }
+
     def _save_session_report(self):
         """Writes the session report and runs Layer 3; any failure is logged and never blocks exit."""
-        max_sess = int((self.cfg.get("telemetry") or {}).get("max_saved_sessions", 40))
+        max_sess, keep_days = self._session_retention()
         try:
-            saved_report = self.recorder.stop_and_save(max_saved=max_sess, discard=False)
+            saved_report = self.recorder.stop_and_save(max_saved=max_sess, discard=False, retention_days=keep_days)
         except Exception as e:
             log(f"ERROR saving the game session telemetry report: {e!r}")
             return
@@ -3085,9 +3175,10 @@ class GamingModeEngine:
                     ],
                     "apollo_streaming": apollo_s,
                     "apollo_status": apollo_r,
-                    "snapshot": snap,
+                    # Names and flags only: the exit node, endpoint IDs and display topology stay private.
+                    "snapshot": public_snapshot(snap),
                     "restore_attempts": int(state.get("restore_attempts", 0) or 0),
-                    "unrestored": state.get("unrestored") or {},
+                    "unrestored": public_unrestored(state.get("unrestored")),
                     "uptime_sec": round(self.fx.monotonic() - self.started_at, 1),
                 }
 
@@ -3124,7 +3215,7 @@ class GamingModeEngine:
                     else:
                         would_stop.append(f"Legion Power Mode: {target_pwr} (already {cur_power or target_pwr})")
                 if act.get("pause_tailscale_exit_node", False) and cur_en:
-                    would_stop.append(f"Tailscale Mullvad Exit Node ({cur_en} -> paused)")
+                    would_stop.append("Tailscale exit node -> paused (restored on exit)")
                 if act.get("disable_internal_display", True) and has_ext and any(d["is_internal"] or d["is_virtual"] for d in displays) and not apollo_s:
                     extra_names = [d["name"] for d in displays if d["is_internal"] or d["is_virtual"]]
                     would_stop.append(f"Secondary/Virtual Displays ({', '.join(extra_names)} -> PG32UCDP only)")
@@ -3192,10 +3283,10 @@ class GamingModeEngine:
                     "bypassed_games": bypassed_games,
                     "multitask_profiles": mt_names,
                     "bypass_profiles": bp_names,
-                    "displays": displays,
+                    "displays": _display_names_only(displays),
                     "apollo_streaming": apollo_s,
                     "apollo_reason": apollo_r,
-                    "audio_info": audio,
+                    "audio_info": _audio_names_only(audio),
                     "would_stop_on_lockdown": would_stop,
                 }
 
@@ -3238,9 +3329,12 @@ class GamingModeEngine:
                 return {"ok": True, "recording": bool(live_rep), "sessions": saved_list}
 
             if cmd == "save-session-now":
-                max_sess = int((self.cfg.get("telemetry") or {}).get("max_saved_sessions", 40))
-                path = self.recorder.save_checkpoint(max_saved=max_sess)
+                max_sess, keep_days = self._session_retention()
+                path = self.recorder.save_checkpoint(max_saved=max_sess, retention_days=keep_days)
                 return {"ok": bool(path), "path": path}
+
+            if cmd == "clear-history":
+                return self.clear_history()
 
             if cmd == "games-catalog":
                 return {"ok": True, "games": self.fx.hw.discover_installed_games()}

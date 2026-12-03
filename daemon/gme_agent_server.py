@@ -372,6 +372,7 @@ def _default_config_dict() -> Dict[str, Any]:
             "record_fps_etw": True,
             "sample_interval_sec": 1.0,
             "max_saved_sessions": 40,
+            "session_retention_days": 0,
         },
         "auto_classify": dict(auto_clf.DEFAULT_AUTO_CLASSIFY_CONFIG),
         "agent": dict(DEFAULT_AGENT_CONFIG),
@@ -1183,8 +1184,8 @@ class GmeAgentController:
                 paused_items.append("internal_and_virtual_displays")
             if snap.get("audio_switched_headphones"):
                 paused_items.append("desktop_audio_switched_to_headphones")
-            if snap.get("exit_node"):
-                paused_items.append(f"tailscale_exit_node:{snap['exit_node']}")
+            if snap.get("exit_node_paused") or snap.get("exit_node"):
+                paused_items.append("tailscale_exit_node")
             if snap.get("gpu_oc_applied"):
                 paused_items.append("gpu_oc_applied")
             if snap.get("fan_fullspeed_set"):
@@ -1860,6 +1861,7 @@ class GmeAgentController:
 
         def _trim(s: Dict[str, Any]) -> Dict[str, Any]:
             c = copy.deepcopy(s)
+            c.pop("file_path", None)  # local profile path: not needed by an agent (session ids identify reports)
             if not include_series:
                 c.pop("series", None)
             for nk in ("game_name", "profile_used", "profile_key"):
@@ -2298,6 +2300,9 @@ class GmeAgentController:
                         tel[tk] = float(tv)
                     elif tk == "max_saved_sessions" and isinstance(tv, int) and 5 <= tv <= 200:
                         tel[tk] = tv
+                    elif (tk == "session_retention_days" and isinstance(tv, (int, float)) and not isinstance(tv, bool)
+                          and 0 <= float(tv) <= 3650):
+                        tel[tk] = float(tv) if float(tv) != int(tv) else int(tv)
                     else:
                         return False, {"ok": False, "error": "invalid_telemetry_field", "field": tk}
                 cfg["telemetry"] = tel
@@ -2420,7 +2425,11 @@ class GmeAgentController:
             if not self._skip_hw():
                 cat_resp = self._ipc_or_engine("games-catalog", timeout_ms=3000)
                 if isinstance(cat_resp, dict) and cat_resp.get("ok"):
-                    catalog = sanitize_untrusted(list(cat_resp.get("games") or []), 260)
+                    # Names, keys and sizes only: install paths reveal the local account and drive layout.
+                    catalog = sanitize_untrusted([
+                        {k: v for k, v in g.items() if k not in ("install_path", "exe_paths", "manifest_path")}
+                        for g in (cat_resp.get("games") or []) if isinstance(g, dict)
+                    ], 260)
             return True, json.dumps({"profiles": pdata.get("profiles", []), "installed_catalog": catalog,
                                      "untrusted_text": UNTRUSTED_TEXT_NOTICE}, indent=2)
         if uri == "gme://config":

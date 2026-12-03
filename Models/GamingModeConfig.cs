@@ -62,6 +62,8 @@ public sealed class TelemetryConfig
     [JsonPropertyName("record_fps_etw")] public bool RecordFpsEtw { get; set; } = true;
     [JsonPropertyName("sample_interval_sec")] public double SampleIntervalSec { get; set; } = 1.0;
     [JsonPropertyName("max_saved_sessions")] public int MaxSavedSessions { get; set; } = 40;
+    /// <summary>Saved session reports older than this many days are deleted; 0 keeps them (count limit only).</summary>
+    [JsonPropertyName("session_retention_days")] public double SessionRetentionDays { get; set; } = 0;
 }
 
 public sealed class AutoClassifyConfig

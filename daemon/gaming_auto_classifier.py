@@ -148,6 +148,31 @@ def flush_fingerprint_cache() -> None:
             pass
 
 
+def clear_caches() -> list:
+    """Forgets the Steam Store metadata and disk fingerprint caches (memory and file); returns the files removed.
+
+    Both rebuild on demand: fingerprints on the next classification, Steam data on the next background fetch.
+    """
+    global _meta_cache, _fp_cache, _fp_dirty
+    removed = []
+    with _meta_lock:
+        _meta_cache = {}
+        try:
+            if safe_io.unlink(STEAM_META_CACHE_FILE):
+                removed.append(STEAM_META_CACHE_FILE.name)
+        except Exception:
+            pass
+    with _fp_lock:
+        _fp_cache = {}
+        _fp_dirty = False
+        try:
+            if safe_io.unlink(FINGERPRINT_CACHE_FILE):
+                removed.append(FINGERPRINT_CACHE_FILE.name)
+        except Exception:
+            pass
+    return removed
+
+
 def _fingerprint_signature(install_path: str, size_bytes: int, build_id: str, heavy_min_gb: float):
     """
     What must be unchanged for a cached fingerprint to stay valid: the Steam SizeOnDisk / build id

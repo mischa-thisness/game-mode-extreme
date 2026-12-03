@@ -54,6 +54,12 @@
   - **Upgrade:** an `agent_allow_oc: true` in `config.json` no longer opts in. Re-run `scripts\install.ps1 -AllowAgentOc` elevated to keep agent OC access.
 - **Secret Redaction:** `gme://config`, `gme_config`, and `GET /api/v1/config` automatically mask any secret/token fields as `***REDACTED***`.
 
+### Local Data & Privacy
+- **Who can read it:** status, dry-run, catalog and session data are served only over the Named Pipe (interactive user, own logon session) and the token-protected HTTP server described above.
+- **Names, not identifiers:** `status` returns the lockdown snapshot as names and flags (`exit_node_paused` instead of the VPN exit node name; no prior audio endpoint IDs, saved display topology or prior hardware values) and `unrestored` without that snapshot data. `dry-run` returns displays without the monitor device path and audio endpoints without their IDs (`has_id` flags instead). The full snapshot stays in the state file for the restore. Agent tools additionally omit session file paths and catalog install paths.
+- **Retention:** session reports are kept by count (`telemetry.max_saved_sessions`, default 40, at least 5) and optionally by age (`telemetry.session_retention_days`, default `0` = off). `gaming-mode clear-history` (pipe command `clear-history`) deletes the saved sessions, the live checkpoint (unless a session is recording), `steam_meta_cache.json`, `fingerprint_cache.json` and `latest_ai_brief.md`.
+- **Not covered:** `watcher.log` (rotated at 512 KB) and the `.state` file still name recent games; they live under the profile's default ACLs like the rest of the state folder.
+
 ## Supported Versions
 
 | Version | Supported |

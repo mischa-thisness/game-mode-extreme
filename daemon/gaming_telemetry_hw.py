@@ -2197,7 +2197,7 @@ class SessionFlightRecorder:
             return {}
         return self._build_report(samples, is_live=True)
 
-    def save_checkpoint(self, max_saved: int = 40) -> str:
+    def save_checkpoint(self, max_saved: int = 40, retention_days: float = 0.0) -> str:
         with self._lock:
             samples = list(self._samples)
         if len(samples) < 2:
@@ -2207,13 +2207,7 @@ class SessionFlightRecorder:
         out_path = SESSIONS_DIR / f"{report['id']}_{slug}.json"
         safe_io.ensure_dir(SESSIONS_DIR)
         safe_io.write_text_atomic(out_path, json.dumps(report, indent=2))
-        files = sorted(SESSIONS_DIR.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
-        for old in files[max(5, int(max_saved)):]:
-            try:
-                # Deletes only inside the real sessions directory; a junctioned one is refused.
-                safe_io.unlink(old)
-            except Exception:
-                pass
+        prune_saved_sessions(max_saved=max_saved, retention_days=retention_days)
         return str(out_path)
 
     def stop_sampling(self):
@@ -2223,7 +2217,7 @@ class SessionFlightRecorder:
             self._thread.join(timeout=3.0)
         self._thread = None
 
-    def stop_and_save(self, max_saved: int = 40, discard: bool = False) -> str:
+    def stop_and_save(self, max_saved: int = 40, discard: bool = False, retention_days: float = 0.0) -> str:
         self.stop_sampling()
         # Save BEFORE wiping PresentMon buckets, then stop PresentMon cleanly!
         # The samples are dropped after every attempt, successful or not, so a failing save is never
@@ -2242,11 +2236,68 @@ class SessionFlightRecorder:
             dur = round(samples[-1]["t"], 1) if n > 1 else round(n * self._interval, 1)
             if dur < 5.0 and n < 5:
                 return ""  # ignore accidental 2-second blips
-            return self.save_checkpoint(max_saved=max_saved)
+            return self.save_checkpoint(max_saved=max_saved, retention_days=retention_days)
         finally:
             with self._lock:
                 self._samples = []
             self._pm.stop()
+
+
+# Saved session reports are kept by count (telemetry.max_saved_sessions, never fewer than this) and, when
+# telemetry.session_retention_days is above 0, also by age.
+MIN_SAVED_SESSIONS = 5
+
+
+def prune_saved_sessions(max_saved: int = 40, retention_days: float = 0.0) -> int:
+    """Deletes session reports beyond the newest `max_saved` and, with retention_days > 0, older than that.
+
+    The age limit applies to every report (the count floor only bounds the count limit). Returns how many
+    files were deleted.
+    """
+    try:
+        files = sorted(SESSIONS_DIR.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+    except OSError:
+        return 0
+    doomed = list(files[max(MIN_SAVED_SESSIONS, int(max_saved)):])
+    try:
+        days = float(retention_days or 0.0)
+    except (TypeError, ValueError):
+        days = 0.0
+    if days > 0:
+        cutoff = time.time() - days * 86400.0
+        for p in files:
+            try:
+                if p not in doomed and p.stat().st_mtime < cutoff:
+                    doomed.append(p)
+            except OSError:
+                pass
+    removed = 0
+    for old in doomed:
+        try:
+            # Deletes only inside the real sessions directory; a junctioned one is refused.
+            if safe_io.unlink(old):
+                removed += 1
+        except Exception:
+            pass
+    return removed
+
+
+def clear_saved_sessions(include_live_checkpoint: bool = True) -> int:
+    """Deletes every saved session report (and the live checkpoint unless told not to); returns the count."""
+    removed = 0
+    try:
+        files = list(SESSIONS_DIR.glob("*.json"))
+    except OSError:
+        files = []
+    if include_live_checkpoint:
+        files.append(LIVE_CHECKPOINT_FILE)
+    for p in files:
+        try:
+            if safe_io.unlink(p):
+                removed += 1
+        except Exception:
+            pass
+    return removed
 
 
 def list_saved_sessions(limit: int = 25) -> list:
