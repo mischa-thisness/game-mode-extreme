@@ -21,7 +21,13 @@
   - The runtime-compiled CoreAudio wrapper (`Add-Type` in `gaming_audio_helper.ps1`) compiles in the private `TEMP` below the install directory instead of the user's `%TEMP%`. Shipping it as a precompiled, signed DLL is still open.
   - Files are still *read* from these directories with ordinary file APIs; their content is treated as untrusted input.
 - **Medium-Integrity App Restore:** Desktop applications relaunched after a game session (e.g., Chrome, 1Password, Beeper, Antigravity) are explicitly spawned at **Medium Integrity** by duplicating `explorer.exe`'s primary desktop token (`CreateProcessWithTokenW`), never inheriting Administrator privileges.
-- **Named Pipe IPC (`\\.\pipe\LegionGamingMode_v2`):** Protected by an explicit SDDL (`D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)`) scoped to local authenticated users with zero UAC prompts.
+- **Named Pipe IPC (`\\.\pipe\LegionGamingMode_v2`, `daemon/gme_pipe.py`):** Reachable by the interactive user's own unelevated tools with zero UAC prompts, and by nobody else.
+  - The DACL is `D:(D;;GA;;;NU)(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;<interactive user SID>)`: network logons are denied and no other local account has any access (earlier releases granted read/write to every Authenticated User, including remote SMB logons).
+  - The pipe is created with `PIPE_REJECT_REMOTE_CLIENTS`, and the daemon refuses clients from another logon session (`GetNamedPipeClientSessionId`), so with fast user switching a second user's tools cannot drive this user's daemon.
+  - The first instance uses `FILE_FLAG_FIRST_PIPE_INSTANCE` and a listening instance is always kept: the daemon never joins a pipe somebody else created first, and the name does not disappear while it runs. If another process owns the name, the daemon logs it and retries instead of sharing it.
+  - Clients (Control Center, `gaming-mode` CLI, MCP fallbacks) open the pipe at `SecurityIdentification` level, so a rogue server cannot impersonate them, and only talk to a pipe owned by SYSTEM, Administrators or their own account and served from their own logon session (the PowerShell CLI checks the owner only). A pipe squatted by another account while the daemon is down is treated as "daemon offline".
+  - Several clients are served concurrently and every read and write has a timeout, so a client that connects and stays silent cannot block the UI, the CLI or the agents.
+  - **Not covered here:** the interactive user can send any pipe command, including `gpu-oc-set`, `fan-fullspeed` and `vram-p0-lock`; these are clamped only by `gaming_hw_helper.ps1` today. One shared ceiling table enforced in the daemon is a separate change.
 
 ### Embedded MCP / REST / SSE Security Controls (`127.0.0.1:18440`)
 - **Loopback-Only Default:** Binds strictly to `127.0.0.1` by default and rejects non-loopback peers (`403 loopback_only`).

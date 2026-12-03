@@ -77,17 +77,42 @@ $cmd = ($ArgsList -join " ").TrimStart('-')
 $pipeName = "LegionGamingMode_v2"
 $utf8 = [System.Text.UTF8Encoding]::new($false)
 
+function Assert-GamingPipeServer([System.IO.Pipes.NamedPipeClientStream]$client) {
+    # Only talk to a pipe owned by SYSTEM, Administrators (the elevated daemon) or this user; a pipe
+    # created by any other account is a squatter and is treated as "daemon not reachable".
+    if ($client.PSObject.Methods['GetAccessControl']) {
+        $sec = $client.GetAccessControl()  # Windows PowerShell 5.1 / .NET Framework
+    } else {
+        $sec = [System.IO.Pipes.PipesAclExtensions]::GetAccessControl($client)
+    }
+    $owner = $sec.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+    $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    if (@("S-1-5-18", "S-1-5-32-544", $me) -notcontains $owner) {
+        throw "Refusing pipe owned by untrusted account $owner."
+    }
+}
+
 function Invoke-GamingPipe([string]$command, [int]$timeoutMs = 2500) {
-    $client = [System.IO.Pipes.NamedPipeClientStream]::new(".", $pipeName, [System.IO.Pipes.PipeDirection]::InOut)
+    # Identification level: the server can see who is calling but can never impersonate this user.
+    $client = [System.IO.Pipes.NamedPipeClientStream]::new(".", $pipeName, [System.IO.Pipes.PipeDirection]::InOut,
+        [System.IO.Pipes.PipeOptions]::Asynchronous, [System.Security.Principal.TokenImpersonationLevel]::Identification)
     try {
         $client.Connect($timeoutMs)
+        Assert-GamingPipeServer $client
         $req = $utf8.GetBytes($command + "`n")
         $client.Write($req, 0, $req.Length)
         $client.Flush()
 
+        # Lockdown transitions can take seconds, but a reply never takes longer than this.
+        $deadline = [DateTime]::UtcNow.AddMilliseconds($timeoutMs + 30000)
         $ms = [System.IO.MemoryStream]::new()
         $buf = New-Object byte[] 4096
-        while (($n = $client.Read($buf, 0, $buf.Length)) -gt 0) {
+        while ($true) {
+            $left = [int][Math]::Max(0, ($deadline - [DateTime]::UtcNow).TotalMilliseconds)
+            $read = $client.ReadAsync($buf, 0, $buf.Length)
+            if (-not $read.Wait($left)) { throw "The daemon did not reply in time." }
+            $n = $read.Result
+            if ($n -le 0) { break }
             $ms.Write($buf, 0, $n)
         }
         return $utf8.GetString($ms.ToArray()).Trim()

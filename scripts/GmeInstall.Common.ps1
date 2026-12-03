@@ -13,6 +13,7 @@ $script:GmeMinPython = [version]"3.12"
 $script:GmeDaemonFiles = @(
     "gme_config_patch.py",
     "gme_paths.py",
+    "gme_pipe.py",
     "gme_safe_io.py",
     "gme_win32.py",
     "gaming_mode_watcher.py",

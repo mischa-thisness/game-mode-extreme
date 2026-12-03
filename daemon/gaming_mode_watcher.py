@@ -19,7 +19,7 @@ State machine (game-only, 3-tier: Bypass / Light Multitask / Full Lockdown):
   - AUTO-RESTORE: 15s after the game process exits, restores everything straight back to normal
     desktop even while Steam/launchers remain open.
 
-Exposes local Named Pipe IPC (\\\\.\\pipe\\LegionGamingMode_v2) with Authenticated Users R/W ACL
+Exposes local Named Pipe IPC (\\\\.\\pipe\\LegionGamingMode_v2), open to the interactive user's own logon session only,
 and an embedded loopback Streamable HTTP MCP / REST v1 / OpenAPI 3.1 / SSE server (127.0.0.1:18440).
 """
 
@@ -44,6 +44,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gme_config_patch as cfg_patch
 import gme_paths
+import gme_pipe
 import gme_safe_io as safe_io
 import gme_win32 as win32
 import gaming_telemetry_hw as hw
@@ -69,7 +70,7 @@ STATE_FILE = LOCALAPPDATA / "legion-gaming-mode.state"
 LOG_DIR = USERPROFILE / ".local" / "state" / "gaming-mode"
 LOG_FILE = LOG_DIR / "watcher.log"
 
-PIPE_NAME = r"\\.\pipe\LegionGamingMode_v2"
+PIPE_NAME = gme_pipe.PIPE_NAME
 MUTEX_NAME = rf"Global\LegionGamingModeWatcherMutex_{USERNAME}"
 
 TS_EXE = r"C:\Program Files\Tailscale\tailscale.exe"
@@ -226,8 +227,6 @@ kernel32.QueryFullProcessImageNameW.argtypes = [
 kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
 kernel32.GetTickCount64.argtypes = []
 kernel32.GetTickCount64.restype = ctypes.c_uint64
-kernel32.LocalFree.argtypes = [ctypes.c_void_p]
-kernel32.LocalFree.restype = ctypes.c_void_p
 kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
 kernel32.CreateMutexW.restype = wintypes.HANDLE
 
@@ -263,13 +262,6 @@ advapi32.DuplicateTokenEx.argtypes = [
     ctypes.POINTER(wintypes.HANDLE),
 ]
 advapi32.DuplicateTokenEx.restype = wintypes.BOOL
-advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
-    wintypes.LPCWSTR,
-    wintypes.DWORD,
-    ctypes.POINTER(ctypes.c_void_p),
-    ctypes.POINTER(wintypes.ULONG),
-]
-advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = wintypes.BOOL
 
 iphlpapi.GetExtendedUdpTable.argtypes = [
     ctypes.c_void_p,
@@ -3461,115 +3453,12 @@ class GamingModeEngine:
 
 
 # ---------------------------------------------------------------------------
-# Elevated Named Pipe IPC Server (Authenticated Users R/W, Zero UAC)
+# Elevated Named Pipe IPC Server (interactive user only, Zero UAC; see gme_pipe)
 # ---------------------------------------------------------------------------
-
-PIPE_ACCESS_DUPLEX = 0x00000003
-PIPE_TYPE_BYTE = 0x00000000
-PIPE_READMODE_BYTE = 0x00000000
-PIPE_WAIT = 0x00000000
-SDDL_REVISION_1 = 1
-ERROR_PIPE_CONNECTED = 535
-
-
-class SECURITY_ATTRIBUTES(ctypes.Structure):
-    _fields_ = [
-        ("nLength", wintypes.DWORD),
-        ("lpSecurityDescriptor", ctypes.c_void_p),
-        ("bInheritHandle", wintypes.BOOL),
-    ]
-
-
-kernel32.CreateNamedPipeW.argtypes = [
-    wintypes.LPCWSTR,
-    wintypes.DWORD,
-    wintypes.DWORD,
-    wintypes.DWORD,
-    wintypes.DWORD,
-    wintypes.DWORD,
-    wintypes.DWORD,
-    ctypes.POINTER(SECURITY_ATTRIBUTES),
-]
-kernel32.CreateNamedPipeW.restype = wintypes.HANDLE
-kernel32.ConnectNamedPipe.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
-kernel32.ConnectNamedPipe.restype = wintypes.BOOL
-kernel32.DisconnectNamedPipe.argtypes = [wintypes.HANDLE]
-kernel32.DisconnectNamedPipe.restype = wintypes.BOOL
-kernel32.ReadFile.argtypes = [
-    wintypes.HANDLE,
-    ctypes.c_void_p,
-    wintypes.DWORD,
-    ctypes.POINTER(wintypes.DWORD),
-    ctypes.c_void_p,
-]
-kernel32.ReadFile.restype = wintypes.BOOL
-kernel32.WriteFile.argtypes = [
-    wintypes.HANDLE,
-    ctypes.c_void_p,
-    wintypes.DWORD,
-    ctypes.POINTER(wintypes.DWORD),
-    ctypes.c_void_p,
-]
-kernel32.WriteFile.restype = wintypes.BOOL
-kernel32.FlushFileBuffers.argtypes = [wintypes.HANDLE]
-kernel32.FlushFileBuffers.restype = wintypes.BOOL
 
 
 def run_ipc_server(engine: GamingModeEngine):
-    sddl = "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)"
-    sd_ptr = ctypes.c_void_p()
-    if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
-        sddl, SDDL_REVISION_1, ctypes.byref(sd_ptr), None
-    ):
-        log(f"ERROR IPC SDDL parse failed err={ctypes.get_last_error()}")
-        return
-
-    sa = SECURITY_ATTRIBUTES()
-    sa.nLength = ctypes.sizeof(SECURITY_ATTRIBUTES)
-    sa.lpSecurityDescriptor = sd_ptr
-    sa.bInheritHandle = False
-
-    log(f"IPC server listening on {PIPE_NAME}")
-    try:
-        while True:
-            pipe = kernel32.CreateNamedPipeW(
-                PIPE_NAME,
-                PIPE_ACCESS_DUPLEX,
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-                8,
-                65536,
-                65536,
-                0,
-                ctypes.byref(sa),
-            )
-            if not pipe or pipe == INVALID_HANDLE_VALUE:
-                log(f"WARN CreateNamedPipeW failed err={ctypes.get_last_error()}")
-                time.sleep(1.0)
-                continue
-            try:
-                connected = kernel32.ConnectNamedPipe(pipe, None)
-                if not connected and ctypes.get_last_error() != ERROR_PIPE_CONNECTED:
-                    continue
-                buf = ctypes.create_string_buffer(4096)
-                read_n = wintypes.DWORD(0)
-                if kernel32.ReadFile(pipe, buf, 4096, ctypes.byref(read_n), None) and read_n.value > 0:
-                    req = buf.raw[:read_n.value].decode("utf-8", errors="ignore").strip()
-                    try:
-                        resp = engine.handle_command(req)
-                    except Exception as e:
-                        log(f"ERROR handling IPC cmd {req!r}: {e}")
-                        resp = {"ok": False, "error": str(e)}
-                    payload = (json.dumps(resp) + "\n").encode("utf-8")
-                    written = wintypes.DWORD(0)
-                    kernel32.WriteFile(pipe, payload, len(payload), ctypes.byref(written), None)
-                    kernel32.FlushFileBuffers(pipe)
-                kernel32.DisconnectNamedPipe(pipe)
-            except Exception as e:
-                log(f"WARN IPC loop error: {e}")
-            finally:
-                kernel32.CloseHandle(pipe)
-    finally:
-        kernel32.LocalFree(sd_ptr)
+    gme_pipe.PipeServer(engine.handle_command, log, name=PIPE_NAME).serve_forever()
 
 
 # ---------------------------------------------------------------------------

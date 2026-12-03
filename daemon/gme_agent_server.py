@@ -17,7 +17,6 @@ Security guardrails:
 from __future__ import annotations
 
 import copy
-import ctypes
 from datetime import datetime, timedelta
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -401,60 +400,16 @@ def _constant_time_equals(a: str, b: str) -> bool:
 
 
 def send_named_pipe_command(command: str, timeout_ms: int = 2500) -> Optional[Dict[str, Any]]:
-    """Send a single-line command to \\\\.\\pipe\\LegionGamingMode_v2 and parse JSON response."""
+    """Send a single-line command to \\\\.\\pipe\\LegionGamingMode_v2 and parse JSON response.
+
+    Retries while the pipe is busy until `timeout_ms`, opens it at Identification level and only talks to
+    a server owned by SYSTEM / Administrators / this user in this logon session (see gme_pipe)."""
     if os.name != "nt" or os.environ.get("GME_SKIP_PIPE", "").strip() in ("1", "true", "yes"):
         return None
     try:
-        from ctypes import wintypes
+        import gme_pipe
 
-        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        k32.WaitNamedPipeW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD]
-        k32.WaitNamedPipeW.restype = wintypes.BOOL
-        k32.CreateFileW.argtypes = [
-            wintypes.LPCWSTR,
-            wintypes.DWORD,
-            wintypes.DWORD,
-            ctypes.c_void_p,
-            wintypes.DWORD,
-            wintypes.DWORD,
-            wintypes.HANDLE,
-        ]
-        k32.CreateFileW.restype = wintypes.HANDLE
-        k32.WriteFile.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
-        k32.WriteFile.restype = wintypes.BOOL
-        k32.ReadFile.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
-        k32.ReadFile.restype = wintypes.BOOL
-        k32.CloseHandle.argtypes = [wintypes.HANDLE]
-        k32.CloseHandle.restype = wintypes.BOOL
-
-        GENERIC_READ_WRITE = 0xC0000000
-        OPEN_EXISTING = 3
-        INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
-
-        if not k32.WaitNamedPipeW(PIPE_NAME, min(timeout_ms, 800)):
-            # Pipe may still accept immediate CreateFileW if instance is waiting; try once
-            pass
-        h = k32.CreateFileW(PIPE_NAME, GENERIC_READ_WRITE, 0, None, OPEN_EXISTING, 0, None)
-        if not h or h == INVALID_HANDLE_VALUE:
-            return None
-        try:
-            req_bytes = (command.strip() + "\n").encode("utf-8")
-            written = wintypes.DWORD(0)
-            if not k32.WriteFile(h, req_bytes, len(req_bytes), ctypes.byref(written), None):
-                return None
-            chunks: List[bytes] = []
-            buf = ctypes.create_string_buffer(65536)
-            read_n = wintypes.DWORD(0)
-            while k32.ReadFile(h, buf, 65536, ctypes.byref(read_n), None) and read_n.value > 0:
-                chunks.append(buf.raw[: read_n.value])
-                if len(chunks) > 128:
-                    break
-            raw = b"".join(chunks).decode("utf-8", errors="replace").strip()
-            if not raw:
-                return None
-            return json.loads(raw)
-        finally:
-            k32.CloseHandle(h)
+        return gme_pipe.request(command, timeout_ms=timeout_ms, name=PIPE_NAME)
     except Exception:
         return None
 

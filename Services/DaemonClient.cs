@@ -2,7 +2,9 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using GameModeExtremeWin.Models;
@@ -313,27 +315,61 @@ public static class DaemonClient
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
     private static readonly JsonSerializerOptions JsonOpts = new() { PropertyNameCaseInsensitive = true };
 
+    // How long a reply may take beyond the connect timeout (lockdown transitions take seconds).
+    private const int ReplyGraceMs = 30000;
+    private static readonly SecurityIdentifier SidSystem = new(WellKnownSidType.LocalSystemSid, null);
+    private static readonly SecurityIdentifier SidAdministrators = new(WellKnownSidType.BuiltinAdministratorsSid, null);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetNamedPipeServerSessionId(SafePipeHandle pipe, out uint serverSessionId);
+
     public static async Task<(bool Ok, string RawJson, string Error)> SendCommandAsync(string command, int timeoutMs = 2500)
     {
-        return await Task.Run(() =>
+        return await Task.Run(async () =>
         {
             try
             {
-                using var client = new NamedPipeClientStream(".", PipeName, PipeDirection.InOut, PipeOptions.None);
-                client.Connect(timeoutMs);
+                // Identification level: the server can see who is calling but can never impersonate us.
+                using var client = new NamedPipeClientStream(".", PipeName, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
+                await client.ConnectAsync(timeoutMs).ConfigureAwait(false);
+                var untrusted = VerifyServer(client);
+                if (untrusted != null) return (false, "", untrusted);
+
+                using var cts = new CancellationTokenSource(timeoutMs + ReplyGraceMs);
                 var req = Utf8NoBom.GetBytes(command + "\n");
-                client.Write(req, 0, req.Length);
-                client.Flush();
+                await client.WriteAsync(req, cts.Token).ConfigureAwait(false);
+                await client.FlushAsync(cts.Token).ConfigureAwait(false);
 
                 using var ms = new MemoryStream();
                 var buf = new byte[4096];
                 int n;
-                while ((n = client.Read(buf, 0, buf.Length)) > 0)
+                while ((n = await client.ReadAsync(buf, cts.Token).ConfigureAwait(false)) > 0)
                     ms.Write(buf, 0, n);
                 return (true, Utf8NoBom.GetString(ms.ToArray()).Trim(), "");
             }
+            catch (OperationCanceledException) { return (false, "", "The daemon did not reply in time."); }
             catch (Exception ex) { return (false, "", ex.Message); }
         });
+    }
+
+    /// <summary>
+    /// Null when the pipe belongs to the real daemon: owned by SYSTEM, Administrators (the elevated
+    /// daemon) or this user, and served from this logon session. Otherwise the reason it is refused,
+    /// so a pipe squatted by another account is treated as "daemon offline".
+    /// </summary>
+    private static string? VerifyServer(NamedPipeClientStream client)
+    {
+        var owner = client.GetAccessControl().GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+        using var me = WindowsIdentity.GetCurrent();
+        if (owner == null || !(owner.Equals(SidSystem) || owner.Equals(SidAdministrators) || (me.User != null && owner.Equals(me.User))))
+            return $"Refusing pipe owned by untrusted account {owner?.Value ?? "?"}.";
+        if (!GetNamedPipeServerSessionId(client.SafePipeHandle, out var serverSession))
+            return $"Could not read the pipe server's session (error {Marshal.GetLastWin32Error()}).";
+        using var self = Process.GetCurrentProcess();
+        if (serverSession != (uint)self.SessionId)
+            return $"Refusing pipe served from logon session {serverSession}.";
+        return null;
     }
 
     public static async Task<DaemonStatusDto?> GetStatusAsync()

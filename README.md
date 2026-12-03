@@ -236,6 +236,7 @@ game-mode-extreme/
 │   ├── gaming_audio_helper.ps1     # COM IMMDeviceEnumerator / IPolicyConfig multi-role audio helper
 │   ├── gme_config_patch.py         # Field-level config.json updates shared by every writer (no stale whole-file saves)
 │   ├── gme_paths.py                # Trusted install-dir / System32 paths for everything the daemon executes
+│   ├── gme_pipe.py                 # Named pipe server/client: interactive-user ACL, server checks, concurrent clients
 │   ├── gme_safe_io.py              # Junction/symlink-safe writes into the user-owned config & state folders
 │   ├── gme_win32.py                # Shared Win32 ctypes bindings (one typed prototype per function)
 │   └── gaming-mode.ps1 / .cmd      # Zero-UAC Named Pipe CLI wrapper
