@@ -167,6 +167,7 @@ def _inverses(fx_called, exes):
         "touchpad_prior": lambda fx: fx.called("hw.set_llt_feature", "touchpad-lock", "off"),
         "ecore_pinned_pids": lambda fx: any(c[0] == "hw.pin_pids_to_mask" and c[1][1] == 0xFF for c in fx.calls),
         "display_switched_external": lambda fx: fx.called("set_display_extend", {"paths": ["saved-layout"]}),
+        "display_change_attempted": lambda fx: fx.called("set_display_extend", {"paths": ["saved-layout"]}),
         "audio_switched_headphones": lambda fx: fx.called("restore_audio_endpoints"),
         "hex_stopped": task(r"\Hex-Elevated"),
         "apollo_stopped": lambda fx: fx.called("start_service", "ApolloService"),
@@ -196,7 +197,7 @@ NO_INVERSE = {
 
 CHANGE_SUFFIXES = ("_stopped", "_set", "_applied", "_locked", "_written", "_prior")
 CHANGE_KEYS = ("exit_node", "prior_power_mode", "ecore_pinned_pids", "display_switched_external",
-               "audio_switched_headphones")
+               "display_change_attempted", "audio_switched_headphones")
 
 
 # Snapshot entries that match the pattern but only describe the session (the change itself is prior_power_mode).
@@ -490,6 +491,98 @@ class TickTransitionTests(_TickTestBase):
         self.fx.calls.clear()
         self.tick(1.0)
         self.assertNotIn("set_display_external_only", self.fx.names(), "guard runs at most every 4 s")
+
+
+class DisplayRestoreTests(_TickTestBase):
+    """The display restore follows the attempt, not the post-switch check (COR-9)."""
+
+    def start_heavy(self):
+        self.fx.displays = [EXTERNAL, INTERNAL]
+        self.run_games("heavy.exe")
+        self.tick()
+        self.tick(2.0)
+        self.assertEqual(self.state(), "lockdown")
+        return self.eng.state["snapshot"]
+
+    def end_session(self):
+        self.run_games()
+        self.tick(1.0)
+        self.tick(20.0)
+        self.assertEqual(self.state(), "off")
+
+    def test_unconfirmed_switch_is_still_restored(self):
+        self.fx.display_switch_confirmed = False
+        snap = self.start_heavy()
+        self.assertTrue(snap["display_change_attempted"])
+        self.assertFalse(snap["display_switched_external"])
+        self.fx.calls.clear()
+        self.end_session()
+        self.assertTrue(self.fx.called("set_display_extend", {"paths": ["saved-layout"]}))
+
+    def test_unchanged_layout_is_not_reapplied(self):
+        self.fx.display_switch_confirmed = False
+        self.start_heavy()
+        self.fx.display_layout_unchanged = True
+        self.fx.calls.clear()
+        self.end_session()
+        self.assertTrue(self.fx.called("display_layout_matches"))
+        self.assertNotIn("set_display_extend", self.fx.names())
+
+    def test_attempt_is_persisted_before_the_switch(self):
+        seen = {}
+        real = self.fx.set_display_external_only
+
+        def spy():
+            seen.update(self.persisted()["snapshot"])
+            return real()
+
+        self.fx.set_display_external_only = spy
+        self.start_heavy()
+        self.assertTrue(seen["display_change_attempted"])
+        self.assertEqual(seen["prior_display_ccd"], {"paths": ["saved-layout"]})
+
+    def test_late_switch_is_adopted_and_guarded(self):
+        self.fx.display_switch_confirmed = False
+        self.start_heavy()
+        self.fx.displays = [EXTERNAL]  # the asynchronous switch landed after the check
+        self.tick(5.0)
+        self.assertTrue(self.eng.state["snapshot"]["display_switched_external"])
+        self.fx.displays = [EXTERNAL, INTERNAL]
+        self.fx.calls.clear()
+        self.tick(5.0)
+        self.assertIn("set_display_external_only", self.fx.names())
+
+    def test_unconfirmed_switch_does_not_start_the_guard(self):
+        self.fx.display_switch_confirmed = False
+        self.start_heavy()
+        self.fx.calls.clear()
+        self.tick(5.0)
+        self.tick(5.0)
+        self.assertNotIn("set_display_external_only", self.fx.names())
+
+    def test_snapshot_from_an_older_version_is_restored(self):
+        snap = {"display_switched_external": True, "prior_display_ccd": {"paths": ["old"]}}
+        restored, failed = w.restore_from_snapshot(snap, self.eng.cfg, fx=self.fx)
+        self.assertEqual(failed, [])
+        self.assertTrue(self.fx.called("set_display_extend", {"paths": ["old"]}))
+        self.assertFalse(snap.get("display_switched_external"))
+
+
+class WaitForDisplaysTests(unittest.TestCase):
+    def test_polls_until_the_change_lands(self):
+        seq = iter([[EXTERNAL, INTERNAL], [EXTERNAL, INTERNAL], [EXTERNAL]])
+        with (mock.patch.object(w, "query_active_displays", lambda: next(seq)),
+              mock.patch.object(w.time, "sleep", lambda s: None)):
+            after = w._wait_for_displays(lambda ds: not any(d["is_internal"] for d in ds), timeout_sec=60)
+        self.assertEqual(after, [EXTERNAL])
+
+    def test_gives_up_after_the_timeout(self):
+        clock = iter(range(0, 100))
+        with (mock.patch.object(w, "query_active_displays", lambda: [EXTERNAL, INTERNAL]),
+              mock.patch.object(w.time, "sleep", lambda s: None),
+              mock.patch.object(w.time, "monotonic", lambda: float(next(clock)))):
+            after = w._wait_for_displays(lambda ds: False, timeout_sec=3.0)
+        self.assertEqual(after, [EXTERNAL, INTERNAL])
 
 
 class LoadOrRecoverStateTests(_EngineTestBase):

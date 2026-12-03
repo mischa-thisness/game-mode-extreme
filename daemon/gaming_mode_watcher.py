@@ -1105,6 +1105,27 @@ def capture_display_config_snapshot() -> dict:
     }
 
 
+def display_layout_matches(saved_ccd: dict) -> bool:
+    """True only when the active CCD paths are byte-for-byte the ones in saved_ccd (nothing to restore).
+    Any doubt (no snapshot, query failure, a different path set) answers False, so the restore runs."""
+    if not saved_ccd or not saved_ccd.get("paths_b64"):
+        return False
+    cur = capture_display_config_snapshot()
+    return (bool(cur) and cur.get("num_paths") == saved_ccd.get("num_paths")
+            and cur.get("paths_b64") == saved_ccd.get("paths_b64"))
+
+
+def _wait_for_displays(done, timeout_sec: float = 3.0, interval_sec: float = 0.25) -> list:
+    """Polls query_active_displays() until done(displays) is true or timeout_sec passes; returns the last
+    result. A topology change can land after a fixed short sleep (DisplaySwitch.exe is asynchronous)."""
+    deadline = time.monotonic() + timeout_sec
+    while True:
+        time.sleep(interval_sec)
+        after = query_active_displays()
+        if done(after) or time.monotonic() >= deadline:
+            return after
+
+
 def _build_single_external_ccd():
     """
     Builds a clean compacted 1-path + 2-mode CCD payload keeping ONLY the primary external
@@ -1175,6 +1196,9 @@ def set_display_external_only() -> bool:
     built-in laptop panel and any idle virtual displays (e.g. SudoMaker Virtual Display)
     at the Win32 CCD / WDDM VidPN level (zero DWM composition / zero GPU scanout waste).
     """
+    def _isolated(ds):
+        return any(d["is_external"] for d in ds) and not any(d["is_internal"] or d["is_virtual"] for d in ds)
+
     built = _build_single_external_ccd()
     if built:
         c_path, c_nm, c_modes, _op, _onp, _om, _onm, ext_disp = built
@@ -1183,8 +1207,7 @@ def set_display_external_only() -> bool:
             SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES
         )
         if rc_iso == 0:
-            time.sleep(0.8)
-            after = query_active_displays()
+            after = _wait_for_displays(_isolated, timeout_sec=2.0)
             ext_active = any(d["is_external"] for d in after)
             others_active = any(d["is_internal"] or d["is_virtual"] for d in after)
             log(f"Display isolate {ext_disp.get('name', 'PG32UCDP')} -> ext={ext_active}, others={others_active}, rc={rc_iso}")
@@ -1197,8 +1220,8 @@ def set_display_external_only() -> bool:
     if rc != 0:
         log(f"WARN SetDisplayConfig(EXTERNAL) rc={rc}, trying DisplaySwitch /external")
         run_hidden([gme_paths.DISPLAYSWITCH_EXE, "/external"], timeout=10)
-    time.sleep(0.8)
-    after = query_active_displays()
+    after = _wait_for_displays(
+        lambda ds: any(d["is_external"] for d in ds) and not any(d["is_internal"] for d in ds), timeout_sec=3.0)
     ext_active = any(d["is_external"] for d in after)
     int_active = any(d["is_internal"] for d in after)
     log(f"Display switch EXTERNAL -> ext_active={ext_active}, int_active={int_active}, rc={rc}")
@@ -1763,6 +1786,7 @@ class Effects:
     # Displays and the Apollo streaming guard
     query_active_displays = _effect("query_active_displays")
     capture_display_config_snapshot = _effect("capture_display_config_snapshot")
+    display_layout_matches = _effect("display_layout_matches")
     set_display_external_only = _effect("set_display_external_only")
     set_display_extend = _effect("set_display_extend")
     validate_display_isolation = _effect("validate_display_isolation")
@@ -2207,8 +2231,19 @@ def restore_from_snapshot(snap: dict, cfg: dict, *, nvml=None, persist=None, aft
     # 1. Restore Dual/Multi Display Layout & Prior Audio Endpoints FIRST (before BeamWin/WarpKM start).
     #    set_display_extend falls back to SDC_TOPOLOGY_EXTEND when the saved CCD paths no longer apply
     #    (adapter LUIDs change across reboots).
-    step(("display_switched_external", "prior_display_ccd"), "displays",
-         lambda: fx.set_display_extend(snap.get("prior_display_ccd")) or True)
+    #    Keyed on the attempt, not on the post-switch check, so a switch that finished late is undone too;
+    #    a layout that never changed (byte-identical CCD paths) is left alone.
+    if snap.get("display_switched_external") and not snap.get("display_change_attempted"):
+        snap["display_change_attempted"] = True  # snapshot written by an older version
+
+    def _restore_displays():
+        prior = snap.get("prior_display_ccd")
+        if prior and fx.display_layout_matches(prior):
+            return "displays(unchanged)"
+        return fx.set_display_extend(prior) or True
+
+    step(("display_change_attempted", "display_switched_external", "prior_display_ccd"), "displays",
+         _restore_displays)
 
     def _restore_audio():
         prior_audio = snap.get("prior_audio")
@@ -2942,6 +2977,7 @@ class GamingModeEngine:
             "exit_node": exit_node,
             "apollo_streaming_guard": apollo_streaming,
             "apollo_guard_reason": apollo_reason,
+            "display_change_attempted": False,
             "display_switched_external": False,
             "prior_display_ccd": {},
             "audio_switched_headphones": False,
@@ -3044,7 +3080,12 @@ class GamingModeEngine:
             if apollo_streaming:
                 log(f"Display guard: skipping display switch ({apollo_reason})")
             elif has_ext and has_non_ext:
+                # Recorded before the switch and independently of its verification: a slow or asynchronous
+                # change (DisplaySwitch.exe) can land after set_display_external_only() gave up checking,
+                # and the exit must still put the saved layout back.
                 rec["prior_display_ccd"] = self.fx.capture_display_config_snapshot()
+                rec["display_change_attempted"] = True
+                self._save_state()
                 rec["display_switched_external"] = self.fx.set_display_external_only()
                 self._save_state()
             else:
@@ -3980,7 +4021,18 @@ class GamingModeEngine:
                 # Active-Lockdown Display Isolation Guard:
                 # If exclusive-fullscreen exit (e.g. 3DMark/DX12) or a GPU driver reset wakes the
                 # built-in OLED mid-session, automatically re-isolate PG32UCDP within 4s.
-                if snap.get("display_switched_external") and (now - self.last_display_guard_ts) >= 4.0:
+                if (snap.get("display_change_attempted") and not snap.get("display_switched_external")
+                        and (now - self.last_display_guard_ts) >= 4.0):
+                    # The entry switch was not confirmed in time; adopt it once it has landed so the guard
+                    # below protects the rest of the session.
+                    self.last_display_guard_ts = now
+                    cur_disp = self.fx.query_active_displays()
+                    if (any(d["is_external"] for d in cur_disp)
+                            and not any(d["is_internal"] or d["is_virtual"] for d in cur_disp)):
+                        snap["display_switched_external"] = True
+                        self._save_state()
+                        log("Display isolation confirmed after entry; isolation guard active")
+                elif snap.get("display_switched_external") and (now - self.last_display_guard_ts) >= 4.0:
                     self.last_display_guard_ts = now
                     cur_disp = self.fx.query_active_displays()
                     if any(d["is_external"] for d in cur_disp) and any(d["is_internal"] or d["is_virtual"] for d in cur_disp):

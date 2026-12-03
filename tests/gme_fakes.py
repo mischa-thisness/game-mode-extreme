@@ -156,6 +156,8 @@ class RecordingEffects:
         self.services = set()
         self.tasks = set()
         self.displays = []
+        self.display_switch_confirmed = True  # what set_display_external_only() reports
+        self.display_layout_unchanged = False  # what display_layout_matches() reports
         self.apollo_streaming = False
         self.audio = {"ok": False}
         self.power = "balance"
@@ -262,8 +264,12 @@ class RecordingEffects:
         return {"paths": ["saved-layout"]}
 
     @_recorded
+    def display_layout_matches(self, saved_ccd):
+        return self.display_layout_unchanged
+
+    @_recorded
     def set_display_external_only(self):
-        return True
+        return self.display_switch_confirmed
 
     @_recorded
     def set_display_extend(self, saved_ccd=None):
