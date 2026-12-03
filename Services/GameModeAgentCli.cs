@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -261,11 +262,11 @@ public static class GameModeAgentCli
         }
         catch
         {
-            return ServerProof.Unreachable;
+            return ServerProof.Unreachable; // nothing sent but the nonce, so the fallback is safe
         }
         try
         {
-            string proof = (JsonNode.Parse(body) as JsonObject)?["proof"]?.GetValue<string>() ?? "";
+            string proof = JsonString((JsonNode.Parse(body) as JsonObject)?["proof"]) ?? "";
             byte[] expected = Encoding.ASCII.GetBytes(Convert.ToHexString(
                 HMACSHA256.HashData(Encoding.UTF8.GetBytes(token), Encoding.UTF8.GetBytes("gme-server-proof:" + nonce))).ToLowerInvariant());
             return CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(proof), expected) ? ServerProof.Ok : ServerProof.Mismatch;
@@ -284,16 +285,98 @@ public static class GameModeAgentCli
             Console.Error.WriteLine($"GameModeExtreme --mcp: {message}");
     }
 
+    /// <summary>JSON-RPC error for a request that reached the daemon without an answer (twin of
+    /// RESULT_UNKNOWN_CODE in mcp/game_mode_extreme_mcp.py).</summary>
+    private const int ResultUnknownCode = -32001;
+
+    // Connecting is the only step that proves the daemon is down; keep it short so a missing listener costs
+    // well under a second (Windows retries a refused loopback SYN for about 2 s).
+    private static readonly TimeSpan ConnectTimeoutLoopback = TimeSpan.FromMilliseconds(500);
+    private static readonly TimeSpan ConnectTimeoutRemote = TimeSpan.FromSeconds(5);
+    // Waiting for the answer: long enough for the daemon's own 12 s pipe/engine timeouts, longer for mode changes.
+    private static readonly TimeSpan ReadTimeoutDefault = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan ReadTimeoutMode = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan ReadTimeoutModeSync = TimeSpan.FromSeconds(120);
+    // After the daemon was unreachable, go straight to the fallback for this long before trying HTTP again.
+    private static readonly TimeSpan HttpRetryAfter = TimeSpan.FromSeconds(30);
+
+    /// <summary>No connection could be made, so nothing was sent: the offline fallback is safe.</summary>
+    private sealed class DaemonUnreachableException : Exception
+    {
+        public DaemonUnreachableException(string message, Exception? inner) : base(message, inner) { }
+    }
+
+    private static bool IsDaemonUnreachable(Exception? ex)
+    {
+        for (; ex != null; ex = ex.InnerException)
+            if (ex is DaemonUnreachableException) return true;
+        return false;
+    }
+
+    private static bool IsLoopbackHost(string host)
+    {
+        string h = host.Trim('[', ']').TrimEnd('.');
+        if (h.Equals("localhost", StringComparison.OrdinalIgnoreCase)) return true;
+        return IPAddress.TryParse(h, out var ip) && IPAddress.IsLoopback(ip);
+    }
+
+    /// <summary>
+    /// No redirects (an impostor could bounce the proof request to the real server) and no proxy (it would
+    /// receive loopback requests, Bearer token included). Connects through a callback with a short timeout
+    /// that marks a failed connect as <see cref="DaemonUnreachableException"/>: only then was nothing sent.
+    /// </summary>
+    private static HttpClient CreateProxyHttpClient()
+    {
+        var handler = new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            UseProxy = false,
+            ConnectCallback = async (ctx, ct) =>
+            {
+                using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                connectCts.CancelAfter(IsLoopbackHost(ctx.DnsEndPoint.Host) ? ConnectTimeoutLoopback : ConnectTimeoutRemote);
+                var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+                try
+                {
+                    await socket.ConnectAsync(ctx.DnsEndPoint, connectCts.Token).ConfigureAwait(false);
+                    return new NetworkStream(socket, ownsSocket: true);
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested)
+                {
+                    socket.Dispose();
+                    throw new DaemonUnreachableException($"cannot connect to {ctx.DnsEndPoint.Host}:{ctx.DnsEndPoint.Port}: {ex.Message}", ex);
+                }
+                catch
+                {
+                    socket.Dispose();
+                    throw;
+                }
+            }
+        };
+        // Per-request deadlines (ReadTimeoutFor) instead of one client-wide timeout.
+        return new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+    }
+
+    /// <summary>Mode changes wait on the engine (a synchronous Full Lockdown takes tens of seconds).</summary>
+    private static TimeSpan ReadTimeoutFor(JsonObject req)
+    {
+        if (JsonString(req["method"]) != "tools/call" || req["params"] is not JsonObject p) return ReadTimeoutDefault;
+        if (JsonString(p["name"]) != "gme_mode") return ReadTimeoutDefault;
+        bool sync = p["arguments"] is JsonObject a && a["sync"] is JsonValue v && v.TryGetValue<bool>(out bool b) && b;
+        return sync ? ReadTimeoutModeSync : ReadTimeoutMode;
+    }
+
+    /// <summary>A JSON string value, or null for anything else (number, object, missing): never throws.</summary>
+    private static string? JsonString(JsonNode? node) =>
+        node is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
+
     private static async Task<int> RunStdioMcpAsync()
     {
         string baseUrl = ResolveMcpBaseUrl();
 
-        // No redirects (an impostor could bounce the proof request to the real server) and no proxy (it
-        // would receive loopback requests, Bearer token included).
-        using var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false })
-        {
-            Timeout = TimeSpan.FromSeconds(12)
-        };
+        using var http = CreateProxyHttpClient();
+        // Circuit breaker: after the daemon was unreachable, skip the connect attempt until this time.
+        DateTime httpSkipUntil = DateTime.MinValue;
 
         using var stdin = new StreamReader(Console.OpenStandardInput(), Utf8NoBom);
         using var stdout = new StreamWriter(Console.OpenStandardOutput(), Utf8NoBom) { AutoFlush = true };
@@ -332,6 +415,10 @@ public static class GameModeAgentCli
                     useHttp = false;
                     WarnOnce($"not sending the API token to {baseUrl}: use https:// or a loopback address.");
                 }
+                else if (DateTime.UtcNow < httpSkipUntil)
+                {
+                    useHttp = false; // the daemon was unreachable a moment ago: straight to the fallback
+                }
                 else
                 {
                     var proof = await CheckServerProofAsync(http, baseUrl, token).ConfigureAwait(false);
@@ -342,13 +429,17 @@ public static class GameModeAgentCli
                     else
                     {
                         useHttp = false; // daemon offline or an impostor on the port: Named Pipe / offline fallback
-                        if (proof == ServerProof.Mismatch)
+                        if (proof == ServerProof.Unreachable)
+                            httpSkipUntil = DateTime.UtcNow + HttpRetryAfter;
+                        else
                             WarnOnce($"the server at {baseUrl} could not prove it holds the API token; not sending it there and using the local fallback instead.");
                     }
                 }
             }
             if (useHttp)
             {
+                var idNode = req["id"]?.DeepClone();
+                TimeSpan readTimeout = ReadTimeoutFor(req);
                 try
                 {
                     using var post = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/mcp")
@@ -357,35 +448,55 @@ public static class GameModeAgentCli
                     };
                     if (authToken != null)
                         post.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", authToken);
-                    using var resp = await http.SendAsync(post).ConfigureAwait(false);
+                    using var readCts = new CancellationTokenSource(readTimeout);
+                    using var resp = await http.SendAsync(post, readCts.Token).ConfigureAwait(false);
+                    string respText = (await resp.Content.ReadAsStringAsync(readCts.Token).ConfigureAwait(false)).Trim();
+                    httpSkipUntil = DateTime.MinValue;
+                    proxied = true;
                     if (resp.StatusCode == HttpStatusCode.Accepted)
                     {
-                        proxied = true;
+                        // notification acknowledged, nothing to write
+                    }
+                    else if (resp.IsSuccessStatusCode)
+                    {
+                        if (!string.IsNullOrEmpty(respText))
+                            await stdout.WriteLineAsync(respText).ConfigureAwait(false);
                     }
                     else
                     {
-                        string respText = (await resp.Content.ReadAsStringAsync().ConfigureAwait(false)).Trim();
-                        if (resp.IsSuccessStatusCode)
+                        // Any other HTTP answer came from the daemon itself (auth, kill switch, a server error
+                        // after a partial write): surface it and never retry through the fallback.
+                        JsonObject? errBody = null;
+                        try { errBody = JsonNode.Parse(respText) as JsonObject; } catch (JsonException) { }
+                        if (errBody != null && errBody.ContainsKey("jsonrpc"))
                         {
-                            if (!string.IsNullOrEmpty(respText))
-                                await stdout.WriteLineAsync(respText).ConfigureAwait(false);
-                            proxied = true;
+                            await stdout.WriteLineAsync(respText).ConfigureAwait(false);
                         }
-                        else if (resp.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.ServiceUnavailable)
+                        else if (idNode != null)
                         {
-                            var idNode = req["id"]?.DeepClone();
-                            if (idNode != null)
-                            {
-                                var wrapped = JsonRpcError(idNode, -32000 - (int)resp.StatusCode, $"MCP server HTTP {(int)resp.StatusCode}: {respText}");
-                                await stdout.WriteLineAsync(wrapped.ToJsonString(CompactJson)).ConfigureAwait(false);
-                            }
-                            proxied = true;
+                            var wrapped = JsonRpcError(idNode, -32000 - (int)resp.StatusCode, $"MCP server HTTP {(int)resp.StatusCode}: {respText}");
+                            await stdout.WriteLineAsync(wrapped.ToJsonString(CompactJson)).ConfigureAwait(false);
                         }
                     }
                 }
-                catch
+                catch (Exception ex) when (IsDaemonUnreachable(ex))
                 {
-                    // Daemon HTTP server unavailable; fall back to Named Pipe IPC + direct config/session handling
+                    // Nothing was sent: fall back to Named Pipe IPC + direct config/session handling.
+                    httpSkipUntil = DateTime.UtcNow + HttpRetryAfter;
+                }
+                catch (Exception ex)
+                {
+                    // The request went out and the daemon may have applied it: never replay it through the
+                    // fallback (a profile or policy write would be applied twice).
+                    proxied = true;
+                    if (idNode != null)
+                    {
+                        string reason = ex is OperationCanceledException ? $"no answer within {readTimeout.TotalSeconds:0} s" : ex.Message;
+                        var unknown = JsonRpcError(idNode, ResultUnknownCode,
+                            "daemon busy, result unknown: the request reached the Game Mode Extreme daemon but no answer arrived, "
+                            + $"so it may or may not have been applied. Check gme_status before retrying. ({reason})");
+                        await stdout.WriteLineAsync(unknown.ToJsonString(CompactJson)).ConfigureAwait(false);
+                    }
                 }
             }
 

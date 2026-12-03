@@ -13,6 +13,8 @@ Override the port or host for clients via `GME_MCP_PORT`, `GME_MCP_HOST` and `GM
 
 **Authentication:** every route except `/.well-known/agent.json`, `/openapi.json` and `/api/v1/auth/proof` requires `Authorization: Bearer <token>`, also on loopback. The daemon generates the per-user token on its first start into `%USERPROFILE%\.config\gaming-mode\agent_token` (owner-only file). Both stdio servers read it themselves; `GME_MCP_TOKEN` overrides it for clients. Before sending it they ask the server to prove it knows the token (`GET /api/v1/auth/proof?nonce=...` must return `HMAC-SHA256(token, "gme-server-proof:" + nonce)`), so an impostor on the port never receives it, and they never send it over plain `http://` to a non-loopback address. Without a token they skip HTTP and use the Named Pipe / offline fallback.
 
+**Stdio proxy transport:** both stdio servers use the offline fallback only when they could not connect to the daemon (nothing was sent). After that they go straight to the fallback for 30 s before trying HTTP again, and a connect attempt to a loopback address gives up after 0.5 s. Once a request has been sent it is never replayed through the fallback: if no answer arrives in time (30 s; `gme_mode` 60 s, with `sync: true` 120 s) the client gets JSON-RPC error `-32001` ("daemon busy, result unknown"; the change may or may not have been applied, so check `gme_status` before retrying), and any other HTTP error from the daemon is returned as a JSON-RPC error instead of being retried offline.
+
 ---
 
 ## 1-Step MCP Client Setup

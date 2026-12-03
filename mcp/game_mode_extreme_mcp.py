@@ -35,9 +35,7 @@ import sys
 import tempfile
 import time
 from typing import Any, Dict, List, Optional, Tuple
-import urllib.error
 import urllib.parse
-import urllib.request
 
 # Locate sibling daemon/ module (repo checkout) or the installed copy (%ProgramFiles%\GameModeExtreme)
 _THIS_FILE = Path(__file__).resolve()
@@ -110,30 +108,107 @@ def token_allowed_for(base_url: str) -> bool:
 
 PROOF_OK, PROOF_UNREACHABLE, PROOF_MISMATCH = "ok", "unreachable", "mismatch"
 
+# proxy_to_embedded_mcp status when the request reached the daemon but no answer came back: it may or may
+# not have been applied, so it must never be replayed through the offline fallback.
+PROXY_RESULT_UNKNOWN = -1
+RESULT_UNKNOWN_CODE = -32001
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
-        return None  # a 3xx is surfaced as HTTPError instead of being followed
+# Connecting is the only step that proves the daemon is down; keep it short so a missing listener costs
+# well under a second (Windows retries a refused loopback SYN for about 2 s).
+CONNECT_TIMEOUT_LOOPBACK_SEC = 0.5
+CONNECT_TIMEOUT_REMOTE_SEC = 5.0
+# Waiting for the answer: long enough for the daemon's own 12 s pipe/engine timeouts, longer for mode changes.
+READ_TIMEOUT_DEFAULT_SEC = 30.0
+READ_TIMEOUT_MODE_SEC = 60.0
+READ_TIMEOUT_MODE_SYNC_SEC = 120.0
+PROOF_TIMEOUT_SEC = 5.0
+# After the daemon was unreachable, go straight to the fallback for this long before trying HTTP again.
+HTTP_RETRY_AFTER_SEC = 30.0
+
+_http_skip_until: Dict[str, float] = {}
 
 
-# No system/env proxy either: urllib only bypasses proxies for dotless names, so a configured proxy would
-# otherwise receive loopback requests, Bearer token included.
-_NO_REDIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+class DaemonUnreachable(Exception):
+    """No connection could be made, so nothing was sent: the offline fallback is safe."""
 
 
-def check_server_proof(base_url: str, token: str, timeout: float = 5.0) -> str:
+def _connect_timeout(host: str) -> float:
+    h = (host or "").rstrip(".").lower()
+    if h == "localhost":
+        return CONNECT_TIMEOUT_LOOPBACK_SEC
+    try:
+        return CONNECT_TIMEOUT_LOOPBACK_SEC if ipaddress.ip_address(h).is_loopback else CONNECT_TIMEOUT_REMOTE_SEC
+    except ValueError:
+        return CONNECT_TIMEOUT_REMOTE_SEC
+
+
+def http_exchange(
+    base_url: str,
+    method: str,
+    path: str,
+    body: Optional[bytes],
+    headers: Dict[str, str],
+    read_timeout: float,
+) -> Tuple[int, str]:
+    """One request on a fresh connection. Raises DaemonUnreachable when the connection (TCP, and TLS for
+    https) fails, i.e. before any byte of the request was sent; any later failure propagates as is.
+
+    http.client follows no redirects (an impostor could otherwise bounce the proof nonce to the real server)
+    and uses no system/env proxy (it would receive loopback requests, Bearer token included)."""
+    try:
+        parsed = urllib.parse.urlsplit(base_url)
+        host, port = parsed.hostname or "", parsed.port
+    except ValueError as e:
+        raise DaemonUnreachable(f"invalid URL {base_url!r}: {e}") from e
+    if parsed.scheme not in ("http", "https") or not host:
+        raise DaemonUnreachable(f"invalid URL {base_url!r}")
+    conn_cls = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
+    conn = conn_cls(host, port, timeout=_connect_timeout(host))
+    try:
+        try:
+            conn.connect()
+        except OSError as e:  # refused, connect timeout, TLS handshake failure
+            raise DaemonUnreachable(str(e) or type(e).__name__) from e
+        if conn.sock is not None:
+            conn.sock.settimeout(read_timeout)
+        conn.request(method, parsed.path.rstrip("/") + path, body=body, headers=headers)
+        resp = conn.getresponse()
+        return resp.status, resp.read().decode("utf-8", errors="replace")
+    finally:
+        conn.close()
+
+
+def read_timeout_for(raw_line: str) -> float:
+    """Mode changes wait on the engine (a synchronous Full Lockdown takes tens of seconds)."""
+    try:
+        req = json.loads(raw_line)
+    except ValueError:
+        return READ_TIMEOUT_DEFAULT_SEC
+    if not isinstance(req, dict) or req.get("method") != "tools/call":
+        return READ_TIMEOUT_DEFAULT_SEC
+    params = req.get("params")
+    if not isinstance(params, dict) or params.get("name") != "gme_mode":
+        return READ_TIMEOUT_DEFAULT_SEC
+    args = params.get("arguments")
+    return READ_TIMEOUT_MODE_SYNC_SEC if isinstance(args, dict) and args.get("sync") else READ_TIMEOUT_MODE_SEC
+
+
+def check_server_proof(base_url: str, token: str, timeout: float = PROOF_TIMEOUT_SEC) -> str:
     """Ask the server for HMAC(token, nonce) before the token is sent, so a process squatting on the port
     while the daemon is down never receives it. Returns PROOF_OK, PROOF_UNREACHABLE or PROOF_MISMATCH."""
     nonce = secrets.token_hex(16)
-    req = urllib.request.Request(f"{base_url}{core.TOKEN_PROOF_ROUTE}?nonce={nonce}", headers={"Accept": "application/json"})
     try:
-        # No redirects: an impostor could otherwise bounce the nonce to the real server and pass on its proof.
-        with _NO_REDIRECT_OPENER.open(req, timeout=timeout) as resp:
-            body = json.loads(resp.read().decode("utf-8", errors="replace"))
-    except urllib.error.HTTPError:
-        return PROOF_MISMATCH  # something answers, but it cannot prove it knows the token
+        status, text = http_exchange(
+            base_url, "GET", f"{core.TOKEN_PROOF_ROUTE}?nonce={nonce}", None, {"Accept": "application/json"}, timeout
+        )
     except Exception:
-        return PROOF_UNREACHABLE
+        return PROOF_UNREACHABLE  # nothing sent but the nonce, so the fallback is safe
+    if not 200 <= status < 300:
+        return PROOF_MISMATCH  # something answers (a redirect included), but it cannot prove it knows the token
+    try:
+        body = json.loads(text)
+    except ValueError:
+        return PROOF_MISMATCH
     proof = body.get("proof") if isinstance(body, dict) else None
     if isinstance(proof, str) and hmac.compare_digest(proof.encode("ascii", "replace"), core.server_proof(token, nonce).encode("ascii")):
         return PROOF_OK
@@ -141,6 +216,8 @@ def check_server_proof(base_url: str, token: str, timeout: float = 5.0) -> str:
 
 
 def proxy_to_embedded_mcp(raw_line: str) -> Optional[Tuple[int, str]]:
+    """(status, body) from the daemon; (PROXY_RESULT_UNKNOWN, reason) when the request was sent but no
+    answer arrived; None only when nothing was sent and the offline fallback may handle the line."""
     if os.environ.get("GME_SKIP_PROXY", "").strip() in ("1", "true", "yes"):
         return None
     base_url = _mcp_base_url()
@@ -153,8 +230,12 @@ def proxy_to_embedded_mcp(raw_line: str) -> Optional[Tuple[int, str]]:
     if not token_allowed_for(base_url):
         _warn_once(f"not sending the API token to {base_url}: use https:// or a loopback address.")
         return None
+    # Circuit breaker: the daemon was unreachable a moment ago, so skip the connect attempt for a while.
+    if time.monotonic() < _http_skip_until.get(base_url, 0.0):
+        return None
     proof = check_server_proof(base_url, token)
     if proof == PROOF_UNREACHABLE:
+        _http_skip_until[base_url] = time.monotonic() + HTTP_RETRY_AFTER_SEC
         return None  # daemon offline: Named Pipe / offline fallback
     if proof == PROOF_MISMATCH:
         _warn_once(
@@ -163,23 +244,63 @@ def proxy_to_embedded_mcp(raw_line: str) -> Optional[Tuple[int, str]]:
         )
         return None
     headers["Authorization"] = f"Bearer {token}"
-    req = urllib.request.Request(
-        f"{base_url}/mcp",
-        data=raw_line.encode("utf-8"),
-        headers=headers,
-        method="POST",
-    )
+    read_timeout = read_timeout_for(raw_line)
     try:
-        with _NO_REDIRECT_OPENER.open(req, timeout=12.0) as resp:
-            return resp.status, resp.read().decode("utf-8", errors="replace")
-    except urllib.error.HTTPError as e:
-        body = e.read().decode("utf-8", errors="replace")
-        # Surface explicit server policy/auth/kill-switch errors instead of bypassing them
-        if e.code in (400, 401, 403, 503):
-            return e.code, body
+        status, body = http_exchange(base_url, "POST", "/mcp", raw_line.encode("utf-8"), headers, read_timeout)
+    except DaemonUnreachable:
+        _http_skip_until[base_url] = time.monotonic() + HTTP_RETRY_AFTER_SEC
+        return None  # nothing was sent: the fallback cannot apply anything twice
+    except Exception as e:
+        # The request went out; the daemon may have applied it. Never replay it through the fallback.
+        reason = "timed out" if isinstance(e, TimeoutError) else (str(e) or type(e).__name__)
+        return PROXY_RESULT_UNKNOWN, f"no answer from {base_url}/mcp within {read_timeout:g} s ({reason})"
+    _http_skip_until.pop(base_url, None)
+    return status, body
+
+
+def render_proxied_response(raw_line: str, status: int, body: str) -> Optional[str]:
+    """The JSON-RPC line to write for a proxied request, or None when nothing is owed (202, notifications)."""
+    try:
+        parsed_req = json.loads(raw_line)
+    except ValueError:
+        parsed_req = None
+    rid = parsed_req.get("id") if isinstance(parsed_req, dict) else None
+    is_request = isinstance(parsed_req, dict) and "id" in parsed_req
+    if status == PROXY_RESULT_UNKNOWN:
+        if not is_request:
+            return None
+        return json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": rid,
+                "error": {
+                    "code": RESULT_UNKNOWN_CODE,
+                    "message": "daemon busy, result unknown: the request reached the Game Mode Extreme daemon but "
+                    "no answer arrived, so it may or may not have been applied. Check gme_status before retrying.",
+                    "data": {"error": "daemon_busy_result_unknown", "detail": body},
+                },
+            },
+            ensure_ascii=False,
+        )
+    if status == 202 or not body.strip():
         return None
-    except Exception:
+    if 200 <= status < 300:
+        return body.strip()
+    # Any other HTTP answer came from the daemon itself (auth, kill switch, a server error after a partial
+    # write): surface it and never retry through the fallback.
+    try:
+        err_body = json.loads(body)
+    except ValueError:
+        err_body = {"error": body}
+    if isinstance(err_body, dict) and "jsonrpc" in err_body:
+        return body.strip()
+    if not is_request:
         return None
+    msg = err_body.get("error", f"HTTP {status}") if isinstance(err_body, dict) else str(err_body)
+    return json.dumps(
+        {"jsonrpc": "2.0", "id": rid, "error": {"code": -32000 - status, "message": str(msg), "data": err_body}},
+        ensure_ascii=False,
+    )
 
 
 # HTTP clients must send the per-user token; the printed config never contains the secret itself.
@@ -231,32 +352,10 @@ def serve_stdio() -> int:
 
         proxied = proxy_to_embedded_mcp(line)
         if proxied is not None:
-            status, body = proxied
-            if status == 202 or not body.strip():
-                continue
-            if status in (401, 403, 503):
-                # Wrap non-JSON-RPC HTTP security errors into valid JSON-RPC error response
-                try:
-                    parsed_req = json.loads(line)
-                    rid = parsed_req.get("id") if isinstance(parsed_req, dict) else None
-                except Exception:
-                    rid = None
-                try:
-                    err_body = json.loads(body)
-                except Exception:
-                    err_body = {"error": body}
-                if isinstance(err_body, dict) and "jsonrpc" in err_body:
-                    sys.stdout.write(body.strip() + "\n")
-                else:
-                    msg = err_body.get("error", f"HTTP {status}") if isinstance(err_body, dict) else str(err_body)
-                    sys.stdout.write(
-                        json.dumps({"jsonrpc": "2.0", "id": rid, "error": {"code": -32000 - status, "message": msg, "data": err_body}})
-                        + "\n"
-                    )
+            out = render_proxied_response(line, *proxied)
+            if out is not None:
+                sys.stdout.write(out + "\n")
                 sys.stdout.flush()
-                continue
-            sys.stdout.write(body.strip() + "\n")
-            sys.stdout.flush()
             continue
 
         try:
