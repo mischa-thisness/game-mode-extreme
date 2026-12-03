@@ -761,6 +761,49 @@ class HardwareLimitTests(_EngineTestBase):
         self.assertIn("nvml.reset_memory_lock", self.fx.names())
 
 
+class SessionRestoreFlagTests(_EngineTestBase):
+    """COR-24: the exit honours the restore_* switches the session started with, not the global ones now."""
+
+    def setUp(self):
+        super().setUp()
+        self.busy_machine()
+
+    def enter_and_exit(self, change_config=None, **enter_kwargs):
+        eng = self.engine()
+        eng._enter_lockdown(["exe:game.exe"], source="manual", **enter_kwargs)
+        self.session_power = self.fx.power
+        if change_config:
+            change_config(eng.cfg)
+        self.fx.calls.clear()
+        self.assertEqual(eng._exit_lockdown("test"), [])
+        return eng
+
+    def test_light_multitask_restores_power_even_when_the_global_switch_is_off(self):
+        self.configure(actions={"restore_power_mode": False, "power_mode": "performance"})
+        self.fx.power = "quiet"
+        self.enter_and_exit(force_light_multitask=True)
+        self.assertEqual(self.session_power, "balance")
+        self.assertEqual(self.fx.power, "quiet")
+
+    def test_a_profile_override_keeps_its_power_mode(self):
+        self.configure(profiles={"exe:game.exe": {"name": "Game", "actions": {"restore_power_mode": False}}})
+        self.enter_and_exit()
+        self.assertEqual(self.session_power, "extreme")
+        self.assertNotIn("set_power_mode", self.fx.names())
+
+    def test_a_config_change_during_the_session_does_not_change_the_restore(self):
+        def flip(cfg):
+            cfg["actions"]["restore_all_on_exit"] = False
+            cfg["actions"]["restore_power_mode"] = False
+        self.enter_and_exit(change_config=flip)
+        self.assertTrue(self.fx.called("set_power_mode", "balance"))
+        self.assertTrue(any(c[0] in ("start_service", "launch_unelevated") for c in self.fx.calls))
+
+    def test_old_snapshots_fall_back_to_the_global_switches(self):
+        self.assertEqual(w.session_restore_flags({}, {"actions": {"restore_power_mode": False}}),
+                         {"restore_all_on_exit": True, "restore_power_mode": False})
+
+
 class ControlCenterKillTests(_EngineTestBase):
     """COR-6: a full lockdown closes the Control Center window but never an agent's `--mcp` stdio server."""
 

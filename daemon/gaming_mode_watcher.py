@@ -2104,6 +2104,20 @@ BOOT_RECOVERY_ATTEMPTS = 3
 BOOT_RECOVERY_RETRY_DELAY_SEC = 10.0
 
 
+RESTORE_FLAG_KEYS = ("restore_all_on_exit", "restore_power_mode")
+
+
+def session_restore_flags(snap: dict, cfg: dict) -> dict:
+    """The restore_* switches for undoing `snap`: the session's effective values recorded at entry
+    (snapshot "restore_flags": global actions with the per-game profile or Light Multitask applied), so a
+    profile override is honoured and a config reloaded mid-session does not change what is undone.
+    Snapshots written before these were recorded fall back to the current global actions."""
+    act = (cfg or {}).get("actions", {}) or {}
+    recorded = (snap or {}).get("restore_flags")
+    recorded = recorded if isinstance(recorded, dict) else {}
+    return {k: bool(recorded[k]) if k in recorded else bool(act.get(k, True)) for k in RESTORE_FLAG_KEYS}
+
+
 def restore_from_snapshot(snap: dict, cfg: dict, *, nvml=None, persist=None, after_reboot: bool = False,
                           fx: Effects = None) -> tuple:
     """Undoes everything recorded in a lockdown snapshot. Returns (restored_labels, failed_labels).
@@ -2116,8 +2130,8 @@ def restore_from_snapshot(snap: dict, cfg: dict, *, nvml=None, persist=None, aft
     Every machine call goes through `fx` (default: DEFAULT_EFFECTS).
     """
     fx = fx or DEFAULT_EFFECTS
-    act = (cfg or {}).get("actions", {}) or {}
-    restore_apps = bool(act.get("restore_all_on_exit", True)) and not after_reboot
+    act = session_restore_flags(snap, cfg)
+    restore_apps = act["restore_all_on_exit"] and not after_reboot
     save = persist or (lambda: None)
     restored = []
     failed = []
@@ -2213,7 +2227,7 @@ def restore_from_snapshot(snap: dict, cfg: dict, *, nvml=None, persist=None, aft
     # 2. Power Mode
     def _restore_power():
         prior_power = snap.get("prior_power_mode", "")
-        if act.get("restore_power_mode", True) and prior_power != fx.get_power_mode():
+        if act["restore_power_mode"] and prior_power != fx.get_power_mode():
             fx.set_power_mode(prior_power)
             # set_power_mode reports nothing; read it back so an unready Legion Toolkit is retried.
             if fx.get_power_mode() != prior_power:
@@ -2909,6 +2923,8 @@ class GamingModeEngine:
             "multitask_mode": is_multitask,
             # Tier of every game in the session as it started (see _session_has_lockdown_game).
             "session_tiers": _candidate_tiers(resolved),
+            # The session's effective restore_* switches, used at exit (see session_restore_flags).
+            "restore_flags": {k: bool(act.get(k, True)) for k in RESTORE_FLAG_KEYS},
             "prior_power_mode": prior_power,
             "power_mode_applied": "",
             "exit_node": exit_node,
