@@ -134,6 +134,30 @@ class HelperScriptTests(unittest.TestCase):
         # Exactly one top-level in-memory compile remains: the fallback inside the function.
         self.assertEqual(self.SRC.count("Add-Type -TypeDefinition $src\n"), 1)
 
+    def test_propvariant_has_the_native_size(self):
+        # COR-21: GetValue copies and PropVariantClear zeroes a full 24-byte PROPVARIANT on x64.
+        for src in (self.SRC, (REPO / "Services" / "DaemonClient.cs").read_text(encoding="utf-8")):
+            decl = src[:src.index("struct PropVariant")].rsplit("[StructLayout", 1)[1]
+            self.assertIn("Size = 24", decl)
+
+    @unittest.skipUnless(shutil.which("powershell.exe"), "Windows PowerShell not available")
+    def test_compiled_propvariant_is_24_bytes(self):
+        start = self.SRC.index('$GamingAudioCtlSource = @"')
+        end = self.SRC.index('\n"@', start) + 3
+        script = self.SRC[start:end] + (
+            "\n$ErrorActionPreference = 'Stop'\n"
+            "Add-Type -TypeDefinition $GamingAudioCtlSource\n"
+            "$t = [GamingAudioCtl].GetNestedType('PropVariant', [Reflection.BindingFlags]'NonPublic')\n"
+            "[Runtime.InteropServices.Marshal]::SizeOf([Activator]::CreateInstance($t))\n"
+        )
+        # A script file, not -Command -: stdin is read line by line and would split the here-string.
+        ps1 = Path(_TMP.name) / "propvariant_size.ps1"
+        ps1.write_text(script, encoding="utf-8-sig")
+        r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                            "-File", str(ps1)], capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip().splitlines()[-1], "24", r.stdout + r.stderr)
+
 
 
 @unittest.skipUnless(shutil.which("powershell.exe"), "Windows PowerShell not available")

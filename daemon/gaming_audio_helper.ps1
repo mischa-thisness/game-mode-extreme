@@ -67,7 +67,8 @@ public static class GamingAudioCtl
         public PropertyKey(Guid g, uint p) { fmtid = g; pid = p; }
     }
 
-    [StructLayout(LayoutKind.Explicit)]
+    // Native PROPVARIANT is 24 bytes on x64 (16 on x86): GetValue copies and PropVariantClear zeroes all of it.
+    [StructLayout(LayoutKind.Explicit, Size = 24)]
     private struct PropVariant
     {
         [FieldOffset(0)] public ushort vt;
