@@ -588,7 +588,8 @@ public static class GameModeAgentCli
 
     private static async Task<(bool Ok, JsonNode Payload)> ExecuteFallbackToolAsync(string name, JsonObject args)
     {
-        var cfg = GamingModeConfig.Load();
+        // An unreadable config.json is shown as the defaults; tools that edit it refuse until it is fixed.
+        bool cfgReadable = GamingModeConfig.TryLoad(out var cfg, out var cfgError);
 
         if (name == "gme_status")
         {
@@ -604,6 +605,7 @@ public static class GameModeAgentCli
                 detected_games = st?.ActiveGames ?? new List<string>(),
                 bypassed_games = st?.BypassedGames ?? new List<string>(),
                 watcher = new { running = st != null, transport = st != null ? "named_pipe" : "native_offline", pid = st?.DaemonPid ?? 0, uptime_sec = st?.UptimeSec ?? 0 },
+                config_error = cfgReadable ? "" : $"config.json cannot be read: {cfgError}",
                 safety_guardrails = new
                 {
                     agent_mcp_enabled = cfg.Agent.AgentMcpEnabled,
@@ -646,6 +648,8 @@ public static class GameModeAgentCli
 
         if (name == "gme_profiles")
         {
+            if (!cfgReadable)
+                return (false, JsonSerializer.SerializeToNode(new { ok = false, error = "config_unreadable", message = $"config.json cannot be read ({cfgError}); fix it, it is left untouched" }, CompactJson)!);
             // Saves below write only the profile that changed into config.json as it is on disk now, so other
             // settings (kill switch, OC opt-in, profiles written by the daemon meanwhile) are never reverted.
             var baseline = cfg.Clone();

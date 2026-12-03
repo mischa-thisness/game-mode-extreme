@@ -35,6 +35,8 @@ public partial class MainWindow : Window
     private GamingModeConfig _cfgBase = new();
     private GamingModeConfig _cfgBound = new();
     private (DateTime WriteUtc, long Length)? _cfgStamp;
+    // Set while config.json cannot be parsed: the window then shows defaults and saves nothing until the file is fixed.
+    private string? _cfgLoadError;
     private bool _suppressSave;
     private bool _suppressProfUi;
     private int _activeNav;
@@ -51,11 +53,12 @@ public partial class MainWindow : Window
     {
         _previewMode = previewMode;
         InitializeComponent();
-        _cfg = GamingModeConfig.Load();
+        if (!GamingModeConfig.TryLoad(out _cfg, out var loadError)) _cfgLoadError = loadError ?? "unknown error";
         _cfgBase = _cfg.Clone();
         _cfgStamp = GamingModeConfig.FileStamp();
         BuildAppToggleCards();
         BindConfigToUi();
+        if (_cfgLoadError != null) ShowConfigLoadError();
         SelectNavIndex(0);
         Activated += (_, _) => ReloadConfigIfChangedOnDisk();
 
@@ -312,6 +315,7 @@ public partial class MainWindow : Window
     /// <summary>Takes over a config just read from or written to disk and shows it.</summary>
     private void AdoptConfig(GamingModeConfig fresh)
     {
+        _cfgLoadError = null;
         _cfg = fresh;
         _cfgBase = fresh.Clone();
         _cfgStamp = GamingModeConfig.FileStamp();
@@ -323,9 +327,33 @@ public partial class MainWindow : Window
     private void ReloadConfigIfChangedOnDisk()
     {
         if (_suppressSave || GamingModeConfig.FileStamp() == _cfgStamp) return;
-        // Edits that could not be saved yet (for example while config.json was unreadable) are not discarded.
+        if (_cfgLoadError != null)
+        {
+            // The window showed defaults and saved nothing; take over the file as soon as it parses again.
+            if (GamingModeConfig.TryLoad(out var fixedCfg, out var stillBroken))
+            {
+                _cfgLoadError = null;
+                AdoptConfig(fixedCfg);
+                FooterSyncDot.Fill = (System.Windows.Media.Brush)FindResource("GreenBrush");
+                FooterSyncText.Text = "config.json loaded again; saving is back on";
+            }
+            else
+            {
+                _cfgStamp = GamingModeConfig.FileStamp();
+                _cfgLoadError = stillBroken ?? "unknown error";
+                ShowConfigLoadError();
+            }
+            return;
+        }
+        // Edits that could not be saved yet are not discarded.
         if (ConfigPatch.Diff(_cfgBase.ToJsonObject(), _cfg.ToJsonObject()).Count > 0) return;
         if (GamingModeConfig.TryLoad(out var fresh, out _)) AdoptConfig(fresh);
+    }
+
+    private void ShowConfigLoadError()
+    {
+        FooterSyncDot.Fill = (System.Windows.Media.Brush)FindResource("DangerBrush");
+        FooterSyncText.Text = $"config.json cannot be read ({_cfgLoadError}). Showing defaults; nothing is saved until you fix the file.";
     }
 
     private void UpdateSliderLabels()
@@ -450,6 +478,13 @@ public partial class MainWindow : Window
     private async Task SaveAndSyncAsync()
     {
         if (_suppressSave) return;
+        if (_cfgLoadError != null)
+        {
+            // The controls show defaults, not the user's settings: writing them (even field by field) would mix
+            // defaults into the file. Wait until config.json parses again (picked up on window activation).
+            ShowConfigLoadError();
+            return;
+        }
         try
         {
             // Field patch: only settings the user changed in this window (controls that differ from what was
