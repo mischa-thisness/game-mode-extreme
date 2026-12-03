@@ -188,6 +188,18 @@ class RecordingEffects:
     def snapshot_processes(self):
         return copy.deepcopy(self.procs)
 
+    def control_center_pids(self, procs):
+        """Like the real one: GameModeExtreme.exe processes whose "cmdline" (default: no arguments) does not
+        start a console tool such as --mcp."""
+        out = set()
+        for pid, info in procs.items():
+            if info["name"] != "gamemodeextreme.exe":
+                continue
+            args = (info.get("cmdline") or "GameModeExtreme.exe").lower().split()[1:]
+            if not any(a in ("--mcp", "--mcp-config", "--help", "-h", "--export-icon", "--render-preview") for a in args):
+                out.add(pid)
+        return out
+
     @_recorded
     def kill_process_tree_by_names(self, root_names, procs, graceful_close=False, wait_sec=2.0):
         self._drop_procs(root_names)

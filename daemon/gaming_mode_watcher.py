@@ -659,6 +659,69 @@ def get_process_path(pid: int) -> str:
         kernel32.CloseHandle(h)
 
 
+_PROCESS_COMMAND_LINE_INFORMATION = 60  # PROCESSINFOCLASS, Windows 8.1 and later
+
+
+def get_process_command_line(pid: int) -> "str | None":
+    """The command line `pid` was started with, or None when it cannot be read."""
+    if pid <= 4:
+        return None
+    h = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not h:
+        return None
+    try:
+        size = wintypes.ULONG(0)
+        win32.ntdll.NtQueryInformationProcess(h, _PROCESS_COMMAND_LINE_INFORMATION, None, 0, ctypes.byref(size))
+        if not size.value or size.value > 1 << 20:
+            return None
+        buf = ctypes.create_string_buffer(size.value)
+        status = win32.ntdll.NtQueryInformationProcess(
+            h, _PROCESS_COMMAND_LINE_INFORMATION, buf, size.value, ctypes.byref(size)
+        )
+        if status < 0:
+            return None
+        us = win32.UNICODE_STRING.from_buffer(buf)
+        if not us.Buffer or not us.Length:
+            return ""
+        return ctypes.wstring_at(us.Buffer, us.Length // 2)
+    finally:
+        kernel32.CloseHandle(h)
+
+
+# GameModeExtreme.exe arguments that run a console tool (the stdio MCP server agents stay connected to, the
+# client-config printer, icon export, preview render) instead of the Control Center window.
+GME_NON_UI_ARGS = frozenset({"--mcp", "--mcp-config", "--help", "-h", "--export-icon", "--render-preview"})
+
+
+def _command_line_args(cmdline: str) -> list:
+    """The arguments after the program name, split on white space (quotes removed)."""
+    s = cmdline.strip()
+    if s.startswith('"'):
+        end = s.find('"', 1)
+        rest = s[end + 1:] if end >= 0 else ""
+    else:
+        parts = s.split(None, 1)
+        rest = parts[1] if len(parts) > 1 else ""
+    return [t.strip('"') for t in rest.split()]
+
+
+def is_control_center_command_line(cmdline: "str | None") -> bool:
+    """True when a GameModeExtreme.exe command line starts the Control Center window. An unreadable
+    command line counts as not the Control Center, so a process that might be an agent's MCP server is
+    never killed."""
+    if cmdline is None:
+        return False
+    return not any(a.lower() in GME_NON_UI_ARGS for a in _command_line_args(cmdline))
+
+
+def control_center_pids(procs: dict) -> set:
+    """PIDs of running Control Center windows (GameModeExtreme.exe without a console-tool argument)."""
+    return {
+        pid for pid in pids_by_name(procs, {"gamemodeextreme.exe"})
+        if is_control_center_command_line(get_process_command_line(pid))
+    }
+
+
 def collect_descendants(procs: dict, root_pids: set) -> set:
     children_map = {}
     for pid, info in procs.items():
@@ -1686,6 +1749,7 @@ class Effects:
     stop_chrome_gracefully = _effect("stop_chrome_gracefully")
     launch_unelevated = _effect("launch_unelevated")
     enum_windows_for_pids = _effect("enum_windows_for_pids")
+    control_center_pids = _effect("control_center_pids")
     detect_active_games_detailed = _effect("detect_active_games_detailed")
 
     # Windows services and scheduled tasks
@@ -2977,8 +3041,11 @@ class GamingModeEngine:
             rec["pixelwin_stopped"] = self.fx.stop_scheduled_task_and_exes(r"\PixelWin-Tray", {"pixelwin.exe"}, procs)
             self._save_state()
 
-        if not is_multitask and pids_by_name(procs, {"gamemodeextreme.exe"}):
-            self.fx.run_hidden([gme_paths.TASKKILL_EXE, "/F", "/IM", "GameModeExtreme.exe"], timeout=5)
+        if not is_multitask:
+            # Only the Control Center window: `GameModeExtreme.exe --mcp` stdio servers run from the same
+            # image and agents stay connected to them through the session.
+            for ui_pid in sorted(self.fx.control_center_pids(procs)):
+                self.fx.run_hidden([gme_paths.TASKKILL_EXE, "/F", "/PID", str(ui_pid)], timeout=5)
 
         if act.get("stop_beam", True):
             rec["beam_stopped"] = self.fx.stop_scheduled_task_and_exes(r"\BeamWin-Tray", {"beamwin.exe"}, procs)

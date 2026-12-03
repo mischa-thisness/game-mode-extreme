@@ -46,6 +46,10 @@ class PROCESSENTRY32W(ctypes.Structure):
     ]
 
 
+class UNICODE_STRING(ctypes.Structure):
+    _fields_ = [("Length", wintypes.USHORT), ("MaximumLength", wintypes.USHORT), ("Buffer", ctypes.c_void_p)]
+
+
 WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
 # --- kernel32 -----------------------------------------------------------------------------------------
@@ -86,3 +90,7 @@ ntdll.NtQuerySystemInformation.argtypes = [wintypes.INT, ctypes.c_void_p, wintyp
 ntdll.NtQuerySystemInformation.restype = ctypes.c_long
 ntdll.NtSetSystemInformation.argtypes = [wintypes.INT, ctypes.c_void_p, wintypes.ULONG]
 ntdll.NtSetSystemInformation.restype = ctypes.c_long
+ntdll.NtQueryInformationProcess.argtypes = [
+    wintypes.HANDLE, wintypes.INT, ctypes.c_void_p, wintypes.ULONG, ctypes.POINTER(wintypes.ULONG),
+]
+ntdll.NtQueryInformationProcess.restype = ctypes.c_long

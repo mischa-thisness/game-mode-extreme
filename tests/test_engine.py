@@ -730,5 +730,47 @@ class HardwareLimitTests(_EngineTestBase):
         self.assertIn("nvml.reset_memory_lock", self.fx.names())
 
 
+class ControlCenterKillTests(_EngineTestBase):
+    """COR-6: a full lockdown closes the Control Center window but never an agent's `--mcp` stdio server."""
+
+    def setUp(self):
+        super().setUp()
+        self.busy_machine()
+        self.fx.procs[900] = {"name": "gamemodeextreme.exe", "ppid": 4, "cmdline": '"GameModeExtreme.exe"'}
+        self.fx.procs[904] = {"name": "gamemodeextreme.exe", "ppid": 4, "cmdline": '"GameModeExtreme.exe" --mcp'}
+        self.eng = self.engine()
+
+    def taskkills(self):
+        return [c[1][0] for c in self.fx.calls if c[0] == "run_hidden" and c[1] and "taskkill" in str(c[1][0][0]).lower()]
+
+    def test_full_lockdown_kills_only_the_window(self):
+        self.eng._enter_lockdown(["exe:game.exe"], source="manual")
+        kills = self.taskkills()
+        self.assertIn([w.gme_paths.TASKKILL_EXE, "/F", "/PID", "900"], kills)
+        self.assertFalse(any("904" in k or "GameModeExtreme.exe" in k for k in kills), kills)
+
+    def test_light_multitask_kills_nothing(self):
+        self.eng._enter_lockdown(["exe:game.exe"], source="manual", force_light_multitask=True)
+        self.assertEqual(self.taskkills(), [])
+
+    def test_command_line_rules(self):
+        ui = w.is_control_center_command_line
+        self.assertTrue(ui(r'"C:\Program Files\GameModeExtreme\GameModeExtreme.exe"'))
+        self.assertTrue(ui("GameModeExtreme.exe"))
+        for args in ("--mcp", "--MCP", "--mcp-config http", "--help", "-h", "--export-icon x.ico",
+                     "--render-preview out.png"):
+            with self.subTest(args=args):
+                self.assertFalse(ui(rf'"C:\Apps\GameModeExtreme.exe" {args}'))
+                self.assertFalse(ui(f"GameModeExtreme.exe {args}"))
+        self.assertFalse(ui(None), "an unreadable command line must not be killed")
+
+    def test_command_line_of_this_process_can_be_read(self):
+        # Read-only Win32 query on the test runner itself.
+        cmd = w.get_process_command_line(os.getpid())
+        self.assertTrue(cmd)
+        self.assertIn("python", cmd.lower())
+        self.assertIsNone(w.get_process_command_line(0))
+
+
 if __name__ == "__main__":
     unittest.main()
