@@ -288,7 +288,12 @@ public static class GameModeAgentCli
     {
         string baseUrl = ResolveMcpBaseUrl();
 
-        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(12) };
+        // No redirects (an impostor could bounce the proof request to the real server) and no proxy (it
+        // would receive loopback requests, Bearer token included).
+        using var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false })
+        {
+            Timeout = TimeSpan.FromSeconds(12)
+        };
 
         using var stdin = new StreamReader(Console.OpenStandardInput(), Utf8NoBom);
         using var stdout = new StreamWriter(Console.OpenStandardOutput(), Utf8NoBom) { AutoFlush = true };
@@ -313,14 +318,18 @@ public static class GameModeAgentCli
 
             // Fast path: proxy to live daemon embedded HTTP MCP (:18440/mcp)
             bool proxied = false;
-            bool useHttp = true;
+            // A real server always has a token and only serves plain HTTP on loopback. Without a token, or
+            // for a plain-HTTP network URL, whatever answers is not the daemon: never let it feed results.
+            bool useHttp = false;
             // Read the token per request: the daemon creates the file on its first start.
             string token = ResolveClientToken();
             string? authToken = null;
             if (!string.IsNullOrEmpty(token))
             {
+                useHttp = true;
                 if (!TokenAllowedFor(baseUrl))
                 {
+                    useHttp = false;
                     WarnOnce($"not sending the API token to {baseUrl}: use https:// or a loopback address.");
                 }
                 else

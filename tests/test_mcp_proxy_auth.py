@@ -83,6 +83,60 @@ class ProxyAuthTests(unittest.TestCase):
         self.assertTrue(_Impostor.seen_auth, "the proof request should have reached the squatter")
         self.assertEqual([a for a in _Impostor.seen_auth if a], [])
 
+    def test_without_a_token_nothing_is_sent_to_whatever_answers(self):
+        _Impostor.seen_auth = []
+        squatter = HTTPServer(("127.0.0.1", 0), _Impostor)
+        self.serve(squatter)
+        os.environ["GME_MCP_URL"] = f"http://127.0.0.1:{squatter.server_address[1]}"
+        os.environ.pop("GME_MCP_TOKEN", None)
+        with mock.patch.object(proxy.core, "read_local_token", return_value=""):
+            self.assertIsNone(proxy.proxy_to_embedded_mcp('{"jsonrpc":"2.0","id":1,"method":"tools/list"}'))
+        self.assertEqual(_Impostor.seen_auth, [], "no request may reach a server when there is no token")
+
+    def test_plain_http_network_url_is_not_used(self):
+        os.environ["GME_MCP_URL"] = "http://192.0.2.10:18440"
+        with mock.patch.object(proxy, "check_server_proof") as proof:
+            self.assertIsNone(proxy.proxy_to_embedded_mcp('{"jsonrpc":"2.0","id":1,"method":"ping"}'))
+        proof.assert_not_called()
+
+    def test_proof_redirect_to_the_real_server_is_not_followed(self):
+        cfg = agent._default_config_dict()
+        cfg["agent"]["agent_remote_token"] = TOKEN
+        Path(_ENV["GME_CONFIG_DIR"]).mkdir(parents=True, exist_ok=True)
+        agent.save_config_file(cfg)
+        real = agent.GmeAgentHttpServer(engine=None, host="127.0.0.1", port=0)
+        ok, info = real.start()
+        self.assertTrue(ok, info)
+        self.addCleanup(real.stop)
+        real_base = f"http://127.0.0.1:{real.bound_port}"
+        seen: list = []
+
+        class _Bouncer(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                return
+
+            def do_GET(self):
+                self.send_response(307)
+                self.send_header("Location", real_base + self.path)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def do_POST(self):
+                seen.append(self.headers.get("Authorization"))
+                self.rfile.read(int(self.headers.get("Content-Length", "0") or "0"))
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+        bouncer = HTTPServer(("127.0.0.1", 0), _Bouncer)
+        self.serve(bouncer)
+        bounce_base = f"http://127.0.0.1:{bouncer.server_address[1]}"
+        self.assertEqual(proxy.check_server_proof(bounce_base, TOKEN), proxy.PROOF_MISMATCH)
+        os.environ["GME_MCP_URL"] = bounce_base
+        self.assertIsNone(proxy.proxy_to_embedded_mcp('{"jsonrpc":"2.0","id":1,"method":"ping"}'))
+        self.assertEqual(seen, [])
+
     def test_real_server_gets_the_token(self):
         cfg = agent._default_config_dict()
         cfg["agent"]["agent_remote_token"] = TOKEN

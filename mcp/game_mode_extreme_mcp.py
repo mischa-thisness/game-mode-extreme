@@ -111,13 +111,24 @@ def token_allowed_for(base_url: str) -> bool:
 PROOF_OK, PROOF_UNREACHABLE, PROOF_MISMATCH = "ok", "unreachable", "mismatch"
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
+        return None  # a 3xx is surfaced as HTTPError instead of being followed
+
+
+# No system/env proxy either: urllib only bypasses proxies for dotless names, so a configured proxy would
+# otherwise receive loopback requests, Bearer token included.
+_NO_REDIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+
+
 def check_server_proof(base_url: str, token: str, timeout: float = 5.0) -> str:
     """Ask the server for HMAC(token, nonce) before the token is sent, so a process squatting on the port
     while the daemon is down never receives it. Returns PROOF_OK, PROOF_UNREACHABLE or PROOF_MISMATCH."""
     nonce = secrets.token_hex(16)
     req = urllib.request.Request(f"{base_url}{core.TOKEN_PROOF_ROUTE}?nonce={nonce}", headers={"Accept": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        # No redirects: an impostor could otherwise bounce the nonce to the real server and pass on its proof.
+        with _NO_REDIRECT_OPENER.open(req, timeout=timeout) as resp:
             body = json.loads(resp.read().decode("utf-8", errors="replace"))
     except urllib.error.HTTPError:
         return PROOF_MISMATCH  # something answers, but it cannot prove it knows the token
@@ -135,20 +146,23 @@ def proxy_to_embedded_mcp(raw_line: str) -> Optional[Tuple[int, str]]:
     base_url = _mcp_base_url()
     token = _client_token()
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
-    if token:
-        if not token_allowed_for(base_url):
-            _warn_once(f"not sending the API token to {base_url}: use https:// or a loopback address.")
-        else:
-            proof = check_server_proof(base_url, token)
-            if proof == PROOF_UNREACHABLE:
-                return None  # daemon offline: Named Pipe / offline fallback
-            if proof == PROOF_MISMATCH:
-                _warn_once(
-                    f"the server at {base_url} could not prove it holds the API token; "
-                    "not sending it there and using the local fallback instead."
-                )
-                return None
-            headers["Authorization"] = f"Bearer {token}"
+    # A real server always has a token and only serves plain HTTP on loopback. Without a token, or for a
+    # plain-HTTP network URL, whatever answers is not the daemon: never let it feed results to the agent.
+    if not token:
+        return None
+    if not token_allowed_for(base_url):
+        _warn_once(f"not sending the API token to {base_url}: use https:// or a loopback address.")
+        return None
+    proof = check_server_proof(base_url, token)
+    if proof == PROOF_UNREACHABLE:
+        return None  # daemon offline: Named Pipe / offline fallback
+    if proof == PROOF_MISMATCH:
+        _warn_once(
+            f"the server at {base_url} could not prove it holds the API token; "
+            "not sending it there and using the local fallback instead."
+        )
+        return None
+    headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(
         f"{base_url}/mcp",
         data=raw_line.encode("utf-8"),
@@ -156,7 +170,7 @@ def proxy_to_embedded_mcp(raw_line: str) -> Optional[Tuple[int, str]]:
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=12.0) as resp:
+        with _NO_REDIRECT_OPENER.open(req, timeout=12.0) as resp:
             return resp.status, resp.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", errors="replace")
