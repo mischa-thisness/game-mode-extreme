@@ -13,6 +13,7 @@ import json
 import os
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -569,18 +570,21 @@ class DisplayRestoreTests(_TickTestBase):
 
 
 class WaitForDisplaysTests(unittest.TestCase):
+    # Only the watcher's own reference to the time module is replaced, never the shared module.
+    def fake_time(self):
+        clock = iter(range(0, 100))
+        return types.SimpleNamespace(sleep=lambda s: None, monotonic=lambda: float(next(clock)))
+
     def test_polls_until_the_change_lands(self):
         seq = iter([[EXTERNAL, INTERNAL], [EXTERNAL, INTERNAL], [EXTERNAL]])
         with (mock.patch.object(w, "query_active_displays", lambda: next(seq)),
-              mock.patch.object(w.time, "sleep", lambda s: None)):
+              mock.patch.object(w, "time", self.fake_time())):
             after = w._wait_for_displays(lambda ds: not any(d["is_internal"] for d in ds), timeout_sec=60)
         self.assertEqual(after, [EXTERNAL])
 
     def test_gives_up_after_the_timeout(self):
-        clock = iter(range(0, 100))
         with (mock.patch.object(w, "query_active_displays", lambda: [EXTERNAL, INTERNAL]),
-              mock.patch.object(w.time, "sleep", lambda s: None),
-              mock.patch.object(w.time, "monotonic", lambda: float(next(clock)))):
+              mock.patch.object(w, "time", self.fake_time())):
             after = w._wait_for_displays(lambda ds: False, timeout_sec=3.0)
         self.assertEqual(after, [EXTERNAL, INTERNAL])
 
