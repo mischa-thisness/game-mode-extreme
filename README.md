@@ -135,14 +135,14 @@ For **VS Code** (`.vscode/mcp.json`), use:
 |---|---|---|---|
 | `gme_status` | Yes | No | Active mode (`off`/`full`/`light_multitask`/`bypass`), detected games, active profile, paused apps/services, displays, Apollo guard, watcher health & guardrails |
 | `gme_telemetry` | Yes | No | Live/latest PresentMon ETW FPS, 1%-low, 0.1%-low, GPU busy, flip health, NVML temp/power/clocks/VRAM, hybrid CPU P/E/DPC utilization & triple-fan EC RPM |
-| `gme_mode` | No | No | Switch mode (`engage_full`, `engage_light_multitask`, `bypass`, `disengage`, `reload_watcher`), optionally persisting a profile for `game_key` |
-| `gme_profiles` | No | No | `list`, `get`, `upsert`, or `delete` per-game profiles in `config.json` with schema & hardware bounds validation |
+| `gme_mode` | No | Yes | Switch mode (`engage_full`, `engage_light_multitask`, `bypass`, `disengage`, `reload_watcher`), optionally persisting a profile for `game_key` |
+| `gme_profiles` | No | Yes | `list`, `get`, `upsert`, or `delete` per-game profiles in `config.json` with schema & hardware bounds validation |
 | `gme_classify_game` | Yes | No | Run the real 3-Layer Auto-Classifier on any `exe_path`, `steam_appid`, or `process_name` (`full` / `light_multitask` / `bypass` / `ignore`) |
 | `gme_live_session` | Yes | No | Read active live or historical session performance summaries, frame pacing stats, and post-session bottleneck diagnoses |
 | `gme_health_audit` | Yes | No | Audit Windows Event Log & saved sessions for `nvlddmkm` (Event 13/14/153), Display TDR (4101), and WHEA hardware errors |
-| `gme_services_policy` | No | No | Inspect or update which background apps, tray tools, overlays, displays, audio routes & services pause in Full vs Light Multitask mode |
+| `gme_services_policy` | No | Yes | Inspect or update which background apps, tray tools, overlays, displays, audio routes & services pause in Full vs Light Multitask mode (`restore_all_on_exit` is user-only) |
 | `gme_oc_profile` | No | Yes | Inspect or update NVAPI GPU Core/VRAM offsets, VF voltage cap (mV), and Lenovo EC limits — **gated by `agent_allow_oc: false` default + `confirm: true` + hard ceilings** |
-| `gme_config` | No | No | Read (`agent_remote_token` redacted) or update safe watcher, telemetry, detection & auto-classifier settings |
+| `gme_config` | No | Yes | Read (`agent_remote_token` redacted) or update safe watcher, telemetry, detection & auto-classifier settings (each `game_path_roots` entry must name a folder) |
 
 - **4 Live Resources (`resources/read`):** `gme://status`, `gme://telemetry`, `gme://profiles`, `gme://config` *(secret tokens automatically redacted)*.
 - **3 Built-In Prompts (`prompts/get`):** `tune-game-profile`, `diagnose-frame-pacing`, `audit-session-stability`.
