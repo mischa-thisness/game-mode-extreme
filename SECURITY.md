@@ -2,7 +2,13 @@
 
 ## Architecture & Threat Model
 
-**Game Mode Extreme** is a zero-cloud, local-first Windows 11 system utility. It does not phone home to any proprietary backend (the optional Layer 2 auto-classifier queries only Steam's public unauthenticated `store.steampowered.com/api/appdetails` endpoint and can be disabled via `"fetch_steam_metadata": false`).
+**Game Mode Extreme** is a local-first Windows 11 system utility with no backend of its own. Two features send data off the PC: the Layer 2 auto-classifier queries Steam's public unauthenticated `store.steampowered.com/api/appdetails` endpoint (on by default, disable with `"fetch_steam_metadata": false`), and the user-initiated AI Coach sends a telemetry brief to a cloud AI model (see [AI Coach data flow](#ai-coach-data-flow)).
+
+### AI Coach Data Flow
+- **When:** only when the user clicks *Copy Telemetry Brief & Open Antigravity* or *Run Live AI Analysis (agy CLI)* in the Control Center and answers **Yes** to a confirmation (default **No**) that lists what is sent. *Open Brief File* only opens the local file.
+- **What:** hardware readings (GPU/CPU temperatures, clocks, power, fan speeds, GPU OC and EC power limits), the selected session (game name, profile, duration, FPS/frame-time statistics, driver errors), the power mode and the local diagnosis. No computer name, account name, absolute profile path, config contents or tokens (the brief refers to `%USERPROFILE%\.config\gaming-mode\config.json`, and `agy` is pointed at the brief by its file name).
+- **Where:** *Copy* places the brief on the clipboard and opens Antigravity (Gemini); Windows clipboard history or cloud clipboard sync may keep a copy. *Run agy* passes it to the local `agy` CLI, which sends it to Gemini. A copy is kept as `latest_ai_brief.md` in the state folder until `gaming-mode clear-history` deletes it.
+- **Agent instructions:** the brief asks the model to propose changes for the user to approve and to apply approved ones only through the MCP tools, never by editing `config.json`.
 
 ### Privilege Boundaries
 - **Elevated Background Daemon (`\LegionGamingModeWatcher`):** Runs with `InteractiveToken` + `HighestAvailable` because Win32 `SetDisplayConfig`, Windows services (`WSearch`, `ApolloService`), Kernel ETW PresentMon, Standby RAM purge (`SeProfileSingleProcessPrivilege`), and Lenovo EC WMI require elevation.

@@ -1356,8 +1356,29 @@ public partial class MainWindow : Window
         DrawSparkline(_selectedSession);
     }
 
+    /// <summary>
+    /// The AI Coach sends the telemetry brief to a cloud AI model, so it runs only after the user confirms
+    /// exactly what is sent (default answer: No).
+    /// </summary>
+    private static bool ConfirmAiCoachSend(string destination, bool viaClipboard)
+    {
+        string msg =
+            $"The AI Coach sends a telemetry brief to a cloud AI model ({destination}). It contains:\n\n" +
+            "  • hardware readings: GPU/CPU temperatures, clocks, power, fan speeds, GPU OC and EC power limits\n" +
+            "  • the selected session: game name, profile, duration, FPS and frame-time statistics, driver errors\n" +
+            "  • the power mode and the local diagnosis\n\n" +
+            "It does not contain your computer name, account name, config file contents or tokens.\n" +
+            (viaClipboard
+                ? "\nThe brief is placed on the clipboard; Windows clipboard history or cloud clipboard sync may keep a copy.\n"
+                : "") +
+            "\nA copy is saved locally as latest_ai_brief.md ('gaming-mode clear-history' deletes it).\n\nSend it?";
+        return MessageBox.Show(msg, "AI Coach: send telemetry to a cloud model?", MessageBoxButton.YesNo,
+            MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes;
+    }
+
     private void CopyBriefAndOpenAntigravity_Click(object sender, RoutedEventArgs e)
     {
+        if (!ConfirmAiCoachSend("Antigravity / Gemini", viaClipboard: true)) return;
         var brief = DaemonClient.BuildAntigravityBrief(_cfg, _lastTelemetry, _selectedSession);
         try { Clipboard.SetText(brief); } catch { }
         TxtAiOutput.Text = brief;
@@ -1367,6 +1388,7 @@ public partial class MainWindow : Window
 
     private async void RunAgyAnalysis_Click(object sender, RoutedEventArgs e)
     {
+        if (!ConfirmAiCoachSend("Gemini via the agy CLI", viaClipboard: false)) return;
         BtnRunAgy.IsEnabled = false;
         TxtAiOutput.Text = "Generating telemetry brief & querying Gemini via agy CLI (this takes ~10–25s)...";
         try

@@ -11,7 +11,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2011%20x64-0078D4?style=flat-square)](#quick-start)
 [![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP%20%26%20Stdio-6E56CF?style=flat-square)](#ai-agent--mcp-integration)
-[![Zero Cloud](https://img.shields.io/badge/Cloud-Zero%20Cloud%20Local-16A34A?style=flat-square)](#safety--security-model)
+[![Local-first](https://img.shields.io/badge/Data-Local--first-16A34A?style=flat-square)](#safety--security-model)
 
 **Windows 11 game-only lockdown daemon, Light Multitask Mode, 3-Layer Auto-Classifier, zero-injection PresentMon ETW FPS/latency Flight Recorder, NVAPI VF-curve overclocking, Lenovo EC power/fan control, native Fluent/Mica WPF Control Center, and an embedded Streamable HTTP + stdio MCP / REST v1 / OpenAPI 3.1 / SSE AI agent server.**
 
@@ -379,7 +379,7 @@ After editing the file by hand, run `gaming-mode reload` so the running daemon p
 
 ## Safety & Security Model
 
-- **Zero Cloud & Strict Local Boundary:** All lockdown control, telemetry, Named Pipe IPC, and MCP/REST/SSE traffic stays strictly local (optional Layer 2 metadata fetches only public Steam `appdetails` and can be turned off via `"fetch_steam_metadata": false`).
+- **Local-First, No Backend:** All lockdown control, telemetry, Named Pipe IPC, and MCP/REST/SSE traffic stays local, and there is no Game Mode Extreme server. Two features reach the internet: the Layer 2 classifier fetches public Steam `appdetails` per AppID (on by default; turn off with `"fetch_steam_metadata": false`), and the Control Center's **AI Coach** sends a telemetry brief (hardware readings, the selected session's game name and FPS/frame-time/thermal statistics) to a cloud AI model (Gemini via Antigravity or the `agy` CLI) only when you click it and confirm the dialog that lists what is sent. The brief carries no computer name, account name, config contents or tokens; "Copy Brief" also puts it on the clipboard (clipboard history or cloud clipboard may keep it). See [SECURITY.md](SECURITY.md#ai-coach-data-flow).
 - **Mandatory Token, Host Allow-List & Browser CSRF Defense:** Every endpoint on `:18440` except discovery requires the per-user Bearer token (loopback included), refuses a `Host` header that is not `localhost`, an IP literal or an `agent_allowed_hosts` entry (`421`, DNS-rebinding guard), rejects requests containing an `Origin:` header (`403 browser_origin_forbidden`) and emits `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. See [SECURITY.md](SECURITY.md).
 - **Anti-Escalation & Secret Redaction:** `gme://config`, `gme_config`, and `GET /api/v1/config` automatically redact `agent_remote_token`, and agents cannot change `agent_allow_oc`, which only an administrator can set in `hardware-policy.json`.
 - **Hardware Overclocking & EC Disclaimers:**

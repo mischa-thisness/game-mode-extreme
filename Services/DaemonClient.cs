@@ -504,13 +504,21 @@ public static class DaemonClient
         catch (Exception ex) { return $"Could not read log: {ex.Message}"; }
     }
 
+    /// <summary>Where the brief says the config lives: a profile-relative path, so no account name is sent.</summary>
+    private const string BriefConfigPath = @"%USERPROFILE%\.config\gaming-mode\config.json";
+
+    /// <summary>
+    /// Builds the AI Coach brief (hardware readings, the selected session's statistics, live sensors) and saves
+    /// it to latest_ai_brief.md. The brief goes to a cloud model, so it carries no computer name, account name
+    /// or absolute profile path; the UI asks for consent before sending it (see MainWindow.ConfirmAiCoachSend).
+    /// </summary>
     public static string BuildAntigravityBrief(GamingModeConfig cfg, TelemetrySnapshotDto? live, GameSessionReportDto? session)
     {
         var sb = new StringBuilder();
-        sb.AppendLine($"# Game Mode Extreme v3 — Hardware & Session Telemetry Brief ({Environment.MachineName})");
+        sb.AppendLine("# Game Mode Extreme v3 — Hardware & Session Telemetry Brief");
         sb.AppendLine($"- **Generated:** {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
-        sb.AppendLine($"- **Host:** {Environment.MachineName} · Windows 11");
-        sb.AppendLine($"- **Config Path:** `{GamingModeConfig.ConfigPath}` (reload daemon via `gaming-mode reload`)");
+        sb.AppendLine("- **OS:** Windows 11");
+        sb.AppendLine($"- **Config Path:** `{BriefConfigPath}` (reload daemon via `gaming-mode reload`)");
         sb.AppendLine();
 
         if (session?.Summary != null)
@@ -565,7 +573,7 @@ public static class DaemonClient
         }
 
         sb.AppendLine("## Request for Antigravity / Gemini Performance Coach");
-        sb.AppendLine($"Analyze this hardware & session telemetry on `{Environment.MachineName}` and recommend concrete, safe, zero-snake-oil optimizations (GPU Core/VRAM OC vs voltage cap, CPU PL1/PL2/Cross-Loading limits, fan profile, in-game DLSS/Reflex/frame-cap settings, and a tailored per-game profile in `{GamingModeConfig.ConfigPath}`). Propose changes for the user to approve, then apply approved ones only through the Game Mode Extreme MCP tools (gme_profiles / gme_oc_profile), which enforce the OC opt-in, confirm=true and the hardware limits; never edit config.json directly.");
+        sb.AppendLine($"Analyze this hardware & session telemetry and recommend concrete, safe, zero-snake-oil optimizations (GPU Core/VRAM OC vs voltage cap, CPU PL1/PL2/Cross-Loading limits, fan profile, in-game DLSS/Reflex/frame-cap settings, and a tailored per-game profile in `{BriefConfigPath}`). Propose changes for the user to approve, then apply approved ones only through the Game Mode Extreme MCP tools (gme_profiles / gme_oc_profile), which enforce the OC opt-in, confirm=true and the hardware limits; never edit config.json directly.");
 
         var text = sb.ToString();
         try
@@ -590,7 +598,9 @@ public static class DaemonClient
                 var psi = new ProcessStartInfo
                 {
                     FileName = agyExe,
-                    Arguments = $"--prompt \"Read {briefPath} and return a concise, concrete hardware & per-game tuning recommendation for {Environment.MachineName} (do not edit files yet, just give the exact bulleted plan with numbers).\"",
+                    // Relative to the brief's folder, so the prompt sent to the model carries no account name.
+                    WorkingDirectory = Path.GetDirectoryName(briefPath) ?? "",
+                    Arguments = $"--prompt \"Read {Path.GetFileName(briefPath)} and return a concise, concrete hardware & per-game tuning recommendation for this PC (do not edit files yet, just give the exact bulleted plan with numbers).\"",
                     UseShellExecute = false,
                     RedirectStandardOutput = true,
                     RedirectStandardError = true,

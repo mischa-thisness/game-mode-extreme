@@ -1,6 +1,6 @@
 # MCP & AI Agent Integration (`game-mode-extreme` v3.2.0)
 
-**Game Mode Extreme** ships as a **first-class, zero-cloud, AI-agent-native gaming optimization platform** on Windows 11. Whenever the background daemon (`\LegionGamingModeWatcher`) or standalone HTTP bridge is running, it exposes:
+**Game Mode Extreme** ships as a **first-class, local-first, AI-agent-native gaming optimization platform** on Windows 11. Whenever the background daemon (`\LegionGamingModeWatcher`) or standalone HTTP bridge is running, it exposes:
 
 - **Embedded Streamable HTTP MCP:** `POST http://127.0.0.1:18440/mcp` (pure Python stdlib, zero pip dependencies)
 - **Universal Stdio & HTTP MCP:** `python mcp/game_mode_extreme_mcp.py` (Python 3.12+ stdlib, proxies `:18440/mcp` with full Named Pipe & offline config/session/classifier fallback; supports `--http`, `--print-config`, and isolated `--self-test`)
