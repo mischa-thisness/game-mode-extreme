@@ -3424,9 +3424,16 @@ class GamingModeEngine:
         }
 
     def _delayed_lockdown(self, games: list, source: str, delay_sec: float, game_paths: dict = None, force_full_lockdown: bool = False):
-        self.fx.sleep(delay_sec)
-        with self.lock:
-            self._enter_lockdown(games, source=source, game_paths=game_paths, force_full_lockdown=force_full_lockdown)
+        # Runs on its own thread (manual 'on' / 'toggle'): nothing above it would ever see an exception, and
+        # under pythonw sys.stderr is None, so a failure partway through entry must be logged here.
+        try:
+            self.fx.sleep(delay_sec)
+            with self.lock:
+                self._enter_lockdown(games, source=source, game_paths=game_paths, force_full_lockdown=force_full_lockdown)
+        except Exception:
+            log(f"ERROR delayed {source} lockdown failed partway (active={bool(self.state.get('active'))}); "
+                f"run 'gaming-mode off' to restore what was applied:\n{traceback.format_exc()}")
+            self._notify_state_change()
 
     # --- Public Commands (from IPC / CLI / Raycast / Start Menu) ---
     @staticmethod
@@ -3996,6 +4003,15 @@ class GamingModeEngine:
 # ---------------------------------------------------------------------------
 
 
+def _log_thread_exception(args) -> None:
+    """threading.excepthook: the default hook writes to sys.stderr, which is None under pythonw."""
+    if args.exc_type is SystemExit:
+        return
+    name = getattr(args.thread, "name", "?")
+    tb = "".join(traceback.format_exception(args.exc_type, args.exc_value, args.exc_traceback))
+    log(f"ERROR unhandled exception in thread {name}:\n{tb}")
+
+
 def run_ipc_server(engine: GamingModeEngine):
     gme_pipe.PipeServer(engine.handle_command, log, name=PIPE_NAME).serve_forever()
 
@@ -4007,6 +4023,7 @@ def run_ipc_server(engine: GamingModeEngine):
 def main():
     try:
         ensure_user_dirs()
+        threading.excepthook = _log_thread_exception
         _mutex = kernel32.CreateMutexW(None, False, MUTEX_NAME)  # held for the process lifetime
         if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
             return

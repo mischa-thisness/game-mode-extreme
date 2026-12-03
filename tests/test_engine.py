@@ -697,6 +697,22 @@ class HandleCommandTests(_EngineTestBase):
         self.eng.tick()
         self.assertTrue(self.eng.manual_suppressed, "kept while the game runs")
 
+    def test_delayed_lockdown_failure_is_logged_with_its_traceback(self):
+        with mock.patch.object(self.eng, "_enter_lockdown", side_effect=RuntimeError("boom-in-entry")):
+            self.eng._delayed_lockdown([], "manual", 0.0, {}, True)  # must not raise on its thread
+        errors = [m for m in self.logs if m.startswith("ERROR delayed manual lockdown failed")]
+        self.assertEqual(len(errors), 1)
+        self.assertIn("RuntimeError: boom-in-entry", errors[0])
+
+    def test_thread_excepthook_logs_instead_of_writing_to_stderr(self):
+        import threading
+        with mock.patch.object(threading, "excepthook", w._log_thread_exception):
+            t = threading.Thread(target=lambda: 1 / 0, name="gme-test-thread")
+            t.start()
+            t.join()
+        self.assertTrue(any("unhandled exception in thread gme-test-thread" in m and "ZeroDivisionError" in m
+                            for m in self.logs))
+
     def test_toggle_off_reports_an_incomplete_restore(self):
         self.eng.handle_command("lockdown --sync")
         self.eng.state["snapshot"]["apollo_stopped"] = True
