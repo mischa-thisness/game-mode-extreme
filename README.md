@@ -199,6 +199,7 @@ See [mcp/README.md](mcp/README.md) for full schemas, remote Bearer auth, and sel
    - **Background scan:** The daemon rescans the catalog only when a Steam `appmanifest_*.acf` or Epic install folder appears, disappears or changes (checked every minute from a directory listing), plus a safety-net rescan every 30 minutes, and **never while a lockdown is active**. Fingerprinting runs outside the engine lock, so game detection and the pipe are never stalled by a scan.
 2. **Layer 2 — Async Background Steam Store Metadata Cache (Zero Launch Blocking):**
    - Queries Steam's public `store.steampowered.com/api/appdetails` once per uncached AppID (30-day TTL) in a background thread and caches `min_gpu_tier`, `min_ram_gb`, genres, and categories in `%USERPROFILE%\.local\state\gaming-mode\steam_meta_cache.json`.
+   - A tier it changes for a game that is already running applies from the **next launch**: a session keeps every game at the tier it started with, so the display, apps and audio are never switched mid-game.
 3. **Layer 3 — Closed-Loop Post-Session Telemetry + Windows 11 Toast:**
    - After **≥ 45 seconds** of active play on an auto-classified profile, promotes/verifies based on real NVML watts/util/VRAM and peak P-core load (`Full Extreme`, `CPU Sim Boost`, or `Light Multitask`) for the **next launch**, dispatching a non-intrusive Medium-Integrity Windows 11 Toast when the tier changes.
    - **Manual Ownership Lock:** Any manually saved or agent-upserted profile writes `auto_classified: false` and is permanently locked against auto-overwrites.
