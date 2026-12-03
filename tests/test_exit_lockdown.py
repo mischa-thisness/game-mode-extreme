@@ -651,6 +651,7 @@ class RecorderSaveTests(unittest.TestCase):
         rec = hw.SessionFlightRecorder.__new__(hw.SessionFlightRecorder)
         rec._lock = threading.RLock()
         rec._stop_ev = threading.Event()
+        rec._run_gen = 0
         rec._thread = None
         rec._interval = 1.0
         rec._pm = mock.Mock()

@@ -139,7 +139,7 @@ class SensorReadTests(unittest.TestCase):
         self.assertEqual(self.calls, [["-Action", "wmi-sensors"]])
 
     def test_flight_recorder_uses_the_fast_read(self):
-        src = inspect.getsource(hw.SessionFlightRecorder._loop)
+        src = inspect.getsource(hw.SessionFlightRecorder._sample_once)
         self.assertIn("read_wmi_sensors_fast()", src)
         self.assertNotIn("read_wmi_sensors()", src)
 
@@ -157,7 +157,7 @@ class HelperScriptTests(unittest.TestCase):
         fast = self.SRC.split("$FastSensorKeys = @(", 1)[1].split(")", 1)[0]
         keys = [k.strip().strip('"') for k in fast.split(",")]
         self.assertEqual(keys, ["cpu_temp", "ic_temp", "fan1_rpm", "fan2_rpm", "fan3_rpm"])
-        loop = inspect.getsource(hw.SessionFlightRecorder._loop)
+        loop = inspect.getsource(hw.SessionFlightRecorder._sample_once)
         for key in keys:
             self.assertIn(json.dumps(key), loop)
 

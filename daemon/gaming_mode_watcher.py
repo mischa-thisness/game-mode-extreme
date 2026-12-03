@@ -4241,6 +4241,7 @@ def main():
     try:
         ensure_user_dirs()
         threading.excepthook = _log_thread_exception
+        hw.set_log_sink(log)  # telemetry threads (flight recorder, PresentMon reader) report failures here
         _mutex = kernel32.CreateMutexW(None, False, MUTEX_NAME)  # held for the process lifetime
         if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
             return

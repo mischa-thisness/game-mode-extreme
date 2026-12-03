@@ -85,6 +85,25 @@ PRESENTMON_EXCLUDES = [
 ]
 PRESENTMON_EXCLUDE_SET = {e.lower() for e in PRESENTMON_EXCLUDES}
 
+# Background telemetry threads report failures through this sink. The daemon installs its own log()
+# with set_log_sink(); without one (tests, the agent server's self-test) messages are dropped.
+_log_sink = None
+
+
+def set_log_sink(fn):
+    global _log_sink
+    _log_sink = fn
+
+
+def _tlog(msg: str):
+    sink = _log_sink
+    if sink is None:
+        return
+    try:
+        sink(msg)
+    except Exception:
+        pass
+
 # Clean non-disruptive base for Light Multitask profiles: keeps Chrome, Antigravity,
 # Hex, Beeper, 1Password, Raycast, SpaceWin, PowerToys, dual monitors, Beam audio,
 # Tailscale VPN, Windows key & touchpad untouched, while applying power mode + telemetry.
@@ -1942,13 +1961,19 @@ def diagnose_session(summary: dict) -> dict:
 
 
 class SessionFlightRecorder:
+    STOP_JOIN_TIMEOUT_SEC = 3.0
+
     def __init__(self, nvml: NvmlMonitor, sample_interval_sec: float = 1.0):
         self._nvml = nvml
         self._interval = max(0.5, float(sample_interval_sec))
         self._cpu = CpuUtilSampler()
         self._pm = PresentMonCollector()
         self._lock = threading.RLock()
+        # A fresh Event per recording run: a sampler that outlives stop_sampling()'s join timeout keeps
+        # seeing its own (set) event and exits, instead of being revived when the next run starts.
         self._stop_ev = threading.Event()
+        self._stop_ev.set()
+        self._run_gen = 0  # bumped per run; a sampler only appends while its generation is current
         self._thread = None
         self._meta = {}
         self._samples = []
@@ -1990,12 +2015,14 @@ class SessionFlightRecorder:
                             self._t_offset = float(self._samples[-1].get("t", 0.0)) + self._interval
                 except Exception:
                     pass
-            self._stop_ev.clear()
+            self._run_gen += 1
+            stop_ev = threading.Event()
+            self._stop_ev = stop_ev
             self._cpu.sample_detailed()  # prime baseline
             self._last_ckpt_ts = time.monotonic()
             if self._etw_enabled:
                 self._pm.start(target_exes=target_exes)
-            self._thread = threading.Thread(target=self._loop, daemon=True)
+            self._thread = threading.Thread(target=self._loop, args=(stop_ev, self._run_gen), daemon=True)
             self._thread.start()
 
     def _persist_live_buffer(self):
@@ -2010,69 +2037,89 @@ class SessionFlightRecorder:
         except Exception:
             pass
 
-    def _loop(self):
+    def _is_current_run(self, stop_ev, gen) -> bool:
+        return not stop_ev.is_set() and gen == self._run_gen
+
+    def _loop(self, stop_ev=None, gen=None):
+        if stop_ev is None:
+            stop_ev, gen = self._stop_ev, self._run_gen
         t0 = time.monotonic()
-        while not self._stop_ev.is_set():
-            now = time.monotonic()
-            nv = self._nvml.sample()
-            ram = get_ram_info()
-            cpu = self._cpu.sample_detailed()
-            pm_tick = self._pm.pop_interval_metrics() if self._etw_enabled else {}
+        failures = 0
+        while self._is_current_run(stop_ev, gen):
+            try:
+                self._sample_once(t0, stop_ev, gen)
+                failures = 0
+            except Exception as e:
+                # One bad sample (a driver hiccup, an unexpected sensor value) must not end the recording.
+                failures += 1
+                if failures in (1, 10) or failures % 300 == 0:
+                    _tlog(f"WARN flight recorder sample failed ({failures} in a row): {type(e).__name__}: {e}")
+            stop_ev.wait(self._interval)
 
-            # Sample Lenovo EC WMI every 5s through the persistent, E-core-pinned sensor helper
-            if (now - self._last_wmi_ts) >= 5.0:
-                self._last_wmi_ts = now
-                w = read_wmi_sensors_fast()
-                if w.get("ok"):
-                    self._wmi_cache = {
-                        "cpu_temp": max(0, int(w.get("cpu_temp", 0))),
-                        "ic_temp": max(0, int(w.get("ic_temp", 0))),
-                        "fan1_rpm": max(0, int(w.get("fan1_rpm", 0))),
-                        "fan2_rpm": max(0, int(w.get("fan2_rpm", 0))),
-                        "fan3_rpm": max(0, int(w.get("fan3_rpm", 0))),
-                    }
+    def _sample_once(self, t0, stop_ev, gen):
+        now = time.monotonic()
+        nv = self._nvml.sample()
+        ram = get_ram_info()
+        cpu = self._cpu.sample_detailed()
+        pm_tick = self._pm.pop_interval_metrics() if self._etw_enabled else {}
 
-            if nv.get("ok"):
-                sample = {
-                    "t": round(self._t_offset + (now - t0), 1),
-                    "gt": nv["gpu_temp_c"],
-                    "ct": self._wmi_cache["cpu_temp"],
-                    "it": self._wmi_cache["ic_temp"],
-                    "gp": nv["gpu_power_w"],
-                    "pl": nv["enforced_power_limit_w"],
-                    "gc": nv["gpu_core_mhz"],
-                    "gm": nv["gpu_mem_mhz"],
-                    "gu": nv["gpu_util_pct"],
-                    "mu": nv["gpu_mem_util_pct"],
-                    "ps": nv["pstate"],
-                    "cu": cpu["cpu_pct"],
-                    "pa": cpu["p_avg_pct"],
-                    "pm": cpu["p_max_pct"],
-                    "ea": cpu["e_avg_pct"],
-                    "dp": cpu["dpc_isr_pct"],
-                    "vr": round(nv["vram_used_mb"] / 1024.0, 2),
-                    "rm": round(ram["used_mb"] / 1024.0, 2),
-                    "f1": self._wmi_cache["fan1_rpm"],
-                    "f2": self._wmi_cache["fan2_rpm"],
-                    "f3": self._wmi_cache["fan3_rpm"],
-                    "pc": 1 if nv["is_power_cap"] else 0,
-                    "th": 1 if nv["is_thermal"] else 0,
-                    "hw": 1 if nv["is_hw_slowdown"] else 0,
-                    "en": nv["nvenc_util_pct"],
-                    "pg": nv["pcie_gen"],
-                    "pw": nv["pcie_width"],
-                    "fps": pm_tick.get("fps", 0.0),
-                    "dfps": pm_tick.get("disp_fps", 0.0),
-                    "ft": pm_tick.get("ft", 0.0),
-                    "gb": pm_tick.get("gb", 0.0),
-                    "dl": pm_tick.get("dl", 0.0),
+        # Sample Lenovo EC WMI every 5s through the persistent, E-core-pinned sensor helper
+        if (now - self._last_wmi_ts) >= 5.0:
+            self._last_wmi_ts = now
+            w = read_wmi_sensors_fast()
+            if w.get("ok"):
+                self._wmi_cache = {
+                    "cpu_temp": max(0, int(w.get("cpu_temp", 0))),
+                    "ic_temp": max(0, int(w.get("ic_temp", 0))),
+                    "fan1_rpm": max(0, int(w.get("fan1_rpm", 0))),
+                    "fan2_rpm": max(0, int(w.get("fan2_rpm", 0))),
+                    "fan3_rpm": max(0, int(w.get("fan3_rpm", 0))),
                 }
-                with self._lock:
-                    self._samples.append(sample)
-                if (now - self._last_ckpt_ts) >= 15.0:
-                    self._last_ckpt_ts = now
-                    self._persist_live_buffer()
-            self._stop_ev.wait(self._interval)
+
+        if nv.get("ok"):
+            sample = {
+                "t": round(self._t_offset + (now - t0), 1),
+                "gt": nv["gpu_temp_c"],
+                "ct": self._wmi_cache["cpu_temp"],
+                "it": self._wmi_cache["ic_temp"],
+                "gp": nv["gpu_power_w"],
+                "pl": nv["enforced_power_limit_w"],
+                "gc": nv["gpu_core_mhz"],
+                "gm": nv["gpu_mem_mhz"],
+                "gu": nv["gpu_util_pct"],
+                "mu": nv["gpu_mem_util_pct"],
+                "ps": nv["pstate"],
+                "cu": cpu["cpu_pct"],
+                "pa": cpu["p_avg_pct"],
+                "pm": cpu["p_max_pct"],
+                "ea": cpu["e_avg_pct"],
+                "dp": cpu["dpc_isr_pct"],
+                "vr": round(nv["vram_used_mb"] / 1024.0, 2),
+                "rm": round(ram["used_mb"] / 1024.0, 2),
+                "f1": self._wmi_cache["fan1_rpm"],
+                "f2": self._wmi_cache["fan2_rpm"],
+                "f3": self._wmi_cache["fan3_rpm"],
+                "pc": 1 if nv["is_power_cap"] else 0,
+                "th": 1 if nv["is_thermal"] else 0,
+                "hw": 1 if nv["is_hw_slowdown"] else 0,
+                "en": nv["nvenc_util_pct"],
+                "pg": nv["pcie_gen"],
+                "pw": nv["pcie_width"],
+                "fps": pm_tick.get("fps", 0.0),
+                "dfps": pm_tick.get("disp_fps", 0.0),
+                "ft": pm_tick.get("ft", 0.0),
+                "gb": pm_tick.get("gb", 0.0),
+                "dl": pm_tick.get("dl", 0.0),
+            }
+            with self._lock:
+                # A sampler from an earlier run (stuck in a slow sensor read past the stop timeout)
+                # must not add its sample to the new run's series.
+                if not self._is_current_run(stop_ev, gen):
+                    return
+                self._samples.append(sample)
+            if (now - self._last_ckpt_ts) >= 15.0:
+                self._last_ckpt_ts = now
+                self._persist_live_buffer()
 
     def _build_report(self, samples: list, is_live: bool = False) -> dict:
         if not samples:
@@ -2220,10 +2267,17 @@ class SessionFlightRecorder:
 
     def stop_sampling(self):
         """Stops the sampling thread but keeps the samples for a later stop_and_save()."""
-        self._stop_ev.set()
-        if self._thread and self._thread.is_alive():
-            self._thread.join(timeout=3.0)
-        self._thread = None
+        with self._lock:
+            self._stop_ev.set()
+            self._run_gen += 1
+            thread = self._thread
+            self._thread = None
+        if thread and thread.is_alive():
+            thread.join(timeout=self.STOP_JOIN_TIMEOUT_SEC)
+            if thread.is_alive():
+                # It exits after its current sensor read; its generation is stale, so nothing it
+                # samples is recorded and the next start() gives the new sampler its own stop event.
+                _tlog("WARN flight recorder sampler did not stop in time; it will exit after its current read")
 
     def stop_and_save(self, max_saved: int = 40, discard: bool = False, retention_days: float = 0.0) -> str:
         self.stop_sampling()
