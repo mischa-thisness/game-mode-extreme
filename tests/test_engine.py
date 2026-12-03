@@ -184,6 +184,7 @@ def _inverses(fx_called, exes):
         "chrome_stopped": launched("CHROME_EXE"),
         "peermesh_stopped": task(r"\AntigravityPeerMesh"),
         "antigravity_stopped": task(r"\Antigravity-Tray"),
+        "antigravity_tray_stopped": task(r"\Antigravity-Tray"),
     }
 
 
@@ -802,6 +803,33 @@ class SessionRestoreFlagTests(_EngineTestBase):
     def test_old_snapshots_fall_back_to_the_global_switches(self):
         self.assertEqual(w.session_restore_flags({}, {"actions": {"restore_power_mode": False}}),
                          {"restore_all_on_exit": True, "restore_power_mode": False})
+
+
+class AntigravityTrayTests(_EngineTestBase):
+    """COR-V1: the tray task ended on entry is restarted on exit even when Antigravity.exe was not running."""
+
+    def test_tray_task_alone_is_recorded_and_restarted(self):
+        self.fx.tasks = {r"\Antigravity-Tray"}
+        eng = self.engine()
+        eng._enter_lockdown(["exe:game.exe"], source="manual")
+        snap = eng.state["snapshot"]
+        self.assertTrue(snap["antigravity_tray_stopped"])
+        self.assertFalse(snap["antigravity_stopped"])
+        self.fx.calls.clear()
+        self.assertEqual(eng._exit_lockdown("test"), [])
+        starts = [c for c in self.fx.calls if c[0] == "start_scheduled_task" and c[1][0] == r"\Antigravity-Tray"]
+        self.assertEqual(len(starts), 1)
+
+    def test_tray_and_app_restart_the_tray_once(self):
+        self.busy_machine()
+        eng = self.engine()
+        eng._enter_lockdown(["exe:game.exe"], source="manual")
+        snap = eng.state["snapshot"]
+        self.assertTrue(snap["antigravity_tray_stopped"] and snap["antigravity_stopped"])
+        self.fx.calls.clear()
+        self.assertEqual(eng._exit_lockdown("test"), [])
+        starts = [c for c in self.fx.calls if c[0] == "start_scheduled_task" and c[1][0] == r"\Antigravity-Tray"]
+        self.assertEqual(len(starts), 1)
 
 
 class ControlCenterKillTests(_EngineTestBase):

@@ -1827,7 +1827,7 @@ APP_RESTORE_KEYS = (
     "apollo_stopped", "wsearch_stopped", "warpkm_stopped", "beam_stopped", "keysight_stopped",
     "desklux_stopped", "pixelwin_stopped", "hex_stopped", "powertoys_stopped", "spacewin_stopped",
     "raycast_stopped", "onepassword_stopped", "beeper_stopped", "chrome_stopped",
-    "chrome_had_visible_windows", "peermesh_stopped", "antigravity_stopped",
+    "chrome_had_visible_windows", "peermesh_stopped", "antigravity_tray_stopped", "antigravity_stopped",
 )
 
 
@@ -2299,7 +2299,19 @@ def restore_from_snapshot(snap: dict, cfg: dict, *, nvml=None, persist=None, aft
         # 6. Antigravity Ecosystem (PeerMesh + Antigravity silent to tray via \Antigravity-Tray)
         step(("peermesh_stopped",), "peermesh", task(r"\AntigravityPeerMesh"))
 
+        # The tray task is recorded on its own: it can be running while Antigravity.exe is closed.
+        tray_restarted = []
+
+        def _restore_antigravity_tray():
+            fx.start_scheduled_task(r"\Antigravity-Tray")
+            tray_restarted.append(True)
+            return "antigravity-tray"
+
+        step(("antigravity_tray_stopped",), "antigravity-tray", _restore_antigravity_tray)
+
         def _restore_antigravity():
+            if tray_restarted:
+                return "antigravity(tray)"  # the tray task just started brings Antigravity back
             rc_ag = fx.run_hidden([gme_paths.SCHTASKS_EXE, "/Query", "/TN", r"\Antigravity-Tray"], timeout=5)
             if rc_ag and rc_ag.returncode == 0:
                 fx.start_scheduled_task(r"\Antigravity-Tray")
@@ -2959,6 +2971,7 @@ class GamingModeEngine:
             "pixelwin_stopped": False,
             "beam_stopped": False,
             "antigravity_stopped": False,
+            "antigravity_tray_stopped": False,
             "peermesh_stopped": False,
             "powertoys_stopped": False,
             "spacewin_stopped": False,
@@ -3167,6 +3180,8 @@ class GamingModeEngine:
         if act.get("stop_antigravity", True):
             if self.fx.is_scheduled_task_running(r"\Antigravity-Tray"):
                 self.fx.run_hidden([gme_paths.SCHTASKS_EXE, "/End", "/TN", r"\Antigravity-Tray"], timeout=6)
+                rec["antigravity_tray_stopped"] = True
+                self._save_state()
             if self.fx.is_scheduled_task_running(r"\AntigravityPeerMesh"):
                 self.fx.run_hidden([gme_paths.SCHTASKS_EXE, "/End", "/TN", r"\AntigravityPeerMesh"], timeout=8)
                 rec["peermesh_stopped"] = True
