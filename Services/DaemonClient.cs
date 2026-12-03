@@ -517,7 +517,7 @@ public static class DaemonClient
         }
 
         sb.AppendLine("## Request for Antigravity / Gemini Performance Coach");
-        sb.AppendLine($"Analyze this hardware & session telemetry on `{Environment.MachineName}` and recommend concrete, safe, zero-snake-oil optimizations (GPU Core/VRAM OC vs voltage cap, CPU PL1/PL2/Cross-Loading limits, fan profile, in-game DLSS/Reflex/frame-cap settings, and a tailored per-game profile in `{GamingModeConfig.ConfigPath}`). Apply any approved profile updates directly and reload the daemon.");
+        sb.AppendLine($"Analyze this hardware & session telemetry on `{Environment.MachineName}` and recommend concrete, safe, zero-snake-oil optimizations (GPU Core/VRAM OC vs voltage cap, CPU PL1/PL2/Cross-Loading limits, fan profile, in-game DLSS/Reflex/frame-cap settings, and a tailored per-game profile in `{GamingModeConfig.ConfigPath}`). Propose changes for the user to approve, then apply approved ones only through the Game Mode Extreme MCP tools (gme_profiles / gme_oc_profile), which enforce the OC opt-in, confirm=true and the hardware limits; never edit config.json directly.");
 
         var text = sb.ToString();
         try

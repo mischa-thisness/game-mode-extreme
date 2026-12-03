@@ -30,6 +30,7 @@ venv/
 .env
 .env.*
 config/config.local.json
+daemon/hardware-policy.json
 active_live_session.json
 latest_ai_brief.md
 steam_meta_cache.json

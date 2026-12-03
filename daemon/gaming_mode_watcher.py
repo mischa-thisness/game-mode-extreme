@@ -45,6 +45,7 @@ from pathlib import Path
 # install directory only.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gme_config_patch as cfg_patch
+import gme_hw_limits as hw_limits
 import gme_paths
 import gme_pipe
 import gme_safe_io as safe_io
@@ -1669,14 +1670,17 @@ def apply_gpu_oc(tun: dict, rec: dict, save, *, fx: Effects = None) -> None:
         log(f"GPU OC not applied: {res_oc.get('error')}")
 
 
-def apply_ec_tuning(tun: dict, rec: dict, save, *, fx: Effects = None) -> None:
+def apply_ec_tuning(tun: dict, rec: dict, save, *, fx: Effects = None, ec_machine_types=None) -> None:
     """Custom EC power limits and fan full speed, each only when the profile asks for it.
 
     The current EC values are read first and stored in the snapshot (prior_ec_limits / prior_fan_fullspeed)
     so the exit puts back exactly what was there. Fan full speed alone no longer forces God Mode or writes
     any power limit. Limits are not written at all when the prior values cannot be read, because they could
-    not be restored. `save` persists the snapshot."""
+    not be restored. `save` persists the snapshot. EC limits are only written on the machine types the
+    hardware policy lists (`ec_machine_types`, default: hardware-policy.json)."""
     fx = fx or DEFAULT_EFFECTS
+    if ec_machine_types is None:
+        ec_machine_types = hw_limits.load_policy()["ec_machine_types"]
     want_limits = bool(tun.get("custom_power_limits_enabled", False))
     want_fan = bool(tun.get("fan_full_speed", False))
     if not (want_limits or want_fan):
@@ -1703,10 +1707,19 @@ def apply_ec_tuning(tun: dict, rec: dict, save, *, fx: Effects = None) -> None:
                 cross=tun.get("cpu_cross_load_watts", 90),
                 cpu_temp=tun.get("cpu_temp_limit_c", 100),
                 gpu_temp=tun.get("gpu_temp_limit_c", 87),
+                ec_machine_types=ec_machine_types,
             )
-            log(f"Custom EC power limits: applied={res.get('applied')} skipped={res.get('skipped')} "
-                f"gpu_unlock={res.get('gpu_unlock')} machine_type={res.get('machine_type')!r} "
-                f"ok={res.get('ok')} (prior values saved for restore)")
+            if isinstance(res, dict) and res.get("error") == "ec_model_not_allowed":
+                # Refused before anything was written: nothing to restore at exit.
+                rec["ec_limits_written"] = False
+                rec["prior_ec_limits"] = {}
+                save()
+                log(f"Custom EC power limits NOT applied: machine type {res.get('machine_type')!r} is not in "
+                    f"ec_machine_types of {hw_limits.policy_location()}")
+            else:
+                log(f"Custom EC power limits: applied={res.get('applied')} skipped={res.get('skipped')} "
+                    f"gpu_unlock={res.get('gpu_unlock')} machine_type={res.get('machine_type')!r} "
+                    f"ok={res.get('ok')} (prior values saved for restore)")
 
     if want_fan:
         prior_fan = limits.get("fan_fullspeed", -1)
@@ -2541,7 +2554,12 @@ class GamingModeEngine:
             if auto_gen.get("appid"):
                 self.fx.spawn(self._fetch_steam_meta_async_for_appid, int(auto_gen["appid"]))
         act = resolved["actions"]
-        tun = resolved["tuning"]
+        # config.json is user-writable: clamp the profile's OC/EC values to the shared hardware limits and
+        # honour the admin-only hardware policy before anything is applied.
+        hw_policy = hw_limits.load_policy()
+        tun, tun_notes = hw_limits.sanitize_tuning(resolved["tuning"], hw_policy)
+        for note in tun_notes:
+            log(f"Hardware limits: {note}")
         procs = self.fx.snapshot_processes()
         displays = self.fx.query_active_displays()
         apollo_streaming, apollo_reason = self.fx.is_apollo_actively_streaming(procs, displays)
@@ -2627,7 +2645,7 @@ class GamingModeEngine:
         rec["power_mode_applied"] = target_power or prior_power
         if target_power and prior_power != target_power:
             self.fx.set_power_mode(target_power)
-        apply_ec_tuning(tun, rec, self._save_state, fx=self.fx)
+        apply_ec_tuning(tun, rec, self._save_state, fx=self.fx, ec_machine_types=hw_policy["ec_machine_types"])
 
         apply_gpu_oc(tun, rec, self._save_state, fx=self.fx)
 
@@ -3014,6 +3032,17 @@ class GamingModeEngine:
             self._enter_lockdown(games, source=source, game_paths=game_paths, force_full_lockdown=force_full_lockdown)
 
     # --- Public Commands (from IPC / CLI / Raycast / Start Menu) ---
+    @staticmethod
+    def _hardware_tuning_refused(cmd: str) -> dict:
+        log(f"Refused {cmd}: allow_hardware_tuning is false in {hw_limits.policy_location()}")
+        return {
+            "ok": False,
+            "error": "hardware_tuning_disabled",
+            "message": "GPU OC, fan boost and VRAM P0 changes are disabled by the hardware policy "
+                       "(allow_hardware_tuning=false). Resetting to stock is still allowed.",
+            "policy_file": hw_limits.policy_location(),
+        }
+
     def handle_command(self, raw_cmd: str) -> dict:
         cmd = (raw_cmd or "").strip().lower()
         read_only = cmd in READ_ONLY_COMMANDS
@@ -3263,6 +3292,14 @@ class GamingModeEngine:
                         c_mhz = int(parts[1])
                         m_mhz = int(parts[2])
                         v_cap = int(parts[3]) if len(parts) >= 4 else 0
+                        if (c_mhz or m_mhz or v_cap > 0) and not hw_limits.load_policy()["allow_hardware_tuning"]:
+                            return self._hardware_tuning_refused("gpu-oc-set")
+                        req = (c_mhz, m_mhz, v_cap)
+                        c_mhz = hw_limits.clamp("gpu_core_offset_mhz", c_mhz)
+                        m_mhz = hw_limits.clamp("gpu_mem_offset_mhz", m_mhz)
+                        v_cap = hw_limits.clamp("gpu_volt_cap_mv", v_cap)
+                        if (c_mhz, m_mhz, v_cap) != req:
+                            log(f"Manual GPU OC request {req} clamped to the hardware limits: {(c_mhz, m_mhz, v_cap)}")
                         res = self.fx.hw.set_gpu_oc(c_mhz, m_mhz, v_cap)
                         log(f"Manual GPU OC set ({c_mhz:+d}/{m_mhz:+d} MHz @ {v_cap} mV) -> {res}")
                         return res
@@ -3273,6 +3310,8 @@ class GamingModeEngine:
             if cmd.startswith("fan-fullspeed "):
                 parts = cmd.split()
                 val = parts[1] in ("1", "on", "true")
+                if val and not hw_limits.load_policy()["allow_hardware_tuning"]:
+                    return self._hardware_tuning_refused("fan-fullspeed")
                 res = self.fx.hw.set_fan_fullspeed(val)
                 if self.state.get("active") and isinstance(self.state.get("snapshot"), dict):
                     snap = self.state["snapshot"]
@@ -3286,6 +3325,8 @@ class GamingModeEngine:
             if cmd.startswith("vram-p0-lock "):
                 parts = cmd.split()
                 val = parts[1] in ("1", "on", "true")
+                if val and not hw_limits.load_policy()["allow_hardware_tuning"]:
+                    return self._hardware_tuning_refused("vram-p0-lock")
                 res = self.nvml.lock_memory_p0() if val else self.nvml.reset_memory_lock()
                 if self.state.get("active") and isinstance(self.state.get("snapshot"), dict):
                     self.state["snapshot"]["vram_p0_locked"] = bool(val and res.get("ok"))

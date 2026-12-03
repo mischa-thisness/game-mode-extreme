@@ -32,7 +32,7 @@ Use this skill whenever the user wants to inspect or control Windows 11 gaming l
 
 ## Hardware Safety & Security Rules
 
-- **Respect `agent_allow_oc: false` (default):** Never attempt to bypass OC protection. If the user wants GPU Core/VRAM offsets, VF voltage caps, or EC power limits adjusted, first check `gme_oc_profile(action="get")`. If `agent_allow_oc` is `false`, instruct the user to opt in manually in `%USERPROFILE%\.config\gaming-mode\config.json` (`"agent": { "agent_allow_oc": true }`), then ask for explicit confirmation before calling `gme_oc_profile(action="set", ..., confirm=true)`.
+- **Respect `agent_allow_oc: false` (default):** Never attempt to bypass OC protection. If the user wants GPU Core/VRAM offsets, VF voltage caps, or EC power limits adjusted, first check `gme_oc_profile(action="get")`. If `agent_allow_oc` is `false`, tell the user that only an administrator can opt in (`scripts\install.ps1 -AllowAgentOc` from an elevated PowerShell, which writes the admin-only `hardware-policy.json`; `config.json` is ignored for this), then ask for explicit confirmation before calling `gme_oc_profile(action="set", ..., confirm=true)`.
 - **Never enable `lock_vram_p0: true`** on RTX 5090 Laptop (`GB203`) — it triggers a mobile driver 125 W TGP fallback (`-50 W`).
 - **Always audit stability after OC changes:** Run `gme_health_audit` after benchmark/game sessions to verify `0` `nvlddmkm`, `0` Display-4101 TDR, and `0` WHEA errors.
 - **No secret leakage:** Never print, log or store the API token (`agent_token` file, legacy `agent_remote_token`) anywhere but the request header; `gme://config` and `gme_config` redact it automatically.

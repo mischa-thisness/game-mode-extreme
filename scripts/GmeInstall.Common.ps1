@@ -12,6 +12,7 @@ $script:GmeMinPython = [version]"3.12"
 # Every file the daemon needs at runtime. All of them are deployed into one admin-only directory.
 $script:GmeDaemonFiles = @(
     "gme_config_patch.py",
+    "gme_hw_limits.py",
     "gme_paths.py",
     "gme_pipe.py",
     "gme_safe_io.py",
@@ -233,6 +234,48 @@ function Copy-GmeDaemonFiles {
     $tmp = Join-Path $InstallDir "tmp"
     New-Item -ItemType Directory -Force -Path $tmp | Out-Null
     Assert-GmeAdminOnlyPath -Path $tmp -What "Helper TEMP directory"
+}
+
+# Admin-only hardware policy read by the elevated daemon (daemon\gme_hw_limits.py). It lives in the install
+# directory, never in config.json, because every process running as the user can write config.json.
+$script:GmePolicyFileName = "hardware-policy.json"
+
+function Set-GmeHardwarePolicy {
+    <#
+    .SYNOPSIS
+        Creates InstallDir\hardware-policy.json with the safe defaults when it is missing and applies the
+        requested agent OC opt-in. An existing file keeps every value that is not changed explicitly.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$InstallDir,
+        [Nullable[bool]]$AgentAllowOc = $null
+    )
+    $path = Join-Path $InstallDir $script:GmePolicyFileName
+    $policy = [ordered]@{
+        agent_allow_oc        = $false
+        allow_hardware_tuning = $true
+        ec_machine_types      = @("83F5")
+    }
+    $existed = Test-Path -LiteralPath $path -PathType Leaf
+    if ($existed) {
+        Assert-GmeAdminOnlyPath -Path $path -What "Hardware policy"
+        try {
+            $cur = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
+            foreach ($k in @("agent_allow_oc", "allow_hardware_tuning")) {
+                if ($cur.PSObject.Properties[$k] -and $cur.$k -is [bool]) { $policy[$k] = $cur.$k }
+            }
+            if ($cur.PSObject.Properties["ec_machine_types"]) { $policy["ec_machine_types"] = @($cur.ec_machine_types | ForEach-Object { [string]$_ }) }
+        } catch {
+            Write-Warning "Could not read $path ($_); rewriting it with safe defaults."
+        }
+    }
+    if ($null -ne $AgentAllowOc) { $policy["agent_allow_oc"] = [bool]$AgentAllowOc }
+    if (-not $existed -or $null -ne $AgentAllowOc) {
+        ($policy | ConvertTo-Json -Depth 4) | Set-Content -LiteralPath $path -Encoding UTF8
+        Assert-GmeAdminOnlyPath -Path $path -What "Hardware policy"
+    }
+    Write-Host ("==> Hardware policy {0}: agent_allow_oc={1}, allow_hardware_tuning={2}, ec_machine_types={3}" -f `
+        $path, $policy["agent_allow_oc"], $policy["allow_hardware_tuning"], ($policy["ec_machine_types"] -join ",")) -ForegroundColor Cyan
 }
 
 function Get-GmeLegacyFiles {

@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import gme_hw_limits as hw_limits
 import gme_paths
 import gme_safe_io as safe_io
 import gme_win32 as win32
@@ -1385,8 +1386,14 @@ def stop_sensor_helper():
     _SENSOR_HELPER.stop()
 
 
-def set_wmi_custom_limits(pl2=-1, pl1=-1, cross=-1, cpu_temp=-1, gpu_temp=-1, full_speed=-1) -> dict:
-    args = ["-Action", "wmi-custom-set"]
+def set_wmi_custom_limits(pl2=-1, pl1=-1, cross=-1, cpu_temp=-1, gpu_temp=-1, full_speed=-1,
+                          ec_machine_types=None) -> dict:
+    """Custom EC limits. The helper writes them only when the machine type starts with one of
+    `ec_machine_types` (default: gme_hw_limits.DEFAULT_EC_MACHINE_TYPES); an empty list writes nothing."""
+    types = list(hw_limits.DEFAULT_EC_MACHINE_TYPES if ec_machine_types is None else ec_machine_types)
+    if not types:
+        return {"ok": False, "error": "ec_model_not_allowed", "machine_type": "", "applied": {}}
+    args = ["-Action", "wmi-custom-set", "-EcMachineTypes", ",".join(types)]
     if pl2 >= 60: args += ["-CpuPl2", str(int(pl2))]
     if pl1 >= 50: args += ["-CpuPl1", str(int(pl1))]
     if cross >= 30: args += ["-CpuCross", str(int(cross))]

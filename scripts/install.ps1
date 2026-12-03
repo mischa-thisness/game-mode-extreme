@@ -8,6 +8,8 @@
     3. Builds publish\GameModeExtreme.exe if the .NET 8 SDK is installed (unless -SkipBuild is passed) and installs it
     4. Registers & starts the elevated \LegionGamingModeWatcher Scheduled Task with -RegisterTask.
        An existing task is always re-registered so that it points at the admin-only copy.
+    5. Creates the admin-only hardware-policy.json next to the daemon when it is missing (agent OC opt-in,
+       allow_hardware_tuning, ec_machine_types; see SECURITY.md) and applies -AllowAgentOc / -DenyAgentOc.
 
     The task runs an all-users Python (3.12 or newer) by absolute path in isolated mode (-I). A per-user
     Python is rejected: the daemon runs with full administrator rights, so nothing it executes may be
@@ -22,13 +24,21 @@
     Python 3.12 or newer too.
 .PARAMETER RemoveLegacy
     Delete the daemon files that earlier versions deployed to %USERPROFILE%\.local\bin.
+.PARAMETER AllowAgentOc
+    Let AI agents (MCP / REST) change GPU OC and Lenovo EC limits, still only with confirm=true and within
+    the hardware limits. Written to the admin-only hardware-policy.json in the install directory; the
+    agent_allow_oc key in config.json is ignored.
+.PARAMETER DenyAgentOc
+    Withdraw that permission again (the default for new installs).
 #>
 param(
     [switch]$SkipBuild,
     [switch]$RegisterTask,
     [string]$InstallDir,
     [string]$PythonPath,
-    [switch]$RemoveLegacy
+    [switch]$RemoveLegacy,
+    [switch]$AllowAgentOc,
+    [switch]$DenyAgentOc
 )
 
 $ErrorActionPreference = 'Stop'
@@ -42,6 +52,10 @@ $InstallDir = [IO.Path]::GetFullPath($InstallDir)
 
 if (-not (Test-GmeAdministrator)) {
     Write-Error "install.ps1 writes to '$InstallDir' and must run in an elevated Administrator PowerShell session."
+    exit 1
+}
+if ($AllowAgentOc -and $DenyAgentOc) {
+    Write-Error "Pass either -AllowAgentOc or -DenyAgentOc, not both."
     exit 1
 }
 
@@ -80,6 +94,10 @@ Write-Host "==> Deploying daemon scripts to $InstallDir" -ForegroundColor Cyan
 $global:LASTEXITCODE = 0
 & (Join-Path $PSScriptRoot "sync-daemon.ps1") -InstallDir $InstallDir
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+$agentOc = $null
+if ($AllowAgentOc) { $agentOc = $true } elseif ($DenyAgentOc) { $agentOc = $false }
+Set-GmeHardwarePolicy -InstallDir $InstallDir -AgentAllowOc $agentOc
 
 if (-not (Test-Path $cfgFile)) {
     New-Item -ItemType Directory -Force -Path $cfgDir | Out-Null

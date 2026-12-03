@@ -498,6 +498,25 @@ public static class GameModeAgentCli
         }
     }
 
+    // The agent OC opt-in lives in the admin-only hardware policy next to the installed daemon and exe
+    // (daemon/gme_hw_limits.py), not in the user-writable config.json. Missing or unreadable: not allowed.
+    private static bool PolicyAllowsAgentOc()
+    {
+        try
+        {
+            string path = Path.Combine(AppContext.BaseDirectory, "hardware-policy.json");
+            if (!File.Exists(path)) return false;
+            using var doc = JsonDocument.Parse(File.ReadAllText(path));
+            return doc.RootElement.ValueKind == JsonValueKind.Object
+                && doc.RootElement.TryGetProperty("agent_allow_oc", out var v)
+                && v.ValueKind == JsonValueKind.True;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private static async Task<(bool Ok, JsonNode Payload)> ExecuteFallbackToolAsync(string name, JsonObject args)
     {
         var cfg = GamingModeConfig.Load();
@@ -519,7 +538,7 @@ public static class GameModeAgentCli
                 safety_guardrails = new
                 {
                     agent_mcp_enabled = cfg.Agent.AgentMcpEnabled,
-                    agent_allow_oc = cfg.Agent.AgentAllowOc,
+                    agent_allow_oc = PolicyAllowsAgentOc(),
                     token_required = true,
                     legacy_config_token = !string.IsNullOrWhiteSpace(cfg.Agent.AgentRemoteToken)
                 }
@@ -649,17 +668,17 @@ public static class GameModeAgentCli
                 return (true, JsonSerializer.SerializeToNode(new
                 {
                     ok = true,
-                    agent_allow_oc = cfg.Agent.AgentAllowOc,
+                    agent_allow_oc = PolicyAllowsAgentOc(),
                     global_tuning = cfg.Tuning
                 }, CompactJson)!);
             }
-            if (!cfg.Agent.AgentAllowOc)
+            if (!PolicyAllowsAgentOc())
             {
                 return (false, JsonSerializer.SerializeToNode(new
                 {
                     ok = false,
                     error = "agent_oc_disabled",
-                    hint = "Manually set agent.agent_allow_oc=true in ~/.config/gaming-mode/config.json and pass confirm=true."
+                    hint = "Only an administrator can opt in: re-run scripts\\install.ps1 -AllowAgentOc elevated (hardware-policy.json in the install directory), then pass confirm=true. agent_allow_oc in config.json is ignored."
                 }, CompactJson)!);
             }
             return (false, JsonSerializer.SerializeToNode(new

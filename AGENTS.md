@@ -17,10 +17,10 @@ Read [README.md](README.md) and [mcp/README.md](mcp/README.md) for architecture,
   - Deployed Scripts: `%ProgramFiles%\GameModeExtreme\` (admin-only; deployed by `scripts/install.ps1` / `scripts/sync-daemon.ps1` from an elevated shell). The elevated daemon must never execute or import anything from a user-writable location; The repo is the only source of truth (`sync-daemon.ps1` is deploy-only; `scripts/dev-run.ps1` runs the watcher from the checkout); never copy installed files or a live `config.json` back into tracked files. Use `daemon/gme_paths.py` for helper and tool paths, and write into the user-owned config/state folders only through `daemon/gme_safe_io.py`.
 - **Build & Test Commands:**
   - `dotnet build GameModeExtremeWin.csproj -c Release`
-  - `python -m py_compile daemon/gaming_mode_watcher.py daemon/gaming_telemetry_hw.py daemon/gaming_auto_classifier.py daemon/gme_agent_server.py daemon/gme_config_patch.py daemon/gme_paths.py daemon/gme_pipe.py daemon/gme_safe_io.py daemon/gme_win32.py mcp/game_mode_extreme_mcp.py`
+  - `python -m py_compile daemon/gaming_mode_watcher.py daemon/gaming_telemetry_hw.py daemon/gaming_auto_classifier.py daemon/gme_agent_server.py daemon/gme_config_patch.py daemon/gme_hw_limits.py daemon/gme_paths.py daemon/gme_pipe.py daemon/gme_safe_io.py daemon/gme_win32.py mcp/game_mode_extreme_mcp.py`
   - `python -m unittest discover -s tests` (engine tests use `tests/gme_fakes.py` through the `Effects` seam; never the real machine)
   - `python mcp/game_mode_extreme_mcp.py --self-test` (100% isolated temp directory — zero mutation to user config or live hardware!)
 - **Security & Hardware Safety Rules:**
   - Never commit personal hostnames, IPs, serials, tokens, or hardcoded user paths.
-  - Keep `agent.agent_allow_oc: false` by default; OC mutations require explicit human opt-in in `config.json` + `confirm: true` + hard safety ceilings.
+  - Keep `agent_allow_oc: false` by default; agent OC mutations require an administrator's opt-in in the admin-only `hardware-policy.json` (never `config.json`) + `confirm: true` + the shared limits in `daemon/gme_hw_limits.py`, which the daemon also enforces for `config.json` profiles and the pipe. Change limits only there (the helper's literals are checked against it by `tests/test_hw_limits.py`).
   - Keep `lock_vram_p0: false` (setting it true triggers a `-50 W` / 125 W TGP fallback on RTX 5090 Laptop `GB203`).

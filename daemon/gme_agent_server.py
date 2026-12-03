@@ -14,7 +14,8 @@ Security guardrails:
   - Server proof (/api/v1/auth/proof): clients check HMAC(token, nonce) before they send the token
   - Cache-Control: no-store on every response
   - Master kill switch (agent_mcp_enabled -> 503 on /mcp & /api/v1/*)
-  - Strict agent_allow_oc: false default + confirm: true + hard hardware safety ceilings
+  - Strict agent_allow_oc: false default (admin-only hardware-policy.json, not config.json) + confirm: true
+    + the shared hardware limits of gme_hw_limits, which the daemon also enforces for config.json and the pipe
   - Automatic secret redaction in config outputs (gme://config, gme_config, GET /api/v1/config)
 """
 from __future__ import annotations
@@ -46,6 +47,7 @@ if str(_THIS_DIR) not in sys.path:
 
 import gaming_auto_classifier as auto_clf
 import gme_config_patch as cfg_patch
+import gme_hw_limits as hw_limits
 import gme_safe_io as safe_io
 
 try:
@@ -99,6 +101,8 @@ _HUMAN_ONLY_AGENT_KEYS = frozenset({
 })
 
 VALID_POWER_MODES = {"", "quiet", "balance", "performance", "extreme", "godmode"}
+# Power modes an agent may only select with agent_allow_oc + confirm (God Mode = custom EC power limits).
+OC_GATED_POWER_MODES = {"godmode"}
 
 LIGHT_MULTITASK_ACTIONS_BASE: Dict[str, Any] = {
     "power_mode": "balance",
@@ -174,16 +178,8 @@ DEFAULT_TUNING: Dict[str, Any] = {
     "pin_launchers_to_ecores": True,
 }
 
-OC_SAFETY_CEILINGS: Dict[str, Tuple[int, int]] = {
-    "gpu_core_offset_mhz": (-250, 450),
-    "gpu_mem_offset_mhz": (-500, 2000),
-    "gpu_volt_cap_mv": (750, 1050),  # 0 also valid (stock/disabled)
-    "cpu_pl2_watts": (60, 210),
-    "cpu_pl1_watts": (50, 165),
-    "cpu_cross_load_watts": (30, 105),
-    "cpu_temp_limit_c": (85, 105),
-    "gpu_temp_limit_c": (75, 87),
-}
+# The one hardware limit table (gme_hw_limits.HW_LIMITS); 0 is also valid for gpu_volt_cap_mv.
+OC_SAFETY_CEILINGS: Dict[str, Tuple[int, int]] = hw_limits.HW_LIMITS
 
 OC_GATED_KEYS: Set[str] = {
     "gpu_oc_enabled",
@@ -213,6 +209,12 @@ ACTION_BOOL_KEYS: Set[str] = {
 }
 ACTION_STR_KEYS: Set[str] = {"power_mode", "gaming_audio_output_match", "gaming_audio_input_match"}
 ALL_ACTION_KEYS: Set[str] = ACTION_BOOL_KEYS | ACTION_STR_KEYS
+
+AGENT_OC_OPT_IN_HINT = (
+    "Only the machine's administrator can opt in: re-run scripts\\install.ps1 -AllowAgentOc from an elevated "
+    "PowerShell (or set \"agent_allow_oc\": true in hardware-policy.json in the install directory as "
+    "administrator), then call again with confirm=true. agent_allow_oc in config.json is ignored."
+)
 
 VRAM_P0_WARNING = (
     "WARNING: Setting lock_vram_p0=true calls nvmlDeviceSetMemoryLockedClocks, which triggers "
@@ -358,6 +360,15 @@ class _ConfigSnapshot(dict):
     baseline: Optional[Dict[str, Any]] = None
 
 
+def _hardware_policy_summary() -> Dict[str, Any]:
+    pol = hw_limits.load_policy()
+    return {
+        "hardware_policy_file": hw_limits.policy_location(),
+        "allow_hardware_tuning": bool(pol["allow_hardware_tuning"]),
+        "ec_machine_types": list(pol["ec_machine_types"]),
+    }
+
+
 def get_agent_cfg(cfg: Optional[Dict[str, Any]] = None, honor_env: bool = True) -> Dict[str, Any]:
     """Agent settings from config.json.
 
@@ -370,10 +381,6 @@ def get_agent_cfg(cfg: Optional[Dict[str, Any]] = None, honor_env: bool = True) 
     block = c.get("agent")
     if isinstance(block, dict):
         out.update(block)
-    # Also honor top-level keys if present for user convenience
-    for k in DEFAULT_AGENT_CONFIG:
-        if k in c and c[k] is not None:
-            out[k] = c[k]
     if honor_env:
         env_host = os.environ.get("GME_MCP_HOST", "").strip()
         if env_host:
@@ -387,7 +394,9 @@ def get_agent_cfg(cfg: Optional[Dict[str, Any]] = None, honor_env: bool = True) 
             except ValueError:
                 pass
     out["agent_mcp_enabled"] = bool(out.get("agent_mcp_enabled", True))
-    out["agent_allow_oc"] = bool(out.get("agent_allow_oc", False))
+    # The OC opt-in is read from the admin-only hardware policy only. config.json is writable by every
+    # process running as the user (coding agents included), so its agent_allow_oc is ignored.
+    out["agent_allow_oc"] = bool(hw_limits.load_policy().get("agent_allow_oc", False))
     out["agent_mcp_host"] = str(out.get("agent_mcp_host") or DEFAULT_MCP_HOST).strip()
     try:
         port_i = int(out.get("agent_mcp_port", DEFAULT_MCP_PORT))
@@ -809,6 +818,7 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
                 "description": "Map of action keys to values (e.g. {'stop_chrome': false, 'stop_antigravity': true, 'power_mode': 'extreme'}).",
             },
             "reload": {"type": "boolean", "description": "Reload watcher daemon after write (default true)."},
+            "confirm": {"type": "boolean", "description": "Required (with agent_allow_oc) to set power_mode 'godmode'."},
         },
         required=["action"],
         read_only=False,
@@ -854,12 +864,12 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
     _tool_spec(
         "gme_config",
         "Read or Update General Watcher Settings & Guardrails",
-        "Read ~/.config/gaming-mode/config.json (with secret tokens automatically redacted) or update safe watcher, telemetry, detection, and auto-classifier settings. Cannot self-escalate agent_allow_oc or modify agent_remote_token.",
+        "Read ~/.config/gaming-mode/config.json (with secret tokens automatically redacted) or update safe watcher, telemetry, detection, and auto-classifier settings. Cannot change agent_allow_oc (admin-only hardware policy) or modify agent_remote_token.",
         {
             "action": {"type": "string", "enum": ["get", "set"], "description": "'get' (redacted config) or 'set' safe general fields."},
             "updates": {
                 "type": "object",
-                "description": "Allowed fields: enabled, poll_interval_sec, game_start_confirm_sec, game_exit_debounce_sec, game_path_roots, ignore_game_path_substrings, ignore_game_exes, ignore_steam_appids, extra_game_exes, telemetry, auto_classify, and disabling agent_allow_oc.",
+                "description": "Allowed fields: enabled, poll_interval_sec, game_start_confirm_sec, game_exit_debounce_sec, game_path_roots, ignore_game_path_substrings, ignore_game_exes, ignore_steam_appids, extra_game_exes, telemetry, auto_classify, and agent.agent_mcp_enabled. agent_allow_oc is set by an administrator in hardware-policy.json, never here.",
             },
             "reload": {"type": "boolean", "description": "Reload watcher daemon after write (default true)."},
         },
@@ -1151,6 +1161,7 @@ class GmeAgentController:
                     "legacy_config_token": bool(ag["agent_remote_token"]),
                     "oc_safety_ceilings": OC_SAFETY_CEILINGS,
                     "lock_vram_p0_warning": VRAM_P0_WARNING,
+                    **_hardware_policy_summary(),
                 },
             }
             if include_dry:
@@ -1190,6 +1201,7 @@ class GmeAgentController:
                 "legacy_config_token": bool(ag["agent_remote_token"]),
                 "oc_safety_ceilings": OC_SAFETY_CEILINGS,
                 "lock_vram_p0_warning": VRAM_P0_WARNING,
+                **_hardware_policy_summary(),
             },
             "profile_count": len(cfg.get("profiles") or {}),
             "hint": "Watcher daemon is not running; config/profile/classifier/session tools remain fully operational.",
@@ -1392,7 +1404,9 @@ class GmeAgentController:
 
     # --- Validation Helpers for Actions & Tuning ---
 
-    def _validate_actions_patch(self, patch: Dict[str, Any]) -> Tuple[bool, Dict[str, Any], Optional[str]]:
+    def _validate_actions_patch(
+        self, patch: Dict[str, Any], cfg: Optional[Dict[str, Any]] = None, confirm: bool = False
+    ) -> Tuple[bool, Dict[str, Any], Optional[str]]:
         if not isinstance(patch, dict):
             return False, {}, "actions must be a JSON object"
         cleaned: Dict[str, Any] = {}
@@ -1407,6 +1421,13 @@ class GmeAgentController:
                 sv = str(v or "").strip().lower()
                 if sv not in VALID_POWER_MODES:
                     return False, {}, f"Invalid power_mode {sv!r}; allowed: {sorted(VALID_POWER_MODES)}"
+                if sv in OC_GATED_POWER_MODES:
+                    # God Mode runs the EC's custom power limits: the same gate as the OC/EC tuning keys.
+                    if not get_agent_cfg(cfg)["agent_allow_oc"]:
+                        return False, {}, ("power_mode 'godmode' is gated like GPU OC / EC limits and "
+                                           "agent_allow_oc is false. " + AGENT_OC_OPT_IN_HINT)
+                    if not confirm:
+                        return False, {}, "power_mode 'godmode' requires confirm=true."
                 cleaned[k] = sv
             else:
                 cleaned[k] = str(v or "").strip()[:160]
@@ -1430,7 +1451,8 @@ class GmeAgentController:
                     "ok": False,
                     "error": "agent_oc_disabled",
                     "message": "Agent OC/EC hardware mutations are blocked by default (agent_allow_oc=false).",
-                    "hint": "To opt in, manually set \"agent\": { \"agent_allow_oc\": true } in ~/.config/gaming-mode/config.json, run 'gaming-mode reload' (or gme_mode action=reload_watcher), then pass confirm=true.",
+                    "hint": AGENT_OC_OPT_IN_HINT,
+                    "policy_file": hw_limits.policy_location(),
                 }
             if not confirm:
                 return False, {}, {
@@ -1569,7 +1591,9 @@ class GmeAgentController:
                     existing["multitask_mode"] = False
 
             if "actions" in args and args["actions"] is not None:
-                ok_a, clean_a, err_a = self._validate_actions_patch(args["actions"])
+                ok_a, clean_a, err_a = self._validate_actions_patch(
+                    args["actions"], cfg, confirm=bool(args.get("confirm", False))
+                )
                 if not ok_a:
                     return False, {"ok": False, "error": "invalid_actions", "message": err_a}
                 act_dict = dict(existing.get("actions") or {})
@@ -1922,7 +1946,7 @@ class GmeAgentController:
             updates = args.get("updates")
             if not isinstance(updates, dict) or not updates:
                 return False, {"ok": False, "error": "missing_updates", "hint": "Provide an 'updates' object mapping action keys to values."}
-            ok_v, clean, err = self._validate_actions_patch(updates)
+            ok_v, clean, err = self._validate_actions_patch(updates, cfg, confirm=bool(args.get("confirm", False)))
             if not ok_v:
                 return False, {"ok": False, "error": "invalid_policy_updates", "message": err}
 
@@ -2001,7 +2025,8 @@ class GmeAgentController:
                 "ok": False,
                 "error": "agent_oc_disabled",
                 "message": "GPU OC and Lenovo EC power-limit mutations are disabled by default (agent_allow_oc=false).",
-                "hint": "To allow AI-assisted OC updates, manually edit ~/.config/gaming-mode/config.json and set \"agent\": { \"agent_allow_oc\": true }, run 'gaming-mode reload' (or gme_mode action=reload_watcher), then call gme_oc_profile with confirm=true.",
+                "hint": AGENT_OC_OPT_IN_HINT,
+                "policy_file": hw_limits.policy_location(),
             }
 
         confirm = bool(args.get("confirm", False))
@@ -2187,16 +2212,16 @@ class GmeAgentController:
                     return False, {"ok": False, "error": "invalid_type", "key": k, "expected": "object"}
                 ag_block = dict(cfg.get("agent") or DEFAULT_AGENT_CONFIG)
                 for ak, av in v.items():
-                    # Hard anti-escalation rule: agents cannot enable agent_allow_oc or alter the token, bind or TLS settings
+                    # Hard anti-escalation rule: agents cannot change agent_allow_oc (it lives in the admin-only
+                    # hardware policy) or alter the token, bind or TLS settings
                     if ak == "agent_allow_oc":
-                        if av is True:
-                            return False, {
-                                "ok": False,
-                                "error": "human_edit_required",
-                                "message": "Security guardrail: an agent cannot self-enable agent_allow_oc. Edit ~/.config/gaming-mode/config.json manually.",
-                            }
-                        if av is False:
-                            ag_block["agent_allow_oc"] = False
+                        return False, {
+                            "ok": False,
+                            "error": "human_edit_required",
+                            "message": "Security guardrail: agent_allow_oc is set by an administrator in the hardware policy, not in config.json.",
+                            "hint": AGENT_OC_OPT_IN_HINT,
+                            "policy_file": hw_limits.policy_location(),
+                        }
                     elif ak in _HUMAN_ONLY_AGENT_KEYS:
                         return False, {
                             "ok": False,
@@ -2209,7 +2234,14 @@ class GmeAgentController:
                         return False, {"ok": False, "error": "invalid_agent_field", "field": ak}
                 cfg["agent"] = ag_block
                 updated_keys.append("agent")
-            elif k == "agent_allow_oc" or k in _HUMAN_ONLY_AGENT_KEYS:
+            elif k in hw_limits.DEFAULT_POLICY:
+                return False, {
+                    "ok": False,
+                    "error": "human_edit_required",
+                    "message": f"Security guardrail: '{k}' is set by an administrator in the hardware policy, not in config.json.",
+                    "policy_file": hw_limits.policy_location(),
+                }
+            elif k in _HUMAN_ONLY_AGENT_KEYS:
                 return False, {
                     "ok": False,
                     "error": "human_edit_required",
@@ -2397,7 +2429,8 @@ class GmeAgentController:
                         "Control Game Mode Extreme on Windows 11: inspect status/telemetry/sessions, "
                         "switch Full Lockdown / Light Multitask / Bypass modes, manage per-game profiles, "
                         "run the 3-Layer Auto-Classifier, audit driver TDR/WHEA health, and configure services policy. "
-                        "GPU OC / EC power mutations are blocked unless agent_allow_oc=true and confirm=true."
+                        "GPU OC / EC power mutations are blocked unless an administrator set agent_allow_oc=true "
+                        "and you pass confirm=true. Change settings through these tools, not by editing config.json."
                     ),
                 },
             }

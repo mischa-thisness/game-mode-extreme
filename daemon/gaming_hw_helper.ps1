@@ -20,7 +20,10 @@ param(
     [int]$GpuCrossPwr = -1,
     [int]$GpuPwrOff = -1,
     [int]$CpuBoostEn = -1,
-    [int]$GpuBoostEn = -1
+    [int]$GpuBoostEn = -1,
+    # wmi-custom-set only: comma-separated machine-type prefixes (Win32_ComputerSystem.Model) on which EC
+    # power/temperature limits may be written; the daemon passes ec_machine_types from hardware-policy.json.
+    [string]$EcMachineTypes = "83F5"
 )
 
 $ErrorActionPreference = 'Stop'
@@ -220,6 +223,15 @@ if ($Action -eq "wmi-custom-set") {
         @{ ok = $false; error = "LENOVO_OTHER_METHOD unavailable" } | ConvertTo-Json -Compress
         exit 0
     }
+    # EC limits are only written on machine types the hardware policy lists (default: 83F5, the model
+    # these ceilings were verified on).
+    $machineTypes = Get-MachineTypes
+    $allowedTypes = @($EcMachineTypes.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^[A-Za-z0-9]{2,16}$' })
+    $modelAllowed = [bool]($machineTypes | Where-Object { $mt = $_; $allowedTypes | Where-Object { $mt -like "$_*" } })
+    if (-not $modelAllowed) {
+        @{ ok = $false; error = "ec_model_not_allowed"; machine_type = (@($machineTypes) + @(''))[0]; applied = @{} } | ConvertTo-Json -Depth 4 -Compress
+        exit 0
+    }
     $applied = @{}
     $skipped = @()
     # A value that cannot be read back cannot be restored after the session, so it is not written either.
@@ -227,6 +239,7 @@ if ($Action -eq "wmi-custom-set") {
         if ((Get-WmiFeature $other $EcLimitIds[$name]) -lt 0) { $script:skipped += $name; return }
         $script:applied[$name] = Set-WmiFeature $other $EcLimitIds[$name] $val
     }
+    # Same ranges as HW_LIMITS in daemon\gme_hw_limits.py.
     if ($CpuPl2 -ge 60 -and $CpuPl2 -le 210)     { Set-Restorable cpu_pl2 $CpuPl2 }
     if ($CpuPl1 -ge 50 -and $CpuPl1 -le 165)     { Set-Restorable cpu_pl1 $CpuPl1 }
     if ($CpuCross -ge 30 -and $CpuCross -le 105) { Set-Restorable cpu_cross $CpuCross }
@@ -235,7 +248,6 @@ if ($Action -eq "wmi-custom-set") {
     # 83F5 BIOS fix: God Mode (0xFF) defaults the GPU to 95W cTGP + 15W DB (110W) and 0x0204=40W, so unlock
     # 150W cTGP + 25W Dynamic Boost (175W) + 135W cross-power matching Extreme mode. These wattages are
     # specific to that machine type and are never written on any other model.
-    $machineTypes = Get-MachineTypes
     $gpuUnlock = [bool]($machineTypes | Where-Object { $_ -like '83F5*' })
     if ($gpuUnlock) {
         Set-Restorable gpu_ctgp 150
@@ -339,9 +351,10 @@ if ($Action -eq "gpu-oc-get") {
 }
 
 if ($Action -eq "gpu-oc-set") {
-    # Hard safety bounds regardless of caller input
-    $safeCore = [Math]::Max(-250, [Math]::Min(550, $CoreMhz))
-    $safeMem  = [Math]::Max(-500, [Math]::Min(2200, $MemMhz))
+    # Hard safety bounds regardless of caller input. Keep equal to HW_LIMITS in daemon\gme_hw_limits.py
+    # (tests\test_hw_limits.py compares them).
+    $safeCore = [Math]::Max(-250, [Math]::Min(450, $CoreMhz))
+    $safeMem  = [Math]::Max(-500, [Math]::Min(2000, $MemMhz))
     $safeCap  = if ($VoltCapMv -ge 750 -and $VoltCapMv -le 1050) { $VoltCapMv } else { 0 }
 
     $p0Id   = [NvAPIWrapper.Native.GPU.PerformanceStateId]::P0_3DPerformance

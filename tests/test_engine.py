@@ -652,5 +652,76 @@ class HandleCommandTests(_EngineTestBase):
         self.assertIn("apollo", res["failed_steps"])
 
 
+class HardwareLimitTests(_EngineTestBase):
+    """config.json and the pipe are user-writable: the engine clamps OC/EC values to gme_hw_limits and honours
+    the admin-only hardware policy before anything reaches the helpers."""
+
+    def setUp(self):
+        super().setUp()
+        self.policy_file = self.tmp / "hardware-policy.json"
+        p = mock.patch.object(w.hw_limits, "POLICY_FILE", self.policy_file)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def write_policy(self, data):
+        self.policy_file.write_text(json.dumps(data), encoding="utf-8")
+        w.hw_limits._policy_cache["key"] = None
+
+    def calls_of(self, name):
+        return [c for c in self.fx.calls if c[0] == name]
+
+    def test_out_of_range_profile_values_are_clamped_at_lockdown(self):
+        self.configure(tuning={"gpu_oc_enabled": True, "gpu_core_offset_mhz": 4500, "gpu_mem_offset_mhz": 2200,
+                               "gpu_volt_cap_mv": 1300, "custom_power_limits_enabled": True, "cpu_pl2_watts": 400,
+                               "cpu_temp_limit_c": 120})
+        self.engine()._enter_lockdown(["exe:game.exe"], source="manual")
+        oc = self.calls_of("hw.set_gpu_oc")
+        self.assertEqual(oc[0][1], (450, 2000, 0))
+        ec = self.calls_of("hw.set_wmi_custom_limits")[0][2]
+        self.assertEqual((ec["pl2"], ec["cpu_temp"]), (210, 105))
+        self.assertEqual(ec["ec_machine_types"], ["83F5"])
+        self.assertTrue(any("Hardware limits" in m for m in self.logs))
+
+    def test_policy_can_disable_hardware_tuning(self):
+        self.write_policy({"allow_hardware_tuning": False})
+        self.configure(tuning={"gpu_oc_enabled": True, "gpu_core_offset_mhz": 100, "custom_power_limits_enabled": True,
+                               "fan_full_speed": True, "lock_vram_p0": True})
+        eng = self.engine()
+        eng._enter_lockdown(["exe:game.exe"], source="manual")
+        for name in ("hw.set_gpu_oc", "hw.set_wmi_custom_limits", "hw.set_fan_fullspeed", "nvml.lock_memory_p0"):
+            self.assertEqual(self.calls_of(name), [], name)
+        self.assertNotEqual(eng.state["snapshot"]["power_mode_applied"], "godmode")
+
+    def test_ec_limits_refused_for_an_unlisted_machine_type(self):
+        self.fx.hw.results["set_wmi_custom_limits"] = {"ok": False, "error": "ec_model_not_allowed", "machine_type": "82XX"}
+        self.configure(tuning={"custom_power_limits_enabled": True})
+        eng = self.engine()
+        eng._enter_lockdown(["exe:game.exe"], source="manual")
+        snap = eng.state["snapshot"]
+        self.assertFalse(snap["ec_limits_written"])
+        self.assertEqual(snap["prior_ec_limits"], {})
+
+    def test_pipe_gpu_oc_set_is_clamped(self):
+        eng = self.engine()
+        eng.handle_command("gpu-oc-set 900 3000 1200")
+        self.assertTrue(self.fx.called("hw.set_gpu_oc", 450, 2000, 0))
+
+    def test_pipe_hardware_commands_obey_the_policy(self):
+        self.write_policy({"allow_hardware_tuning": False})
+        eng = self.engine()
+        for cmd in ("gpu-oc-set 100 0", "fan-fullspeed on", "vram-p0-lock on"):
+            with self.subTest(cmd=cmd):
+                res = eng.handle_command(cmd)
+                self.assertEqual(res["error"], "hardware_tuning_disabled")
+        self.assertEqual(self.calls_of("hw.set_gpu_oc") + self.calls_of("hw.set_fan_fullspeed"), [])
+        # Going back to stock stays possible.
+        eng.handle_command("gpu-oc-set 0 0 0")
+        eng.handle_command("fan-fullspeed off")
+        eng.handle_command("vram-p0-lock off")
+        self.assertTrue(self.fx.called("hw.set_gpu_oc", 0, 0, 0))
+        self.assertTrue(self.fx.called("hw.set_fan_fullspeed", False))
+        self.assertIn("nvml.reset_memory_lock", self.fx.names())
+
+
 if __name__ == "__main__":
     unittest.main()

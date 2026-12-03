@@ -355,10 +355,14 @@ def run_self_test() -> int:
         "GME_MCP_PORT",
     )
     saved_env = {k: os.environ.get(k) for k in env_keys}
+    saved_policy_file = core.hw_limits.POLICY_FILE
 
     try:
         with tempfile.TemporaryDirectory(prefix="gme_mcp_selftest_") as td:
             tmp_root = Path(td)
+            # Isolated admin hardware policy (absent = safe defaults), never the installed one.
+            policy_file = tmp_root / "hardware-policy.json"
+            core.hw_limits.POLICY_FILE = policy_file
             cfg_dir = tmp_root / "config"
             state_dir = tmp_root / "state"
             sess_dir = state_dir / "sessions"
@@ -523,10 +527,19 @@ def run_self_test() -> int:
             ok_esc, err_esc = ctrl.call_tool("gme_config", {"action": "set", "updates": {"agent": {"agent_allow_oc": True}}})
             check("gme_config blocks self-escalation of agent_allow_oc", (not ok_esc) and err_esc.get("error") == "human_edit_required")
 
-            # Simulate human manually enabling agent_allow_oc in config.json
+            ok_gm, err_gm = ctrl.call_tool("gme_services_policy", {"action": "set", "updates": {"power_mode": "godmode"}, "confirm": True})
+            check("gme_services_policy gates power_mode=godmode like OC", (not ok_gm) and err_gm.get("error") == "invalid_policy_updates")
+
+            # agent_allow_oc in the user-writable config.json is ignored (any local process could set it)
             c_now = core.load_config_file()
             c_now["agent"]["agent_allow_oc"] = True
+            c_now["agent_allow_oc"] = True
             core.save_config_file(c_now)
+            ok_cfg_oc, err_cfg_oc = ctrl.call_tool("gme_oc_profile", {"action": "set", "gpu_core_offset_mhz": 100, "confirm": True})
+            check("agent_allow_oc in config.json does not unlock OC", (not ok_cfg_oc) and err_cfg_oc.get("error") == "agent_oc_disabled")
+
+            # Simulate the administrator opting in through the admin-only hardware policy
+            policy_file.write_text(json.dumps({"agent_allow_oc": True}), encoding="utf-8")
 
             ok_noconf, err_nc = ctrl.call_tool("gme_oc_profile", {"action": "set", "gpu_core_offset_mhz": 120})
             check("gme_oc_profile requires confirm=true", (not ok_noconf) and err_nc.get("error") == "confirmation_required")
@@ -539,6 +552,9 @@ def run_self_test() -> int:
 
             ok_oc_good, res_oc = ctrl.call_tool("gme_oc_profile", {"action": "set", "gpu_oc_enabled": True, "gpu_core_offset_mhz": 150, "gpu_mem_offset_mhz": 500, "gpu_volt_cap_mv": 925, "confirm": True})
             check("gme_oc_profile allows safe confirmed write when opted in", ok_oc_good and res_oc["global_tuning"]["gpu_core_offset_mhz"] == 150)
+
+            ok_gm2, _ = ctrl.call_tool("gme_services_policy", {"action": "set", "updates": {"power_mode": "godmode"}, "confirm": True, "reload": False})
+            check("power_mode=godmode allowed with the policy opt-in and confirm=true", ok_gm2)
 
             # 3. Live ephemeral HTTP server tests (port 0 on 127.0.0.1)
             srv = core.GmeAgentHttpServer(engine=None, host="127.0.0.1", port=0)
@@ -632,6 +648,7 @@ def run_self_test() -> int:
             finally:
                 srv.stop()
     finally:
+        core.hw_limits.POLICY_FILE = saved_policy_file
         for k, v in saved_env.items():
             if v is None:
                 os.environ.pop(k, None)
