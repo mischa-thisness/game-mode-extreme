@@ -195,6 +195,21 @@ class AgentControllerWriteTests(_ConfigFileTestBase):
         out[1]["enabled"] = False
         self.assertTrue(eng.cfg["enabled"], "the tool's copy is not the engine's config")
 
+    def test_standalone_reload_is_verified_and_retried(self):
+        # COR-17: a busy pipe used to drop the reload, leaving the daemon on the old config.
+        replies = iter([None, {"ok": True}])
+        with mock.patch.object(agent, "send_named_pipe_command", side_effect=lambda *a, **k: next(replies)) as send, \
+                mock.patch.object(agent, "_daemon_pipe_present", return_value=True), \
+                mock.patch.object(agent.time, "sleep"):
+            self.assertTrue(agent.GmeAgentController._reload_watcher())
+        self.assertEqual(send.call_count, 2)
+
+    def test_standalone_reload_without_a_daemon_gives_up_at_once(self):
+        with mock.patch.object(agent, "send_named_pipe_command", return_value=None) as send, \
+                mock.patch.object(agent, "_daemon_pipe_present", return_value=False):
+            self.assertFalse(agent.GmeAgentController._reload_watcher())
+        self.assertEqual(send.call_count, 1)
+
     def test_standalone_save_keeps_kill_switch_set_elsewhere(self):
         _write(self.path, {"profiles": {"steam:1": {"label": "x"}}, "agent": {"agent_mcp_enabled": True}})
         ctrl = agent.GmeAgentController(engine=None)

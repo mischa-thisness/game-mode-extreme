@@ -39,6 +39,7 @@ public partial class MainWindow : Window
     private bool _suppressProfUi;
     private int _activeNav;
     private readonly DispatcherTimer _pollTimer;
+    private bool _pollBusy;
     private readonly Dictionary<string, (CheckBox Toggle, TextBlock LiveBadge, Border LivePill)> _appRows = new();
     private LocalAudioInventory _audioInv = new();
     private TelemetrySnapshotDto? _lastTelemetry;
@@ -61,11 +62,18 @@ public partial class MainWindow : Window
         _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
         _pollTimer.Tick += async (_, _) =>
         {
-            await RefreshLiveStateAsync(includeDryRun: false);
-            if (_activeNav == 0 || _activeNav == 1 || _activeNav == 5)
-                await RefreshTelemetryAsync();
-            if (_activeNav == 5)
-                await RefreshSessionsAsync();
+            // A slow reply must not let the next tick start a second, overlapping round of pipe calls.
+            if (_pollBusy) return;
+            _pollBusy = true;
+            try
+            {
+                await RefreshLiveStateAsync(includeDryRun: false);
+                if (_activeNav == 0 || _activeNav == 1 || _activeNav == 5)
+                    await RefreshTelemetryAsync();
+                if (_activeNav == 5)
+                    await RefreshSessionsAsync();
+            }
+            finally { _pollBusy = false; }
         };
     }
 

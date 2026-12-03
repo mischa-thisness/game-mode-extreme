@@ -171,10 +171,26 @@ class PipeServerTests(unittest.TestCase):
         self.assertIn(gme_pipe.current_user_sid(), owners)
         self.assertNotIn("S-1-5-11", owners)  # Authenticated Users
 
-    def test_missing_pipe_returns_none_within_timeout(self):
+    def test_missing_pipe_is_reported_quickly(self):
+        # An absent daemon answers "offline" fast, not after the whole busy-wait timeout.
         t0 = time.monotonic()
-        self.assertIsNone(self.req("status", timeout_ms=300))
-        self.assertLess(time.monotonic() - t0, 2.0)
+        self.assertIsNone(self.req("status", timeout_ms=5000))
+        self.assertLess(time.monotonic() - t0, 1.5)
+        self.assertFalse(gme_pipe.pipe_exists(self.name))
+
+    def test_pipe_exists_while_every_instance_is_busy(self):
+        self.start(max_instances=2)
+        self.assertTrue(gme_pipe.pipe_exists(self.name))
+        t = threading.Thread(target=lambda: self.req("slow"))
+        t.start()
+        time.sleep(0.2)
+        self.assertTrue(gme_pipe.pipe_exists(self.name))
+        self.release_slow.set()
+        t.join(5)
+
+    def test_server_appearing_shortly_after_the_request_is_reached(self):
+        threading.Timer(0.1, self.start).start()
+        self.assertEqual(self.req("status", timeout_ms=2000), {"ok": True, "cmd": "status"})
 
     def test_silent_server_reply_times_out(self):
         self.start()

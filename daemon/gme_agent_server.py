@@ -421,6 +421,18 @@ def send_named_pipe_command(command: str, timeout_ms: int = 2500) -> Optional[Di
         return None
 
 
+def _daemon_pipe_present() -> bool:
+    """True when the daemon's pipe exists (even if every instance is busy right now)."""
+    if os.name != "nt" or os.environ.get("GME_SKIP_PIPE", "").strip() in ("1", "true", "yes"):
+        return False
+    try:
+        import gme_pipe
+
+        return gme_pipe.pipe_exists(PIPE_NAME)
+    except Exception:
+        return False
+
+
 # ---------------------------------------------------------------------------
 # SSE Broadcaster
 # ---------------------------------------------------------------------------
@@ -827,9 +839,24 @@ class GmeAgentController:
         ops = cfg_patch.diff(base if isinstance(base, dict) else load_config_file(), dict(cfg))
         ok = patch_config_file(ops)
         if ok and reload_watcher:
-            send_named_pipe_command("reload", timeout_ms=1500)
+            self._reload_watcher()
         self._emit_status_event("config_updated")
         return ok
+
+    @staticmethod
+    def _reload_watcher(attempts: int = 3) -> bool:
+        """Asks a running daemon to re-read config.json and checks that it did; retried a few times so a
+        busy pipe does not leave the daemon on the old config. False when no daemon answered (it reads
+        the file when it starts)."""
+        for attempt in range(attempts):
+            resp = send_named_pipe_command("reload", timeout_ms=3000)
+            if isinstance(resp, dict) and resp.get("ok"):
+                return True
+            if resp is None and not _daemon_pipe_present():
+                return False  # no daemon running: nothing to reload
+            if attempt + 1 < attempts:
+                time.sleep(0.5)
+        return False
 
     def _ipc_or_engine(self, cmd: str, timeout_ms: int = 4000) -> Optional[Dict[str, Any]]:
         if self.engine is not None:

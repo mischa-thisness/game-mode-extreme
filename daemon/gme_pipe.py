@@ -560,8 +560,22 @@ class PipeServer:
 # ---------------------------------------------------------------------------
 
 
+def pipe_exists(name: str = PIPE_NAME) -> bool:
+    """True when a server has the pipe open, even if every instance is busy right now."""
+    if kernel32.WaitNamedPipeW(name, 1):
+        return True
+    return ctypes.get_last_error() != ERROR_FILE_NOT_FOUND
+
+
+# How long a missing pipe is retried: covers a daemon that is re-creating its pipe (older daemons had a
+# gap between instances); an absent daemon is reported quickly instead of after the whole timeout.
+MISSING_PIPE_RETRY_SEC = 0.25
+
+
 def _open_client(name: str, deadline: float) -> tuple:
-    """Opens the pipe, retrying while every instance is busy or the server is between instances."""
+    """Opens the pipe, retrying while every instance is busy (until `deadline`) or briefly while it is
+    missing."""
+    missing_deadline = min(deadline, time.monotonic() + MISSING_PIPE_RETRY_SEC)
     last_err = 0
     while True:
         h = kernel32.CreateFileW(
@@ -576,7 +590,10 @@ def _open_client(name: str, deadline: float) -> tuple:
         if h and h != INVALID_HANDLE_VALUE:
             return h, 0
         last_err = ctypes.get_last_error()
-        remaining = int((deadline - time.monotonic()) * 1000)
+        if last_err == ERROR_FILE_NOT_FOUND:
+            remaining = int((missing_deadline - time.monotonic()) * 1000)
+        else:
+            remaining = int((deadline - time.monotonic()) * 1000)
         if last_err not in (ERROR_PIPE_BUSY, ERROR_FILE_NOT_FOUND) or remaining <= 0:
             return None, last_err
         if last_err == ERROR_PIPE_BUSY:
