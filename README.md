@@ -315,7 +315,7 @@ gaming-mode clear-history      # Delete saved sessions, Steam/fingerprint caches
 gaming-mode purge-ram          # Run one-shot Windows Standby RAM purge right now
 gaming-mode toggle | on | off  # Manual lockdown override / desktop restore
 gaming-mode light-multitask    # Engage Light Multitask Mode manually
-gaming-mode bypass             # Suppress auto-lockdown for current session
+gaming-mode bypass             # Suppress auto-lockdown for the running game (needs a game running)
 gaming-mode reload             # Live-reload %USERPROFILE%\.config\gaming-mode\config.json
 gaming-mode log                # Tail recent watcher daemon log entries
 gaming-mode json <cmd>         # Raw JSON output for any IPC command

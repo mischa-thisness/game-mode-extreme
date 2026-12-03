@@ -22,7 +22,7 @@ Usage:
   gaming-mode toggle           Toggle Full Gaming Lockdown ON / Restore Full Desktop OFF
   gaming-mode on | lockdown    Engage Full Gaming Lockdown immediately (manual)
   gaming-mode light-multitask  Engage Light Multitask Mode (desktop/displays untouched + telemetry)
-  gaming-mode bypass           Bypass auto-lockdown for the current game session
+  gaming-mode bypass           Bypass auto-lockdown for the running game (needs a game running)
   gaming-mode off | restore    Restore Full Desktop immediately (Exit Gaming Mode)
   gaming-mode reload           Reload %USERPROFILE%\.config\gaming-mode\config.json
   gaming-mode log              Tail recent watcher daemon log entries
@@ -149,7 +149,7 @@ try {
 }
 
 if (-not $obj.ok) {
-    Write-Error ("Gaming Mode error: " + $obj.error)
+    Write-Error ("Gaming Mode error: " + $obj.error + $(if ($obj.message) { " -- " + $obj.message } else { "" }))
     exit 1
 }
 

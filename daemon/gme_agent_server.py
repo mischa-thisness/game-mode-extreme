@@ -1528,6 +1528,19 @@ class GmeAgentController:
             if action == "bypass":
                 resp = self._ipc_or_engine("off", timeout_ms=8000)
 
+        # A session bypass needs a running game. With persist_profile the saved Bypass profile is what counts.
+        if (action == "bypass" and isinstance(resp, dict) and not resp.get("ok")
+                and resp.get("error") == "no_active_game" and persisted_key):
+            self._emit_status_event("mode_changed")
+            return True, {
+                "ok": True,
+                "action": action,
+                "state": "off",
+                "message": f"No game is running; profile '{persisted_key}' was saved as Bypass for its next launch.",
+                "scheduled": False,
+                "persisted_profile_key": persisted_key,
+            }
+
         if isinstance(resp, dict) and resp.get("ok"):
             self._emit_status_event("mode_changed")
             return True, {
@@ -1545,7 +1558,7 @@ class GmeAgentController:
                 return True, {
                     "ok": True,
                     "action": action,
-                    "state": "bypass" if action == "bypass" else "off",
+                    "state": "off",  # nothing to suppress while the watcher is down; never claim "bypass"
                     "offline": True,
                     "persisted_profile_key": persisted_key or None,
                     "note": "Watcher daemon is offline; state is already off"

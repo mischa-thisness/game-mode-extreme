@@ -3771,6 +3771,26 @@ class GamingModeEngine:
                 }
 
             if cmd == "bypass":
+                # tick() drops manual_suppressed as soon as no triggerable game runs, so a bypass issued with
+                # no game running would be gone before the next launch while the reply claimed it was active.
+                if not games or (resolved_now and resolved_now.get("skip_lockdown")):
+                    failed = self._exit_lockdown("manual bypass (no game running)") if is_active else []
+                    self._save_state()
+                    if failed:
+                        return self._restore_incomplete_response(failed)
+                    if is_active:
+                        self._notify_state_change()
+                        return {
+                            "ok": True,
+                            "state": "off",
+                            "message": "No game is running to bypass: lockdown ended, auto-lockdown not suppressed",
+                        }
+                    return {
+                        "ok": False,
+                        "error": "no_active_game",
+                        "message": "No game is running to bypass. Start the game first, or give it a Bypass "
+                                   "profile to skip lockdown on every launch.",
+                    }
                 self.manual_suppressed = True
                 if is_active:
                     self._exit_lockdown("manual bypass")

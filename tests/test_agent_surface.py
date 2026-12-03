@@ -231,3 +231,31 @@ class ClassifyPathTests(_Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ModeBypassTests(_Base):
+    """gme_mode bypass never reports a session bypass that the watcher dropped (COR-25)."""
+
+    def _daemon_says(self, resp):
+        p = mock.patch.object(self.ctrl, "_ipc_or_engine", return_value=resp)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_bypass_without_a_running_game_is_an_error(self):
+        self._daemon_says({"ok": False, "error": "no_active_game", "message": "No game is running to bypass."})
+        ok, res = self.ctrl.call_tool("gme_mode", {"action": "bypass"})
+        self.assertFalse(ok)
+        self.assertEqual(res["error"], "no_active_game")
+
+    def test_bypass_with_persist_profile_succeeds_through_the_saved_profile(self):
+        self._daemon_says({"ok": False, "error": "no_active_game", "message": "No game is running to bypass."})
+        ok, res = self.ctrl.call_tool("gme_mode", {"action": "bypass", "game_key": "exe:g.exe", "persist_profile": True})
+        self.assertTrue(ok)
+        self.assertEqual(res["state"], "off")
+        self.assertEqual(res["persisted_profile_key"], "exe:g.exe")
+
+    def test_offline_bypass_reports_off(self):
+        self._daemon_says(None)
+        ok, res = self.ctrl.call_tool("gme_mode", {"action": "bypass"})
+        self.assertTrue(ok)
+        self.assertEqual(res["state"], "off")

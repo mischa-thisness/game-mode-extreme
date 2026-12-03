@@ -674,6 +674,29 @@ class HandleCommandTests(_EngineTestBase):
         self.assertEqual(res["state"], "off")
         self.assertTrue(self.eng.manual_suppressed)
 
+    def test_bypass_without_a_running_game_is_refused_not_reported_active(self):
+        res = self.eng.handle_command("bypass")
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["error"], "no_active_game")
+        self.assertFalse(self.eng.manual_suppressed)
+
+    def test_bypass_without_a_game_ends_a_manual_lockdown_without_suppressing(self):
+        self.eng.handle_command("lockdown --sync")
+        res = self.eng.handle_command("bypass")
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["state"], "off")
+        self.assertFalse(self.eng.state["active"])
+        self.assertFalse(self.eng.manual_suppressed)
+
+    def test_bypass_with_a_running_game_suppresses_until_it_exits(self):
+        self.fx.games = ["exe:game.exe"]
+        res = self.eng.handle_command("bypass")
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["state"], "bypass")
+        self.assertTrue(self.eng.manual_suppressed)
+        self.eng.tick()
+        self.assertTrue(self.eng.manual_suppressed, "kept while the game runs")
+
     def test_toggle_off_reports_an_incomplete_restore(self):
         self.eng.handle_command("lockdown --sync")
         self.eng.state["snapshot"]["apollo_stopped"] = True
