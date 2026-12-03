@@ -2711,7 +2711,7 @@ class GmeAgentController:
                 "title": "Game Mode Extreme Local Agent & REST API",
                 "version": SERVER_VERSION,
                 "description": (
-                    "Zero-cloud local REST API v1, Streamable HTTP MCP, and live SSE interface "
+                    "Local (loopback) REST API v1, Streamable HTTP MCP, and live SSE interface "
                     "for Game Mode Extreme on Windows 11."
                 ),
                 "license": {"name": "MIT", "url": "https://opensource.org/licenses/MIT"},
