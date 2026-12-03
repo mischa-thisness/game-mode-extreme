@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "daemon"))
@@ -130,6 +131,51 @@ class PresentMonParsingTests(unittest.TestCase):
         first = c.pop_interval_metrics()
         self.assertEqual(first["fps"], 100.0)
         self.assertEqual(c.pop_interval_metrics()["fps"], 0.0)
+
+
+class PresentMonReaderRobustnessTests(unittest.TestCase):
+    """COR-33: the reader decodes bytes itself and survives a bad line instead of ending FPS capture."""
+
+    def _collect_bytes(self, data: bytes, targets=("game.exe",)):
+        c = hw.PresentMonCollector()
+        c.set_target_exes(set(targets))
+        c._proc = SimpleNamespace(stdout=io.BytesIO(data))
+        c._reader_loop()
+        return c
+
+    def test_undecodable_process_name_does_not_stop_capture(self):
+        rows = [_row_2x("game.exe", 10.0).encode() for _ in range(20)]
+        # 0x81 is undefined in cp1252 and invalid UTF-8: this used to raise inside the text-mode pipe.
+        bad = _row_2x("odd.exe", 10.0).encode().replace(b"odd", b"o\x81d")
+        data = b"\r\n".join([HEADER_2X.encode(), bad] + rows + [bad] + rows) + b"\r\n"
+        s = self._collect_bytes(data).get_summary()
+        self.assertTrue(s["has_fps"])
+        self.assertEqual(s["tracked_exe"], "game.exe")
+        self.assertEqual(s["total_frames"], 40)
+
+    def test_utf8_process_name_is_decoded(self):
+        rows = [_row_2x("Spiel\u00e9.exe", 10.0).encode("utf-8") for _ in range(20)]
+        s = self._collect_bytes(b"\n".join([HEADER_2X.encode()] + rows) + b"\n", targets=()).get_summary()
+        self.assertEqual(s["tracked_exe"], "Spiel\u00e9.exe")
+
+    def test_a_row_that_fails_to_parse_is_skipped_and_logged(self):
+        real_add = hw._ProcFrameBucket.add_frame
+        calls = {"n": 0}
+
+        def flaky_add(bucket, *args):
+            calls["n"] += 1
+            if calls["n"] == 3:
+                raise ValueError("unexpected value")
+            return real_add(bucket, *args)
+
+        logged = []
+        lines = [HEADER_2X] + [_row_2x("game.exe", 10.0) for _ in range(30)]
+        with mock.patch.object(hw._ProcFrameBucket, "add_frame", flaky_add), \
+                mock.patch.object(hw, "_log_sink", logged.append):
+            s = _collect(lines).get_summary()
+        self.assertEqual(s["total_frames"], 29)
+        self.assertTrue(any("unparsable" in m for m in logged))
+        self.assertTrue(any("ended before the session" in m for m in logged))
 
 
 if __name__ == "__main__":

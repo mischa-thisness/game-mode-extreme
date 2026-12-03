@@ -957,6 +957,21 @@ class _ProcFrameBucket:
         }
 
 
+def _decode_presentmon_line(raw) -> str:
+    """PresentMon prints CSV in UTF-8 (2.x) or the ANSI code page (1.x). Try UTF-8 first, then the
+    ANSI code page, and never raise: undecodable bytes become U+FFFD."""
+    if isinstance(raw, str):
+        return raw
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    try:
+        return raw.decode("mbcs", errors="replace")
+    except LookupError:  # not Windows (tests on other hosts)
+        return raw.decode("latin-1")
+
+
 class PresentMonCollector:
     """
     Zero-injection kernel ETW PresentMon collector pinned to Arrow Lake E-Cores (0x3FC3FC)
@@ -1009,8 +1024,8 @@ class PresentMonCollector:
                 cmd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
-                text=True,
-                bufsize=1,
+                # Raw bytes: each line is decoded in _decode_presentmon_line, so a process name that is not
+                # valid in the locale code page cannot end the reader with a UnicodeDecodeError.
                 creationflags=CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS,
                 env=gme_paths.elevated_child_env(),
             )
@@ -1029,64 +1044,75 @@ class PresentMonCollector:
         if not proc or not proc.stdout:
             return
         idx = {}
+        bad_lines = 0
         try:
             for raw in proc.stdout:
                 if self._stop_ev.is_set():
                     break
-                line = raw.strip()
-                if not line:
-                    continue
-                if not idx:
-                    if line.startswith("Application,"):
-                        cols = [c.strip() for c in line.split(",")]
-                        idx = {name: i for i, name in enumerate(cols)}
-                    continue
-                parts = line.split(",")
-                i_app = idx.get("Application", 0)
-                if len(parts) <= i_app:
-                    continue
-                app = parts[i_app].strip()
-                if not app:
-                    continue
-                app_l = app.lower()
-                if not self._allow_all_apps and app_l in PRESENTMON_EXCLUDE_SET:
-                    continue
+                try:
+                    raw = _decode_presentmon_line(raw)
+                    line = raw.strip()
+                    if not line:
+                        continue
+                    if not idx:
+                        if line.startswith("Application,"):
+                            cols = [c.strip() for c in line.split(",")]
+                            idx = {name: i for i, name in enumerate(cols)}
+                        continue
+                    parts = line.split(",")
+                    i_app = idx.get("Application", 0)
+                    if len(parts) <= i_app:
+                        continue
+                    app = parts[i_app].strip()
+                    if not app:
+                        continue
+                    app_l = app.lower()
+                    if not self._allow_all_apps and app_l in PRESENTMON_EXCLUDE_SET:
+                        continue
 
-                def _col(name):
-                    k = idx.get(name)
-                    return parts[k].strip() if (k is not None and k < len(parts)) else ""
+                    def _col(name):
+                        k = idx.get(name)
+                        return parts[k].strip() if (k is not None and k < len(parts)) else ""
 
-                ft = _parse_float(_col("MsBetweenPresents"))
-                if ft is None:
-                    continue
+                    ft = _parse_float(_col("MsBetweenPresents"))
+                    if ft is None:
+                        continue
 
-                disp_ft = _parse_float(_col("MsBetweenDisplayChange"))
-                # PresentMon 1.x fallback used "Dropped" column (0/1)
-                if "Dropped" in idx and _col("Dropped") == "1":
-                    disp_ft = None
-                rl = _parse_float(_col("MsRenderPresentLatency"))
-                dl = _parse_float(_col("MsUntilDisplayed"))
-                pl = _parse_float(_col("MsPCLatency"))
-                cb = _parse_float(_col("MsCPUBusy"))
-                cw = _parse_float(_col("MsCPUWait"))
-                gt = _parse_float(_col("MsGPUTime"))
-                gb = _parse_float(_col("MsGPUBusy"))
-                gw = _parse_float(_col("MsGPUWait"))
-                ae = _parse_float(_col("MsAnimationError"))
-                cl = _parse_float(_col("MsClickToPhotonLatency"))
-                runtime = _col("PresentRuntime") or _col("Runtime")
-                pmode = _col("PresentMode")
-                sync_i = _col("SyncInterval")
-                tear = _col("AllowsTearing")
+                    disp_ft = _parse_float(_col("MsBetweenDisplayChange"))
+                    # PresentMon 1.x fallback used "Dropped" column (0/1)
+                    if "Dropped" in idx and _col("Dropped") == "1":
+                        disp_ft = None
+                    rl = _parse_float(_col("MsRenderPresentLatency"))
+                    dl = _parse_float(_col("MsUntilDisplayed"))
+                    pl = _parse_float(_col("MsPCLatency"))
+                    cb = _parse_float(_col("MsCPUBusy"))
+                    cw = _parse_float(_col("MsCPUWait"))
+                    gt = _parse_float(_col("MsGPUTime"))
+                    gb = _parse_float(_col("MsGPUBusy"))
+                    gw = _parse_float(_col("MsGPUWait"))
+                    ae = _parse_float(_col("MsAnimationError"))
+                    cl = _parse_float(_col("MsClickToPhotonLatency"))
+                    runtime = _col("PresentRuntime") or _col("Runtime")
+                    pmode = _col("PresentMode")
+                    sync_i = _col("SyncInterval")
+                    tear = _col("AllowsTearing")
 
-                with self._lock:
-                    b = self._buckets.get(app_l)
-                    if b is None:
-                        b = _ProcFrameBucket(app)
-                        self._buckets[app_l] = b
-                    b.add_frame(runtime, pmode, sync_i, tear, ft, disp_ft, rl, dl, pl, cb, cw, gt, gb, gw, ae, cl)
-        except Exception:
-            pass
+                    with self._lock:
+                        b = self._buckets.get(app_l)
+                        if b is None:
+                            b = _ProcFrameBucket(app)
+                            self._buckets[app_l] = b
+                        b.add_frame(runtime, pmode, sync_i, tear, ft, disp_ft, rl, dl, pl, cb, cw, gt, gb, gw, ae, cl)
+                except Exception as e:
+                    # One malformed row must not end FPS capture for the rest of the session.
+                    bad_lines += 1
+                    if bad_lines == 1 or bad_lines % 1000 == 0:
+                        _tlog(f"WARN PresentMon: skipped {bad_lines} unparsable line(s): {type(e).__name__}: {e}")
+        except Exception as e:
+            _tlog(f"WARN PresentMon reader stopped: {type(e).__name__}: {e}")
+            return
+        if not self._stop_ev.is_set():
+            _tlog("WARN PresentMon output ended before the session did; FPS capture stopped")
 
     def _pick_primary_bucket(self):
         if not self._buckets:
