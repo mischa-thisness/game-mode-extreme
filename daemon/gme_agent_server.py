@@ -217,6 +217,27 @@ HUMAN_ONLY_ACTION_KEYS: Set[str] = {"restore_all_on_exit"}
 # name ("\\", "c:\\", "a") would make nearly every process a lockdown trigger.
 MIN_GAME_PATH_ROOT_LEN = 4
 _PATH_SEGMENT_RE = re.compile(r"[A-Za-z0-9]")
+# Paths present on every Windows PC. A root found inside one of them ("\\windows\\", "\\program files\\",
+# "c:\\users\\", "\\appdata\\") names a folder but still matches system or every-account processes, and would
+# let gme_classify_game walk system folders or other accounts' profiles, so it is refused as well.
+_BROAD_PATH_SAMPLES = (
+    "c:\\windows\\system32\\spoolsv.exe",
+    "c:\\windows\\syswow64\\msiexec.exe",
+    "c:\\program files\\common files\\microsoft shared\\clicktorun\\officeclicktorun.exe",
+    "c:\\program files (x86)\\microsoft\\edge\\application\\msedge.exe",
+    "c:\\programdata\\microsoft\\windows defender\\platform\\msmpeng.exe",
+    "c:\\users\\username\\appdata\\local\\programs\\app\\app.exe",
+    "c:\\users\\username\\appdata\\roaming\\app\\app.exe",
+)
+# Processes running in every desktop session. extra_game_exes is matched before the watcher's own skip list,
+# so one of these as an entry would keep a lockdown on permanently.
+ALWAYS_RUNNING_EXES = frozenset({
+    "system", "registry", "smss.exe", "csrss.exe", "wininit.exe", "winlogon.exe", "services.exe", "lsass.exe",
+    "svchost.exe", "fontdrvhost.exe", "dwm.exe", "explorer.exe", "sihost.exe", "ctfmon.exe", "taskhostw.exe",
+    "runtimebroker.exe", "searchhost.exe", "startmenuexperiencehost.exe", "shellexperiencehost.exe",
+    "textinputhost.exe", "conhost.exe", "audiodg.exe", "spoolsv.exe", "dllhost.exe", "wmiprvse.exe",
+    "msmpeng.exe", "python.exe", "pythonw.exe", "powershell.exe", "pwsh.exe", "gamemodeextreme.exe",
+})
 
 
 def validate_game_path_root(root: str) -> Optional[str]:
@@ -230,6 +251,17 @@ def validate_game_path_root(root: str) -> Optional[str]:
              and _PATH_SEGMENT_RE.search(p)]
     if not named:
         return "must name at least one folder (e.g. '\\steamapps\\common\\'), not a drive or separator"
+    norm = s.lower().replace("/", "\\")
+    if any(norm in sample for sample in _BROAD_PATH_SAMPLES):
+        return "is too broad: it matches Windows, Program Files or user-profile folders that every PC has"
+    return None
+
+
+def validate_extra_game_exe(name: str) -> Optional[str]:
+    """None when `name` may be an extra_game_exes entry, else the reason it is refused."""
+    base = re.split(r"[\\/]", str(name or "").strip())[-1].lower()
+    if base in ALWAYS_RUNNING_EXES:
+        return "is a Windows or Game Mode Extreme process that always runs"
     return None
 
 
@@ -978,7 +1010,7 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
             "action": {"type": "string", "enum": ["get", "set"], "description": "'get' (redacted config) or 'set' safe general fields."},
             "updates": {
                 "type": "object",
-                "description": "Allowed fields: enabled, poll_interval_sec, game_start_confirm_sec, game_exit_debounce_sec, game_path_roots (each entry must name a folder, at least 4 characters), ignore_game_path_substrings, ignore_game_exes, ignore_steam_appids, extra_game_exes, telemetry, auto_classify, and agent.agent_mcp_enabled. agent_allow_oc is set by an administrator in hardware-policy.json, never here.",
+                "description": "Allowed fields: enabled, poll_interval_sec, game_start_confirm_sec, game_exit_debounce_sec, game_path_roots (each entry must name a folder, at least 4 characters, and not a Windows, Program Files or user-profile folder), ignore_game_path_substrings, ignore_game_exes, ignore_steam_appids, extra_game_exes (no always-running Windows processes), telemetry, auto_classify, and agent.agent_mcp_enabled. agent_allow_oc is set by an administrator in hardware-policy.json, never here.",
             },
             "reload": {"type": "boolean", "description": "Reload watcher daemon after write (default true)."},
         },
@@ -2328,6 +2360,12 @@ class GmeAgentController:
                         if why:
                             return False, {"ok": False, "error": "invalid_game_path_root", "key": k,
                                            "value": untrusted_text(root, 80), "message": f"game_path_roots entry {why}."}
+                if k == "extra_game_exes":
+                    for exe in v:
+                        why = validate_extra_game_exe(exe) if exe.strip() else None
+                        if why:
+                            return False, {"ok": False, "error": "invalid_extra_game_exe", "key": k,
+                                           "value": untrusted_text(exe, 80), "message": f"extra_game_exes entry {why}."}
                 cfg[k] = [x.strip() for x in v if x.strip()]
                 updated_keys.append(k)
             elif k == "ignore_steam_appids":

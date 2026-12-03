@@ -83,6 +83,30 @@ class AgentWritableKeyTests(_Base):
             self.assertEqual(res["error"], "invalid_game_path_root", bad)
         self.assertEqual(agent.load_config_file()["game_path_roots"], agent._default_config_dict()["game_path_roots"])
 
+    def test_broad_game_path_roots_are_refused(self):
+        # They name a folder but match system or every-account processes (and folders gme_classify_game
+        # would then walk elevated).
+        for bad in ("\\Windows\\", "C:\\Windows", "\\system32\\", "\\Program Files\\", ":\\Pr", "files",
+                    "C:\\Users\\", "\\AppData\\", "\\appdata\\local\\", "C:\\ProgramData\\"):
+            ok, res = self.ctrl.call_tool("gme_config", {"action": "set", "updates": {"game_path_roots": [bad]}, "reload": False})
+            self.assertFalse(ok, bad)
+            self.assertEqual(res["error"], "invalid_game_path_root", bad)
+        self.assertEqual(agent.load_config_file()["game_path_roots"], agent._default_config_dict()["game_path_roots"])
+        self.assertEqual(agent.resolve_fingerprint_dir("C:\\Users\\Other\\Documents", ["\\users\\"], [])[0], "")
+
+    def test_default_game_path_roots_stay_valid(self):
+        for root in agent._default_config_dict()["game_path_roots"]:
+            self.assertIsNone(agent.validate_game_path_root(root), root)
+
+    def test_always_running_processes_are_refused_as_extra_game_exes(self):
+        for bad in ("explorer.exe", "SvcHost.exe", "C:\\Windows\\explorer.exe", "dwm.exe"):
+            ok, res = self.ctrl.call_tool("gme_config", {"action": "set", "updates": {"extra_game_exes": [bad]}, "reload": False})
+            self.assertFalse(ok, bad)
+            self.assertEqual(res["error"], "invalid_extra_game_exe", bad)
+        ok, res = self.ctrl.call_tool("gme_config", {"action": "set", "updates": {"extra_game_exes": ["mygame.exe"]}, "reload": False})
+        self.assertTrue(ok, res)
+        self.assertEqual(agent.load_config_file()["extra_game_exes"], ["mygame.exe"])
+
     def test_real_game_path_roots_are_accepted(self):
         roots = ["\\steamapps\\common\\", "\\ea games\\", "D:\\Games\\", "\\xboxgames\\"]
         ok, res = self.ctrl.call_tool("gme_config", {"action": "set", "updates": {"game_path_roots": roots}, "reload": False})
