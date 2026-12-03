@@ -471,6 +471,31 @@ public static class DaemonClient
 
     public static async Task<bool> ReloadAsync() => (await SendCommandAsync("reload", 2000)).Ok;
 
+    /// <summary>
+    /// The outcome of a pipe command as the daemon reported it: a pipe failure, or the reply's "ok" field
+    /// (a reply without one counts as success) with its "message" or "error" text. A successful round trip
+    /// alone is not success: hardware helpers answer ok:false when the change did not happen.
+    /// </summary>
+    public static (bool Ok, string Message) ReadReply(bool pipeOk, string json, string pipeError)
+    {
+        if (!pipeOk) return (false, string.IsNullOrWhiteSpace(pipeError) ? "The daemon is not reachable." : pipeError);
+        if (string.IsNullOrWhiteSpace(json)) return (false, "The daemon sent an empty reply.");
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return (true, json);
+            bool ok = !root.TryGetProperty("ok", out var op) || op.ValueKind != JsonValueKind.False;
+            string msg = "";
+            if (root.TryGetProperty("message", out var mp) && mp.ValueKind == JsonValueKind.String) msg = mp.GetString() ?? "";
+            if (string.IsNullOrWhiteSpace(msg) && root.TryGetProperty("error", out var ep))
+                msg = ep.ValueKind == JsonValueKind.String ? ep.GetString() ?? "" : ep.GetRawText();
+            if (!ok && string.IsNullOrWhiteSpace(msg)) msg = "the daemon reported a failure without details";
+            return (ok, msg);
+        }
+        catch (JsonException) { return (true, json); }
+    }
+
     public static async Task<(bool Ok, string Message)> TriggerAsync(string action)
     {
         var (ok, json, err) = await SendCommandAsync(action, 12000);
@@ -485,11 +510,26 @@ public static class DaemonClient
         catch { return (true, json); }
     }
 
-    public static void RestartDaemonTask()
+    public const string DaemonTaskName = @"\LegionGamingModeWatcher";
+
+    /// <summary>Ends and re-runs the daemon's scheduled task. Ok only when schtasks accepted the /Run; the
+    /// caller still has to confirm that a new daemon answers on the pipe.</summary>
+    public static (bool Ok, string Message) RestartDaemonTask()
     {
-        RunHidden("schtasks.exe", @"/End /TN ""\LegionGamingModeWatcher""");
+        var task = $"\"{DaemonTaskName}\"";
+        var (qCode, qOut) = RunHidden("schtasks.exe", $"/Query /TN {task}");
+        if (qCode < 0) return (false, $"schtasks.exe could not be run: {qOut}");
+        if (qCode != 0)
+            return (false, $"Scheduled task {DaemonTaskName} is not registered. Run scripts\\install.ps1 from an elevated PowerShell.");
+        var (eCode, eOut) = RunHidden("schtasks.exe", $"/End /TN {task}");
         Thread.Sleep(400);
-        RunHidden("schtasks.exe", @"/Run /TN ""\LegionGamingModeWatcher""");
+        var (rCode, rOut) = RunHidden("schtasks.exe", $"/Run /TN {task}");
+        if (rCode != 0)
+        {
+            var endNote = eCode != 0 && !string.IsNullOrWhiteSpace(eOut) ? $" (/End: {eOut})" : "";
+            return (false, $"schtasks /Run failed (exit {rCode}): {rOut}{endNote}");
+        }
+        return (true, eCode != 0 && !string.IsNullOrWhiteSpace(eOut) ? $"/End reported: {eOut}" : "");
     }
 
     public static string TailLog(int maxLines = 120)
@@ -673,14 +713,32 @@ public static class DaemonClient
         };
     }
 
-    private static void RunHidden(string file, string args)
+    /// <summary>Runs a console tool without a window. Exit code and its first stderr (or stdout) line;
+    /// -1 when it could not start, -2 when it did not finish within 5 s (it is then stopped).</summary>
+    private static (int ExitCode, string Output) RunHidden(string file, string args)
     {
         try
         {
-            using var p = Process.Start(new ProcessStartInfo { FileName = file, Arguments = args, UseShellExecute = false, CreateNoWindow = true });
-            p?.WaitForExit(5000);
+            using var p = Process.Start(new ProcessStartInfo
+            {
+                FileName = file, Arguments = args, UseShellExecute = false, CreateNoWindow = true,
+                RedirectStandardOutput = true, RedirectStandardError = true,
+            });
+            if (p == null) return (-1, $"{file} did not start");
+            var stdoutTask = p.StandardOutput.ReadToEndAsync();
+            var stderrTask = p.StandardError.ReadToEndAsync();
+            if (!p.WaitForExit(5000))
+            {
+                try { p.Kill(entireProcessTree: true); } catch { }
+                return (-2, $"{file} did not finish within 5 s");
+            }
+            Task.WaitAll(new Task[] { stdoutTask, stderrTask }, 2000);
+            string text = stderrTask.IsCompletedSuccessfully && !string.IsNullOrWhiteSpace(stderrTask.Result) ? stderrTask.Result
+                : stdoutTask.IsCompletedSuccessfully ? stdoutTask.Result : "";
+            var first = text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault() ?? "";
+            return (p.ExitCode, first);
         }
-        catch { }
+        catch (Exception ex) { return (-1, ex.Message); }
     }
 
     // Native In-Process CoreAudio Enumeration & Switch

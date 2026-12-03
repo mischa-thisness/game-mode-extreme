@@ -873,34 +873,106 @@ public partial class MainWindow : Window
     private async void GpuOcPresetBal_Click(object sender, RoutedEventArgs e) { ChkGpuOcEnabled.IsChecked = true; SldGpuCoreOc.Value = 180; SldGpuMemOc.Value = 800; SldGpuVoltCap.Value = 950; await SaveAndSyncAsync(); }
     private async void GpuOcPresetExt_Click(object sender, RoutedEventArgs e) { ChkGpuOcEnabled.IsChecked = true; SldGpuCoreOc.Value = 270; SldGpuMemOc.Value = 1000; SldGpuVoltCap.Value = 950; await SaveAndSyncAsync(); }
 
+    private enum ResultLevel { Success, Warning, Error }
+
+    /// <summary>Footer status line plus its dot colour: green success, amber warning, red error.</summary>
+    private void ShowResult(ResultLevel level, string text)
+    {
+        FooterSyncText.Text = text;
+        FooterSyncDot.Fill = (System.Windows.Media.Brush)FindResource(
+            level == ResultLevel.Success ? "GreenBrush" : level == ResultLevel.Warning ? "AmberBrush" : "DangerBrush");
+    }
+
+    private static bool IsUnknownCommand(string message) => message.StartsWith("Unknown command", StringComparison.Ordinal);
+
     private async void ApplyGpuOcNow_Click(object sender, RoutedEventArgs e)
     {
         int c = (int)SldGpuCoreOc.Value, m = (int)SldGpuMemOc.Value, v = (int)SldGpuVoltCap.Value <= 775 ? 0 : (int)SldGpuVoltCap.Value;
-        var (ok, raw, err) = await DaemonClient.SendCommandAsync($"gpu-oc-set {c} {m} {v}", 10000);
-        FooterSyncText.Text = ok ? $"Applied live GPU OC ({c:+#;-#;0} / {m:+#;-#;0} MHz{(v > 0 ? $" @ {v} mV cap" : "")}) — {raw}" : $"GPU OC failed: {err}";
+        var (pipeOk, raw, err) = await DaemonClient.SendCommandAsync($"gpu-oc-set {c} {m} {v}", 10000);
+        var (ok, msg) = DaemonClient.ReadReply(pipeOk, raw, err);
+        if (ok)
+            ShowResult(ResultLevel.Success, $"Applied live GPU OC ({c:+#;-#;0} / {m:+#;-#;0} MHz{(v > 0 ? $" @ {v} mV cap" : "")})");
+        else
+            ShowResult(ResultLevel.Error, $"GPU OC not applied: {msg}. Check the NVIDIA driver and the log (Settings).");
         await RefreshTelemetryAsync();
     }
 
     private async void ResetGpuOcNow_Click(object sender, RoutedEventArgs e)
     {
-        var (ok, _, err) = await DaemonClient.SendCommandAsync("gpu-oc-set 0 0 0", 10000);
-        FooterSyncText.Text = ok ? "Reset live NVAPI GPU P0 OC & VF curve to stock (0 / 0 MHz)" : $"Reset failed: {err}";
+        var (pipeOk, raw, err) = await DaemonClient.SendCommandAsync("gpu-oc-set 0 0 0", 10000);
+        var (ok, msg) = DaemonClient.ReadReply(pipeOk, raw, err);
+        if (ok) ShowResult(ResultLevel.Success, "Reset live NVAPI GPU P0 OC & VF curve to stock (0 / 0 MHz)");
+        else ShowResult(ResultLevel.Error, $"GPU OC reset failed: {msg}");
         await RefreshTelemetryAsync();
     }
 
     private async void TestFullFans_Click(object sender, RoutedEventArgs e)
     {
-        FooterSyncText.Text = "Testing Legion Full-Speed Fans for 5 seconds...";
-        await DaemonClient.SendCommandAsync("fan-fullspeed 1", 8000);
-        await Task.Delay(5000);
-        await DaemonClient.SendCommandAsync("fan-fullspeed 0", 8000);
-        FooterSyncText.Text = "Full-Speed Fan test complete — restored smart curve.";
-        await RefreshTelemetryAsync();
+        // The daemon runs the timed test and switches the fans back itself ('fan-test'), so closing this
+        // window or a lockdown ending the UI during the test cannot leave the fans at full speed.
+        const int seconds = 5;
+        var button = sender as System.Windows.Controls.Button;
+        if (button != null) button.IsEnabled = false;
+        try
+        {
+            ShowResult(ResultLevel.Warning, $"Testing Legion Full-Speed Fans for {seconds} seconds...");
+            var (pipeOk, raw, err) = await DaemonClient.SendCommandAsync($"fan-test {seconds}", 10000);
+            var (ok, msg) = DaemonClient.ReadReply(pipeOk, raw, err);
+            if (!ok)
+            {
+                ShowResult(pipeOk && !IsUnknownCommand(msg) ? ResultLevel.Warning : ResultLevel.Error,
+                    IsUnknownCommand(msg)
+                        ? "The running daemon is older than this Control Center and has no fan test. Use Restart Daemon (Settings) after updating."
+                        : $"Fan test not started: {msg}");
+                return;
+            }
+            await Task.Delay(seconds * 1000 + 500);
+
+            // The restore may retry for a few seconds; wait for the daemon's verdict.
+            JsonElement status = default;
+            bool haveStatus = false, running = true;
+            for (int i = 0; i < 16 && running; i++)
+            {
+                var (sOk, sRaw, _) = await DaemonClient.SendCommandAsync("fan-test-status", 3000);
+                if (sOk)
+                {
+                    try
+                    {
+                        using (var doc = JsonDocument.Parse(sRaw)) status = doc.RootElement.Clone();
+                        haveStatus = true;
+                        running = status.TryGetProperty("running", out var r) && r.ValueKind == JsonValueKind.True;
+                    }
+                    catch (JsonException) { }
+                }
+                if (running) await Task.Delay(500);
+            }
+
+            if (!haveStatus || running)
+            {
+                ShowResult(ResultLevel.Warning, "Fan test: the daemon has not confirmed the automatic fan curve yet. Check the fans and the log (Settings).");
+                return;
+            }
+            bool restored = status.TryGetProperty("restored", out var rs) && rs.ValueKind == JsonValueKind.True;
+            bool handed = status.TryGetProperty("handed_to_session", out var hs) && hs.ValueKind == JsonValueKind.True;
+            string error = status.TryGetProperty("error", out var es) && es.ValueKind == JsonValueKind.String ? es.GetString() ?? "" : "";
+            if (restored && handed)
+                ShowResult(ResultLevel.Success, "Fan test complete. The running game session uses full-speed fans; they switch back when it ends.");
+            else if (restored)
+                ShowResult(ResultLevel.Success, "Full-Speed Fan test complete: the automatic fan curve is back.");
+            else
+                ShowResult(ResultLevel.Error, $"Fans may still be at full speed: {error}. Run 'gaming-mode fan-fullspeed 0' or switch the fan mode in Lenovo Legion Toolkit.");
+        }
+        finally
+        {
+            if (button != null) button.IsEnabled = true;
+            await RefreshTelemetryAsync();
+        }
     }
 
     private async void PurgeRamNow_Click(object sender, RoutedEventArgs e)
     {
-        var (ok, json, err) = await DaemonClient.SendCommandAsync("purge-ram", 8000);
+        var (pipeOk, json, pipeErr) = await DaemonClient.SendCommandAsync("purge-ram", 8000);
+        var (ok, err) = DaemonClient.ReadReply(pipeOk, json, pipeErr);
         if (ok)
         {
             try
@@ -924,14 +996,39 @@ public partial class MainWindow : Window
         var inItem = CmbAudioInput.SelectedItem as AudioDeviceItem;
         if (outItem == null || string.IsNullOrEmpty(outItem.Id)) { FooterSyncText.Text = "Selected output device is not plugged in."; return; }
         string prevOut = _audioInv.DefaultRenderId, prevIn = _audioInv.DefaultCaptureId;
-        DaemonClient.SetDefaultEndpointAllRoles(outItem.Id);
-        if (inItem != null && !string.IsNullOrEmpty(inItem.Id)) DaemonClient.SetDefaultEndpointAllRoles(inItem.Id);
-        FooterSyncText.Text = $"Switched to {outItem.Name} — restoring in 2s...";
-        await Task.Delay(2000);
-        if (!string.IsNullOrEmpty(prevOut)) DaemonClient.SetDefaultEndpointAllRoles(prevOut);
-        if (!string.IsNullOrEmpty(prevIn)) DaemonClient.SetDefaultEndpointAllRoles(prevIn);
+        bool wantIn = inItem != null && !string.IsNullOrEmpty(inItem.Id);
+        bool outSet = false, inSet = false, restoreOk = true;
+        string switchProblem = "";
+        try
+        {
+            outSet = DaemonClient.SetDefaultEndpointAllRoles(outItem.Id);
+            inSet = wantIn && DaemonClient.SetDefaultEndpointAllRoles(inItem!.Id);
+            var now = DaemonClient.InspectAudioInProcess();
+            if (!outSet || now.DefaultRenderId != outItem.Id)
+                switchProblem = $"Windows did not switch the default output to {outItem.Name}.";
+            else if (wantIn && (!inSet || now.DefaultCaptureId != inItem!.Id))
+                switchProblem = $"Windows did not switch the default input to {inItem!.Name}.";
+            else
+            {
+                ShowResult(ResultLevel.Warning, $"Switched to {outItem.Name} — restoring in 2s...");
+                await Task.Delay(2000);
+            }
+        }
+        finally
+        {
+            // Put back whatever was default before, even after a partial switch.
+            if (!string.IsNullOrEmpty(prevOut) && outSet) restoreOk &= DaemonClient.SetDefaultEndpointAllRoles(prevOut);
+            if (!string.IsNullOrEmpty(prevIn) && inSet) restoreOk &= DaemonClient.SetDefaultEndpointAllRoles(prevIn);
+        }
         RefreshAudioDropdowns();
-        FooterSyncText.Text = $"Audio round-trip verified & restored to {_audioInv.DefaultRenderName}";
+        bool backOut = string.IsNullOrEmpty(prevOut) || _audioInv.DefaultRenderId == prevOut;
+        bool backIn = string.IsNullOrEmpty(prevIn) || _audioInv.DefaultCaptureId == prevIn;
+        if (!restoreOk || !backOut || !backIn)
+            ShowResult(ResultLevel.Error, $"{switchProblem} The previous default devices could not be restored; the default output is now {_audioInv.DefaultRenderName}. Fix it in Windows Sound settings.".Trim());
+        else if (switchProblem != "")
+            ShowResult(ResultLevel.Error, $"Audio round-trip failed: {switchProblem} The previous devices are still the default.");
+        else
+            ShowResult(ResultLevel.Success, $"Audio round-trip verified & restored to {_audioInv.DefaultRenderName}");
     }
 
     // Per-Game Profiles Handlers
@@ -1487,17 +1584,47 @@ public partial class MainWindow : Window
     }
 
     private void RefreshLog_Click(object sender, RoutedEventArgs e) => TxtLog.Text = DaemonClient.TailLog();
-    private void OpenConfig_Click(object sender, RoutedEventArgs e) { try { Process.Start(new ProcessStartInfo(GamingModeConfig.ConfigPath) { UseShellExecute = true }); } catch { } }
-    private void OpenLogFolder_Click(object sender, RoutedEventArgs e) { try { Process.Start(new ProcessStartInfo("explorer.exe", Path.GetDirectoryName(GamingModeConfig.LogPath)!) { UseShellExecute = true }); } catch { } }
+    private void OpenConfig_Click(object sender, RoutedEventArgs e)
+    {
+        var path = GamingModeConfig.ConfigPath;
+        if (!File.Exists(path)) { ShowResult(ResultLevel.Warning, $"config.json does not exist yet ({path}); change any setting to create it."); return; }
+        try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); }
+        catch (Exception ex) { ShowResult(ResultLevel.Error, $"Could not open config.json: {ex.Message}"); }
+    }
+
+    private void OpenLogFolder_Click(object sender, RoutedEventArgs e)
+    {
+        var dir = Path.GetDirectoryName(GamingModeConfig.LogPath)!;
+        if (!Directory.Exists(dir)) { ShowResult(ResultLevel.Warning, $"The log folder does not exist yet ({dir}); the daemon creates it on start."); return; }
+        try { Process.Start(new ProcessStartInfo("explorer.exe", dir) { UseShellExecute = true }); }
+        catch (Exception ex) { ShowResult(ResultLevel.Error, $"Could not open the log folder: {ex.Message}"); }
+    }
 
     private async void RestartDaemon_Click(object sender, RoutedEventArgs e)
     {
-        FooterSyncText.Text = "Restarting \\LegionGamingModeWatcher...";
-        await Task.Run(DaemonClient.RestartDaemonTask);
-        await Task.Delay(1400);
+        ShowResult(ResultLevel.Warning, $"Restarting {DaemonClient.DaemonTaskName}...");
+        int oldPid = (await DaemonClient.GetStatusAsync())?.DaemonPid ?? 0;
+        var (started, note) = await Task.Run(DaemonClient.RestartDaemonTask);
+        if (!started)
+        {
+            ShowResult(ResultLevel.Error, $"Daemon not restarted: {note}");
+            return;
+        }
+        // schtasks accepted the run; success only once a new daemon process answers on the pipe.
+        DaemonStatusDto? status = null;
+        for (int i = 0; i < 16; i++)
+        {
+            await Task.Delay(500);
+            status = await DaemonClient.GetStatusAsync();
+            if (status != null && (oldPid == 0 || status.DaemonPid != oldPid)) break;
+            status = null;
+        }
         await RefreshLiveStateAsync(includeDryRun: true);
         await RefreshTelemetryAsync();
         TxtLog.Text = DaemonClient.TailLog();
-        FooterSyncText.Text = "Daemon restarted & connected.";
+        if (status != null)
+            ShowResult(ResultLevel.Success, "Daemon restarted & connected.");
+        else
+            ShowResult(ResultLevel.Warning, $"The task was started but no new daemon answered within 8 s{(note != "" ? $" ({note})" : "")}. Check the log below.");
     }
 }

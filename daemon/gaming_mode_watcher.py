@@ -101,8 +101,10 @@ AUTO_CLASSIFY_FALLBACK_SEC = 1800.0
 # they never block each other.
 READ_ONLY_COMMANDS = frozenset({
     "", "status", "dry-run", "inspect", "telemetry", "sessions", "games-catalog",
-    "classify-preview", "gpu-oc-get", "auto-classify-status",
+    "classify-preview", "gpu-oc-get", "auto-classify-status", "fan-test-status",
 })
+
+FAN_TEST_MAX_SEC = 30.0
 
 DEFAULT_CONFIG = {
     "version": 2,
@@ -2555,6 +2557,10 @@ class GamingModeEngine:
         self._auto_scan_steam_running = False
         self._auto_scan_seq = 0
         self._auto_scan_last = None
+        # Timed fan test ('fan-test <sec>'): the daemon switches the fans back itself, so a closed or killed
+        # UI cannot leave them at full speed. _fan_test_gen invalidates a pending restore.
+        self._fan_test_gen = 0
+        self._fan_test = {"running": False, "restored": None, "error": "", "seconds": 0.0}
         self.cfg = self.fx.load_config()
         self.config_report = self.fx.config_load_report()
         self.boot_epoch = self.fx.get_boot_epoch()
@@ -3653,6 +3659,72 @@ class GamingModeEngine:
             "policy_file": hw_limits.policy_location(),
         }
 
+    def start_fan_test(self, seconds: float) -> dict:
+        """Full-speed fans for `seconds`, then back to the automatic curve by the daemon itself. Caller holds
+        the engine lock. Refused when the fans are already at full speed (a profile or the user set it), so
+        the test never switches off something it did not switch on."""
+        if not hw_limits.load_policy()["allow_hardware_tuning"]:
+            return self._hardware_tuning_refused("fan-test")
+        if self._fan_test.get("running"):
+            return {"ok": False, "error": "fan_test_running", "message": "A fan test is already running."}
+        cur = self.fx.hw.read_wmi_limits()
+        limits = cur.get("limits") if isinstance(cur, dict) and cur.get("ok") else None
+        if not isinstance(limits, dict) or not isinstance(limits.get("fan_fullspeed"), int):
+            return {"ok": False, "error": "fan_state_unreadable",
+                    "message": "Could not read the current fan mode from the Lenovo WMI interface "
+                               f"({(cur or {}).get('error') or 'no value'}); nothing was changed."}
+        if limits.get("fan_fullspeed") == 1:
+            return {"ok": False, "error": "already_full_speed",
+                    "message": "Fans are already at full speed (set by a profile or by hand); nothing to test."}
+        res = self.fx.hw.set_fan_fullspeed(True)
+        if not (isinstance(res, dict) and res.get("ok")) and not hw.helper_write_may_have_applied(res):
+            log(f"Fan test: full speed not applied -> {res}")
+            return {"ok": False, "error": "fan_fullspeed_failed",
+                    "message": f"Full-speed fans could not be switched on: {(res or {}).get('error') or res}"}
+        self._fan_test_gen += 1
+        self._fan_test = {"running": True, "restored": None, "error": "", "seconds": float(seconds)}
+        self.fx.spawn(self._finish_fan_test, float(seconds), self._fan_test_gen)
+        log(f"Fan test: full speed for {seconds:g} s -> {res}")
+        return {"ok": True, "seconds": float(seconds),
+                "message": f"Fans at full speed for {seconds:g} s; the daemon restores the automatic curve."}
+
+    def _finish_fan_test(self, seconds: float, gen: int):
+        # Own thread: nothing above it sees an exception, so every outcome is logged and kept for fan-test-status.
+        try:
+            self.fx.sleep(seconds)
+            with self.lock:
+                if gen != self._fan_test_gen:
+                    return
+                snap = self.state.get("snapshot") if self.state.get("active") else None
+                if (isinstance(snap, dict) and snap.get("prior_fan_fullspeed") == 1
+                        and not snap.get("fan_fullspeed_set")):
+                    # A lockdown whose profile wants full-speed fans began during the test and recorded them as
+                    # already on. Hand them to that session so its exit switches them off.
+                    snap["prior_fan_fullspeed"] = 0
+                    snap["fan_fullspeed_set"] = True
+                    self._save_state()
+                    self._fan_test = {"running": False, "restored": True, "error": "", "seconds": seconds,
+                                      "handed_to_session": True}
+                    log("Fan test ended during a lockdown that uses full-speed fans; they stay on until it ends")
+                    return
+                last = None
+                for attempt in range(3):
+                    last = self.fx.hw.set_fan_fullspeed(False)
+                    if isinstance(last, dict) and last.get("ok") and last.get("fan_fullspeed", 0) != 1:
+                        self._fan_test = {"running": False, "restored": True, "error": "", "seconds": seconds}
+                        log(f"Fan test: automatic fan curve restored -> {last}")
+                        return
+                    if attempt < 2:
+                        self.fx.sleep(1.0)
+                err = (last or {}).get("error") if isinstance(last, dict) else str(last)
+                self._fan_test = {"running": False, "restored": False, "error": str(err or last), "seconds": seconds}
+                log(f"ERROR fan test: could not switch full-speed fans off after 3 attempts -> {last}. "
+                    "Run 'fan-fullspeed 0' or toggle the fan mode in Lenovo Legion Toolkit.")
+        except Exception as e:
+            self._fan_test = {"running": False, "restored": False, "error": f"{type(e).__name__}: {e}",
+                              "seconds": seconds}
+            log(f"ERROR fan test restore failed:\n{traceback.format_exc()}")
+
     def handle_command(self, raw_cmd: str) -> dict:
         cmd = (raw_cmd or "").strip().lower()
         read_only = cmd in READ_ONLY_COMMANDS
@@ -3941,6 +4013,19 @@ class GamingModeEngine:
                     self._save_state()
                 log(f"Manual Fan FullSpeed={val} -> {res}")
                 return res
+
+            if cmd == "fan-test-status":
+                return {"ok": True, **dict(self._fan_test)}
+
+            if cmd == "fan-test" or cmd.startswith("fan-test "):
+                parts = cmd.split()
+                try:
+                    secs = float(parts[1]) if len(parts) > 1 else 5.0
+                except ValueError:
+                    return {"ok": False, "error": f"Usage: fan-test [seconds 1..{FAN_TEST_MAX_SEC:g}]"}
+                if not (secs == secs):  # NaN
+                    return {"ok": False, "error": f"Usage: fan-test [seconds 1..{FAN_TEST_MAX_SEC:g}]"}
+                return self.start_fan_test(max(1.0, min(FAN_TEST_MAX_SEC, secs)))
 
             if cmd.startswith("vram-p0-lock "):
                 parts = cmd.split()

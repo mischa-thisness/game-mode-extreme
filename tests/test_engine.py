@@ -694,6 +694,57 @@ class HandleCommandTests(_EngineTestBase):
         self.eng.handle_command("fan-fullspeed on")
         self.assertFalse(self.eng.state["snapshot"]["fan_fullspeed_set"], "it was already on before the session")
 
+    def fan_calls(self):
+        return [c[1][0] for c in self.fx.calls if c[0] == "hw.set_fan_fullspeed"]
+
+    def test_fan_test_is_restored_by_the_daemon(self):
+        # COR-29 / FEAT-12: the daemon switches the fans back itself, whatever happens to the UI.
+        res = self.eng.handle_command("fan-test 5")
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(self.fan_calls(), [True])
+        self.assertTrue(self.eng.handle_command("fan-test-status")["running"])
+        self.assertTrue(self.fx.called("spawn", "_finish_fan_test", 5.0))
+        self.eng._finish_fan_test(5.0, self.eng._fan_test_gen)
+        self.assertEqual(self.fan_calls(), [True, False])
+        status = self.eng.handle_command("fan-test-status")
+        self.assertFalse(status["running"])
+        self.assertTrue(status["restored"])
+
+    def test_fan_test_duration_is_bounded(self):
+        self.eng.handle_command("fan-test 999")
+        self.assertTrue(self.fx.called("spawn", "_finish_fan_test", w.FAN_TEST_MAX_SEC))
+        self.assertFalse(self.eng.handle_command("fan-test soon")["ok"])
+        self.assertFalse(self.eng.handle_command("fan-test 5")["ok"], "a second test while one is running")
+
+    def test_fan_test_refused_when_fans_are_already_at_full_speed(self):
+        self.fx.hw.results["read_wmi_limits"] = {"ok": True, "limits": {"fan_fullspeed": 1}}
+        res = self.eng.handle_command("fan-test 5")
+        self.assertEqual(res["error"], "already_full_speed")
+        self.fx.hw.results["read_wmi_limits"] = {"ok": False, "error": "wmi unavailable"}
+        self.assertEqual(self.eng.handle_command("fan-test 5")["error"], "fan_state_unreadable")
+        self.assertEqual(self.fan_calls(), [])
+
+    def test_fan_test_reports_a_failed_restore_after_retries(self):
+        self.fx.hw.results["set_fan_fullspeed"] = lambda on: {"ok": bool(on), "error": "" if on else "wmi busy"}
+        self.fx.run_spawned = True
+        res = self.eng.handle_command("fan-test 5")
+        self.assertTrue(res["ok"])
+        self.assertEqual(self.fan_calls(), [True, False, False, False])
+        status = self.eng.handle_command("fan-test-status")
+        self.assertFalse(status["restored"])
+        self.assertIn("wmi busy", status["error"])
+        self.assertTrue(any("could not switch full-speed fans off" in m for m in self.logs))
+
+    def test_fan_test_hands_the_fans_to_a_lockdown_that_wants_them(self):
+        self.assertTrue(self.eng.handle_command("fan-test 5")["ok"])
+        self.eng._enter_lockdown(["exe:game.exe"], source="manual", force_full_lockdown=True)
+        snap = self.eng.state["snapshot"]
+        snap["prior_fan_fullspeed"], snap["fan_fullspeed_set"] = 1, False  # the profile saw them already on
+        self.fx.calls.clear()
+        self.eng._finish_fan_test(5.0, self.eng._fan_test_gen)
+        self.assertEqual(self.fan_calls(), [], "switched off fans the running session wants")
+        self.assertTrue(self.eng.state["snapshot"]["fan_fullspeed_set"], "the session's exit must switch them off")
+
     def test_vram_p0_lock(self):
         self.eng.handle_command("vram-p0-lock on")
         self.assertIn("nvml.lock_memory_p0", self.fx.names())
@@ -903,7 +954,7 @@ class HardwareLimitTests(_EngineTestBase):
     def test_pipe_hardware_commands_obey_the_policy(self):
         self.write_policy({"allow_hardware_tuning": False})
         eng = self.engine()
-        for cmd in ("gpu-oc-set 100 0", "fan-fullspeed on", "vram-p0-lock on"):
+        for cmd in ("gpu-oc-set 100 0", "fan-fullspeed on", "fan-test 5", "vram-p0-lock on"):
             with self.subTest(cmd=cmd):
                 res = eng.handle_command(cmd)
                 self.assertEqual(res["error"], "hardware_tuning_disabled")

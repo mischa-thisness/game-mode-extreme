@@ -19,6 +19,7 @@ Usage:
   gaming-mode auto-classify    Auto-classify unprofiled installed games (3-layer heuristic)
   gaming-mode classify-preview Preview heuristic scores across all installed games (read-only)
   gaming-mode purge-ram        Run one-shot Windows Standby RAM purge right now
+  gaming-mode fan-test [sec]   Full-speed fans for 1-30 s (default 5); the daemon restores the automatic curve
   gaming-mode toggle           Toggle Full Gaming Lockdown ON / Restore Full Desktop OFF
   gaming-mode on | lockdown    Engage Full Gaming Lockdown immediately (manual)
   gaming-mode light-multitask  Engage Light Multitask Mode (desktop/displays untouched + telemetry)
