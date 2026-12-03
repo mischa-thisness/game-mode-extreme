@@ -38,6 +38,8 @@ public partial class MainWindow : Window
     // Set while config.json cannot be parsed: the window then shows defaults and saves nothing until the file is fixed.
     private string? _cfgLoadError;
     private bool _suppressSave;
+    // Lowest stop of the VF voltage cap slider, shown as "Off" and saved as 0 (no cap); real caps are 750..1050 mV.
+    private const int VoltCapOff = 725;
     private bool _suppressProfUi;
     private int _activeNav;
     private readonly DispatcherTimer _pollTimer;
@@ -250,7 +252,8 @@ public partial class MainWindow : Window
             // Tuning
             ChkGpuOcEnabled.IsChecked = _cfg.Tuning.GpuOcEnabled;
             BindTuningSliders();
-            SldGpuVoltCap.Value = _cfg.Tuning.GpuVoltCapMv >= 800 ? Math.Clamp(_cfg.Tuning.GpuVoltCapMv, 800, 1050) : 775;
+            // The hardware accepts a cap of 750..1050 mV or 0 (none); the slider's lowest stop means "Off".
+            SldGpuVoltCap.Value = _cfg.Tuning.GpuVoltCapMv >= 750 ? Math.Clamp(_cfg.Tuning.GpuVoltCapMv, 750, 1050) : VoltCapOff;
             ChkCustomPowerLimits.IsChecked = _cfg.Tuning.CustomPowerLimitsEnabled;
             ChkFanFullSpeed.IsChecked = _cfg.Tuning.FanFullSpeed;
             ChkPurgeStandbyRam.IsChecked = _cfg.Tuning.PurgeStandbyRam;
@@ -261,7 +264,8 @@ public partial class MainWindow : Window
             ChkRecordSessions.IsChecked = _cfg.Telemetry.RecordSessions;
             ChkRecordFpsEtw.IsChecked = _cfg.Telemetry.RecordFpsEtw;
             ChkAutoClassifyEnabled.IsChecked = _cfg.AutoClassify.Enabled;
-            ChkTelemetryPromote.IsChecked = _cfg.AutoClassify.TelemetryAutoPromote && _cfg.AutoClassify.NotifyOnChange;
+            ChkTelemetryPromote.IsChecked = _cfg.AutoClassify.TelemetryAutoPromote;
+            ChkNotifyOnChange.IsChecked = _cfg.AutoClassify.NotifyOnChange;
 
             string pwr = _cfg.Actions.PowerMode ?? "extreme";
             foreach (ComboBoxItem item in CmbPowerMode.Items)
@@ -291,9 +295,11 @@ public partial class MainWindow : Window
             SetAppRow("adb", _cfg.Actions.StopAdb);
             SetAppRow("crossdevice", _cfg.Actions.StopCrossDevice);
 
-            SldStartConfirm.Value = Math.Clamp(_cfg.GameStartConfirmSec, 0, 10);
-            SldExitDebounce.Value = Math.Clamp(_cfg.GameExitDebounceSec, 5, 60);
-            SldPollInterval.Value = Math.Clamp(_cfg.PollIntervalSec, 1, 5);
+            // Slider ranges match what the agent API accepts; a value set outside them (by hand) is shown in the
+            // label and only written back when the user moves that slider.
+            SldStartConfirm.Value = Math.Clamp(_cfg.GameStartConfirmSec, SldStartConfirm.Minimum, SldStartConfirm.Maximum);
+            SldExitDebounce.Value = Math.Clamp(_cfg.GameExitDebounceSec, SldExitDebounce.Minimum, SldExitDebounce.Maximum);
+            SldPollInterval.Value = Math.Clamp(_cfg.PollIntervalSec, SldPollInterval.Minimum, SldPollInterval.Maximum);
             UpdateSliderLabels();
 
             LstGameRoots.ItemsSource = null; LstGameRoots.ItemsSource = _cfg.GamePathRoots.ToList();
@@ -364,15 +370,25 @@ public partial class MainWindow : Window
         LblGpuCoreOc.Text = $"{(int)SldGpuCoreOc.Value:+#;-#;0} MHz";
         LblGpuMemOc.Text = $"{(int)SldGpuMemOc.Value:+#;-#;0} MHz";
         int vcap = (int)SldGpuVoltCap.Value;
-        LblGpuVoltCap.Text = vcap <= 775 ? "Off" : $"{vcap} mV";
+        LblGpuVoltCap.Text = vcap <= VoltCapOff ? "Off" : $"{vcap} mV";
         LblCpuPl2.Text = $"{(int)SldCpuPl2.Value} W";
         LblCpuPl1.Text = $"{(int)SldCpuPl1.Value} W";
         LblCpuCross.Text = $"{(int)SldCpuCross.Value} W";
         LblCpuTempLim.Text = $"{(int)SldCpuTempLim.Value} °C";
         LblGpuTempLim.Text = $"{(int)SldGpuTempLim.Value} °C";
-        LblStartConfirm.Text = $"{(int)SldStartConfirm.Value}s";
-        LblExitDebounce.Text = $"{(int)SldExitDebounce.Value}s";
-        LblPollInterval.Text = $"{(int)SldPollInterval.Value}s";
+        LblStartConfirm.Text = SecondsLabel(SldStartConfirm, _cfg.GameStartConfirmSec);
+        LblExitDebounce.Text = SecondsLabel(SldExitDebounce, _cfg.GameExitDebounceSec);
+        LblPollInterval.Text = SecondsLabel(SldPollInterval, _cfg.PollIntervalSec);
+    }
+
+    /// <summary>The slider's value, or the configured value when it lies outside the slider's range and the
+    /// slider still sits at the clamped position (the user has not moved it).</summary>
+    private static string SecondsLabel(System.Windows.Controls.Slider s, double configured)
+    {
+        double shown = s.Value;
+        if ((configured < s.Minimum || configured > s.Maximum) && shown == Math.Clamp(configured, s.Minimum, s.Maximum))
+            shown = configured;
+        return $"{shown:0.#}s";
     }
 
     private void SetAppRow(string key, bool val) { if (_appRows.TryGetValue(key, out var r)) r.Toggle.IsChecked = val; }
@@ -446,7 +462,7 @@ public partial class MainWindow : Window
         c.Tuning.GpuOcEnabled = ChkGpuOcEnabled.IsChecked == true;
         c.Tuning.GpuCoreOffsetMhz = (int)SldGpuCoreOc.Value;
         c.Tuning.GpuMemOffsetMhz = (int)SldGpuMemOc.Value;
-        c.Tuning.GpuVoltCapMv = (int)SldGpuVoltCap.Value <= 775 ? 0 : (int)SldGpuVoltCap.Value;
+        c.Tuning.GpuVoltCapMv = (int)SldGpuVoltCap.Value <= VoltCapOff ? 0 : (int)SldGpuVoltCap.Value;
         c.Tuning.CustomPowerLimitsEnabled = ChkCustomPowerLimits.IsChecked == true;
         c.Tuning.CpuPl2Watts = (int)SldCpuPl2.Value;
         c.Tuning.CpuPl1Watts = (int)SldCpuPl1.Value;
@@ -462,9 +478,8 @@ public partial class MainWindow : Window
         c.Telemetry.RecordSessions = ChkRecordSessions.IsChecked == true;
         c.Telemetry.RecordFpsEtw = ChkRecordFpsEtw.IsChecked == true;
         c.AutoClassify.Enabled = ChkAutoClassifyEnabled.IsChecked == true;
-        bool telProm = ChkTelemetryPromote.IsChecked == true;
-        c.AutoClassify.TelemetryAutoPromote = telProm;
-        c.AutoClassify.NotifyOnChange = telProm;
+        c.AutoClassify.TelemetryAutoPromote = ChkTelemetryPromote.IsChecked == true;
+        c.AutoClassify.NotifyOnChange = ChkNotifyOnChange.IsChecked == true;
 
         if (CmbPowerMode.SelectedItem is ComboBoxItem pi) c.Actions.PowerMode = pi.Tag?.ToString() ?? "extreme";
         if (CmbAudioOutput.SelectedItem is AudioDeviceItem ao) c.Actions.GamingAudioOutputMatch = ao.Name;
@@ -657,8 +672,22 @@ public partial class MainWindow : Window
         Size(SldGpuTempLim, "gpu_temp_limit_c");
         var (cMin, cMax) = HardwareLimits.Get("gpu_core_offset_mhz");
         var (mMin, mMax) = HardwareLimits.Get("gpu_mem_offset_mhz");
+        // Snap stops on multiples of the step counted from 0 (not from Minimum), so 0 / stock is always reachable
+        // by dragging whatever range the driver reports.
+        SldGpuCoreOc.Ticks = ZeroAnchoredTicks(cMin, cMax, 5);
+        SldGpuMemOc.Ticks = ZeroAnchoredTicks(mMin, mMax, 50);
         LblGpuCoreRange.Text = $"Hardware limit {cMin:+#;-#;0} to {cMax:+#;-#;0} MHz (narrowed to the driver's range)";
         LblGpuMemRange.Text = $"Hardware limit {mMin:+#;-#;0} to {mMax:+#;-#;0} MHz (narrowed to the driver's range)";
+    }
+
+    private static DoubleCollection ZeroAnchoredTicks(int min, int max, int step)
+    {
+        var ticks = new DoubleCollection { min };
+        int first = (int)Math.Ceiling(min / (double)step) * step;
+        for (int v = first; v <= max; v += step)
+            if (v != min) ticks.Add(v);
+        if (ticks[^1] != max) ticks.Add(max);
+        return ticks;
     }
 
     private async Task RefreshTelemetryAsync()
@@ -869,7 +898,7 @@ public partial class MainWindow : Window
     }
 
     // Overclocking & Tuning Handlers
-    private async void GpuOcPresetStock_Click(object sender, RoutedEventArgs e) { SldGpuCoreOc.Value = 0; SldGpuMemOc.Value = 0; SldGpuVoltCap.Value = 775; await SaveAndSyncAsync(); }
+    private async void GpuOcPresetStock_Click(object sender, RoutedEventArgs e) { SldGpuCoreOc.Value = 0; SldGpuMemOc.Value = 0; SldGpuVoltCap.Value = VoltCapOff; await SaveAndSyncAsync(); }
     private async void GpuOcPresetBal_Click(object sender, RoutedEventArgs e) { ChkGpuOcEnabled.IsChecked = true; SldGpuCoreOc.Value = 180; SldGpuMemOc.Value = 800; SldGpuVoltCap.Value = 950; await SaveAndSyncAsync(); }
     private async void GpuOcPresetExt_Click(object sender, RoutedEventArgs e) { ChkGpuOcEnabled.IsChecked = true; SldGpuCoreOc.Value = 270; SldGpuMemOc.Value = 1000; SldGpuVoltCap.Value = 950; await SaveAndSyncAsync(); }
 
@@ -887,7 +916,7 @@ public partial class MainWindow : Window
 
     private async void ApplyGpuOcNow_Click(object sender, RoutedEventArgs e)
     {
-        int c = (int)SldGpuCoreOc.Value, m = (int)SldGpuMemOc.Value, v = (int)SldGpuVoltCap.Value <= 775 ? 0 : (int)SldGpuVoltCap.Value;
+        int c = (int)SldGpuCoreOc.Value, m = (int)SldGpuMemOc.Value, v = (int)SldGpuVoltCap.Value <= VoltCapOff ? 0 : (int)SldGpuVoltCap.Value;
         var (pipeOk, raw, err) = await DaemonClient.SendCommandAsync($"gpu-oc-set {c} {m} {v}", 10000);
         var (ok, msg) = DaemonClient.ReadReply(pipeOk, raw, err);
         if (ok)

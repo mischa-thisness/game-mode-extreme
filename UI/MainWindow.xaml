@@ -587,7 +587,7 @@
                                         <TextBlock Text="GPU Core Clock Offset" FontSize="13" FontWeight="SemiBold"/>
                                         <TextBlock x:Name="LblGpuCoreRange" Text="Hardware limit -250 to +450 MHz (narrowed to the driver's range)" FontSize="11.5" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap"/>
                                     </StackPanel>
-                                    <Slider x:Name="SldGpuCoreOc" Grid.Column="1" Style="{StaticResource Win11Slider}" Minimum="-250" Maximum="450" TickFrequency="15" IsSnapToTickEnabled="True" ValueChanged="SliderConfigChanged"/>
+                                    <Slider x:Name="SldGpuCoreOc" Grid.Column="1" Style="{StaticResource Win11Slider}" Minimum="-250" Maximum="450" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="SliderConfigChanged"/>
                                     <TextBlock x:Name="LblGpuCoreOc" Grid.Column="2" Text="+0 MHz" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                                 </Grid>
 
@@ -607,7 +607,7 @@
                                         <TextBlock Text="VF Curve Voltage Cap (Flat Undervolt Ceiling)" FontSize="13" FontWeight="SemiBold"/>
                                         <TextBlock Text="Flattens VF points above this voltage (NVAPI ClockBoostTable) to stop high-voltage OC crashes. 950–975 mV recommended." FontSize="11.5" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap"/>
                                     </StackPanel>
-                                    <Slider x:Name="SldGpuVoltCap" Grid.Column="1" Style="{StaticResource Win11Slider}" Minimum="775" Maximum="1050" TickFrequency="25" IsSnapToTickEnabled="True" ValueChanged="SliderConfigChanged"/>
+                                    <Slider x:Name="SldGpuVoltCap" Grid.Column="1" Style="{StaticResource Win11Slider}" Minimum="725" Maximum="1050" TickFrequency="25" IsSnapToTickEnabled="True" ValueChanged="SliderConfigChanged"/>
                                     <TextBlock x:Name="LblGpuVoltCap" Grid.Column="2" Text="950 mV" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                                 </Grid>
 
@@ -868,8 +868,10 @@
                                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,0,0,6">
                                         <TextBlock Text="Auto-Classify:" FontSize="11.5" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,6,0"/>
                                         <CheckBox x:Name="ChkAutoClassifyEnabled" Style="{StaticResource Win11Toggle}" Checked="ConfigChanged" Unchecked="ConfigChanged" Margin="0,0,12,0"/>
-                                        <TextBlock Text="Telemetry+Toast:" FontSize="11.5" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                                        <CheckBox x:Name="ChkTelemetryPromote" Style="{StaticResource Win11Toggle}" Checked="ConfigChanged" Unchecked="ConfigChanged"/>
+                                        <TextBlock Text="Telemetry correction:" FontSize="11.5" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                        <CheckBox x:Name="ChkTelemetryPromote" Style="{StaticResource Win11Toggle}" Checked="ConfigChanged" Unchecked="ConfigChanged" Margin="0,0,12,0"/>
+                                        <TextBlock Text="Toast:" FontSize="11.5" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                        <CheckBox x:Name="ChkNotifyOnChange" Style="{StaticResource Win11Toggle}" Checked="ConfigChanged" Unchecked="ConfigChanged"/>
                                     </StackPanel>
                                     <Button x:Name="BtnAutoClassifyScan" Style="{StaticResource Win11Button}" Content="Scan &amp; Auto-Classify Unprofiled Games" HorizontalAlignment="Right" Padding="10,4" FontSize="12" Click="AutoClassifyScan_Click"/>
                                 </StackPanel>
@@ -1201,19 +1203,19 @@
                                 <Grid Margin="0,0,0,12">
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="210"/><ColumnDefinition Width="50"/></Grid.ColumnDefinitions>
                                     <StackPanel><TextBlock Text="Game Launch Confirmation Delay" FontSize="13" FontWeight="SemiBold"/><TextBlock Text="Seconds a game stays running before Lockdown engages." FontSize="11.5" Foreground="{StaticResource TextSecondary}"/></StackPanel>
-                                    <Slider x:Name="SldStartConfirm" Grid.Column="1" Style="{StaticResource Win11Slider}" Minimum="0" Maximum="10" TickFrequency="1" IsSnapToTickEnabled="True" ValueChanged="SliderConfigChanged"/>
+                                    <Slider x:Name="SldStartConfirm" Grid.Column="1" Style="{StaticResource Win11Slider}" Minimum="0" Maximum="30" TickFrequency="1" IsSnapToTickEnabled="True" ValueChanged="SliderConfigChanged"/>
                                     <TextBlock x:Name="LblStartConfirm" Grid.Column="2" Text="2s" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                                 </Grid>
                                 <Grid Margin="0,0,0,12">
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="210"/><ColumnDefinition Width="50"/></Grid.ColumnDefinitions>
                                     <StackPanel><TextBlock Text="Game Exit Restore Debounce" FontSize="13" FontWeight="SemiBold"/><TextBlock Text="Grace window after quitting so game restarts don't flicker." FontSize="11.5" Foreground="{StaticResource TextSecondary}"/></StackPanel>
-                                    <Slider x:Name="SldExitDebounce" Grid.Column="1" Style="{StaticResource Win11Slider}" Minimum="5" Maximum="60" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="SliderConfigChanged"/>
+                                    <Slider x:Name="SldExitDebounce" Grid.Column="1" Style="{StaticResource Win11Slider}" Minimum="0" Maximum="120" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="SliderConfigChanged"/>
                                     <TextBlock x:Name="LblExitDebounce" Grid.Column="2" Text="15s" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                                 </Grid>
                                 <Grid>
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="210"/><ColumnDefinition Width="50"/></Grid.ColumnDefinitions>
                                     <StackPanel><TextBlock Text="Background Poll Interval" FontSize="13" FontWeight="SemiBold"/><TextBlock Text="Lightweight Win32 Toolhelp32 scan cadence." FontSize="11.5" Foreground="{StaticResource TextSecondary}"/></StackPanel>
-                                    <Slider x:Name="SldPollInterval" Grid.Column="1" Style="{StaticResource Win11Slider}" Minimum="1" Maximum="5" TickFrequency="1" IsSnapToTickEnabled="True" ValueChanged="SliderConfigChanged"/>
+                                    <Slider x:Name="SldPollInterval" Grid.Column="1" Style="{StaticResource Win11Slider}" Minimum="0.5" Maximum="30" TickFrequency="0.5" IsSnapToTickEnabled="True" ValueChanged="SliderConfigChanged"/>
                                     <TextBlock x:Name="LblPollInterval" Grid.Column="2" Text="2s" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                                 </Grid>
                             </StackPanel>
