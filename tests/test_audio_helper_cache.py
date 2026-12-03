@@ -4,6 +4,7 @@ The audio helper itself is never run here; run_hidden is replaced by a fake that
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -132,6 +133,50 @@ class HelperScriptTests(unittest.TestCase):
         self.assertIn("Import-GamingAudioCtl $GamingAudioCtlSource $CacheDir", self.SRC)
         # Exactly one top-level in-memory compile remains: the fallback inside the function.
         self.assertEqual(self.SRC.count("Add-Type -TypeDefinition $src\n"), 1)
+
+
+
+@unittest.skipUnless(shutil.which("powershell.exe"), "Windows PowerShell not available")
+class TargetSelectionTests(unittest.TestCase):
+    """Find-TargetOutput / Find-TargetInput run on in-memory endpoint lists (COR-28): no CoreAudio call."""
+
+    FUNCS = HelperScriptTests.SRC[HelperScriptTests.SRC.index("function Find-TargetOutput"):
+                                  HelperScriptTests.SRC.index('if ($Action -eq "inspect")')]
+
+    def pick(self, kind, endpoints, match=""):
+        script = self.FUNCS + (
+            "$list = @($env:GME_TEST_ENDPOINTS | ConvertFrom-Json | ForEach-Object { [pscustomobject]$_ })\n"
+            f"$t = Find-Target{kind} $list $env:GME_TEST_MATCH\n"
+            "if ($t) { $t.Id } else { '<none>' }\n"
+        )
+        env = dict(os.environ, GME_TEST_ENDPOINTS=json.dumps(endpoints), GME_TEST_MATCH=match)
+        r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "-"], input=script,
+                           capture_output=True, text=True, env=env, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def test_localized_headphones_are_found_by_form_factor(self):
+        eps = [{"Id": "spk", "Name": "Lautsprecher (Realtek(R) Audio)", "FormFactor": 1},
+               {"Id": "hp", "Name": "Kopfhörer (Realtek(R) Audio)", "FormFactor": 3}]
+        self.assertEqual(self.pick("Output", eps, "Headphones (Realtek(R) Audio)"), "hp")
+
+    def test_configured_name_still_wins(self):
+        eps = [{"Id": "hp", "Name": "Kopfhörer (Realtek(R) Audio)", "FormFactor": 3},
+               {"Id": "usb", "Name": "USB DAC", "FormFactor": 1}]
+        self.assertEqual(self.pick("Output", eps, "USB DAC"), "usb")
+
+    def test_english_name_fallback_without_form_factor(self):
+        eps = [{"Id": "hp", "Name": "Headphones (Realtek(R) Audio)", "FormFactor": -1}]
+        self.assertEqual(self.pick("Output", eps, "no such device"), "hp")
+
+    def test_localized_jack_microphone_by_form_factor(self):
+        eps = [{"Id": "arr", "Name": "Mikrofonarray (Realtek(R) Audio)", "FormFactor": 4},
+               {"Id": "mic", "Name": "Mikrofon (Realtek(R) Audio)", "FormFactor": 4}]
+        self.assertEqual(self.pick("Input", eps, "Microphone (Realtek(R) Audio)"), "mic")
+
+    def test_nothing_matching_selects_nothing(self):
+        eps = [{"Id": "spk", "Name": "Speakers", "FormFactor": 1}]
+        self.assertEqual(self.pick("Output", eps, "Headphones (Realtek(R) Audio)"), "<none>")
 
 
 if __name__ == "__main__":

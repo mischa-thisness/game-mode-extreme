@@ -36,6 +36,7 @@ import sys
 import threading
 import time
 import traceback
+import uuid
 import winreg
 from datetime import datetime
 from pathlib import Path
@@ -1646,7 +1647,106 @@ def start_service(svc_name: str):
         run_hidden([gme_paths.SC_EXE, "start", svc_name], timeout=12)
 
 
+# Task Scheduler 2.0 COM API (taskschd.h), called through raw vtables: the state is an enum, whereas the
+# Status column of `schtasks /Query` is translated ("Running" is "Wird ausgeführt" on German Windows).
+_ole32 = ctypes.WinDLL("ole32")
+_oleaut32 = ctypes.WinDLL("oleaut32")
+_HRESULT = ctypes.c_long
+
+
+class _GUID(ctypes.Structure):
+    _fields_ = [("Data1", wintypes.DWORD), ("Data2", wintypes.WORD), ("Data3", wintypes.WORD),
+                ("Data4", ctypes.c_ubyte * 8)]
+
+
+class _VARIANT(ctypes.Structure):
+    # 16 bytes on 32-bit, 24 bytes on 64-bit Windows; an all-zero VARIANT is VT_EMPTY.
+    _fields_ = [("vt", wintypes.USHORT), ("wReserved1", wintypes.WORD), ("wReserved2", wintypes.WORD),
+                ("wReserved3", wintypes.WORD), ("data", ctypes.c_void_p * 2)]
+
+
+def _guid(text: str) -> _GUID:
+    return _GUID.from_buffer_copy(uuid.UUID(text).bytes_le)
+
+
+_CLSID_TaskScheduler = _guid("0F87369F-A4E5-4CFC-BD3E-73E6154572DD")
+_IID_ITaskService = _guid("2FABA4C7-4DA9-4013-9697-20CC3FD40F85")
+_ole32.CoInitializeEx.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+_ole32.CoInitializeEx.restype = _HRESULT
+_ole32.CoUninitialize.argtypes = []
+_ole32.CoUninitialize.restype = None
+_ole32.CoCreateInstance.argtypes = [ctypes.POINTER(_GUID), ctypes.c_void_p, wintypes.DWORD,
+                                    ctypes.POINTER(_GUID), ctypes.POINTER(ctypes.c_void_p)]
+_ole32.CoCreateInstance.restype = _HRESULT
+_oleaut32.SysAllocString.argtypes = [wintypes.LPCWSTR]
+_oleaut32.SysAllocString.restype = ctypes.c_void_p
+_oleaut32.SysFreeString.argtypes = [ctypes.c_void_p]
+_oleaut32.SysFreeString.restype = None
+
+TASK_STATE_RUNNING = 4
+# Vtable slots after IUnknown (0-2) and IDispatch (3-6).
+_ITASKSERVICE_GETFOLDER, _ITASKSERVICE_CONNECT = 7, 10
+_ITASKFOLDER_GETTASK = 13
+_IREGISTEREDTASK_GET_STATE = 9
+_HR_NOT_FOUND = {0x80070002, 0x80070003}  # HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND / ERROR_PATH_NOT_FOUND)
+
+
+def _com_call(obj, slot: int, argtypes: list, *args) -> int:
+    vtbl = ctypes.cast(obj, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+    fn = ctypes.WINFUNCTYPE(_HRESULT, ctypes.c_void_p, *argtypes)(vtbl[slot])
+    return int(fn(obj, *args)) & 0xFFFFFFFF
+
+
+def _task_state_via_com(task_name: str):
+    """TASK_STATE of a registered task (4 = running, 3 = ready, ...), 0 when no such task exists, or None
+    when the Task Scheduler COM API could not answer (the caller then falls back to schtasks)."""
+    hr_init = int(_ole32.CoInitializeEx(None, 0)) & 0xFFFFFFFF  # COINIT_MULTITHREADED
+    uninit = hr_init in (0, 1)  # S_OK / S_FALSE; RPC_E_CHANGED_MODE: COM is already up on this thread
+    svc, folder, task = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+    bstrs = []
+    try:
+        if _ole32.CoCreateInstance(ctypes.byref(_CLSID_TaskScheduler), None, 1,  # CLSCTX_INPROC_SERVER
+                                   ctypes.byref(_IID_ITaskService), ctypes.byref(svc)) != 0 or not svc:
+            return None
+        empty = _VARIANT()
+        if _com_call(svc, _ITASKSERVICE_CONNECT, [_VARIANT] * 4, empty, empty, empty, empty):
+            return None
+        path = task_name if task_name.startswith("\\") else "\\" + task_name
+        folder_path, _, name = path.rpartition("\\")
+        bstrs = [_oleaut32.SysAllocString(folder_path or "\\"), _oleaut32.SysAllocString(name)]
+        if not all(bstrs):
+            return None
+        out = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+        hr = _com_call(svc, _ITASKSERVICE_GETFOLDER, out, bstrs[0], ctypes.byref(folder))
+        if not hr:
+            hr = _com_call(folder, _ITASKFOLDER_GETTASK, out, bstrs[1], ctypes.byref(task))
+        if hr:
+            return 0 if hr in _HR_NOT_FOUND else None
+        state = ctypes.c_int(0)
+        if _com_call(task, _IREGISTEREDTASK_GET_STATE, [ctypes.POINTER(ctypes.c_int)], ctypes.byref(state)):
+            return None
+        return int(state.value)
+    except Exception:
+        return None
+    finally:
+        for obj in (task, folder, svc):
+            if obj:
+                try:
+                    _com_call(obj, 2, [])  # IUnknown::Release
+                except Exception:
+                    pass
+        for b in bstrs:
+            if b:
+                _oleaut32.SysFreeString(b)
+        if uninit:
+            _ole32.CoUninitialize()
+
+
 def is_scheduled_task_running(task_name: str) -> bool:
+    state = _task_state_via_com(task_name)
+    if state is not None:
+        return state == TASK_STATE_RUNNING
+    # Fallback only: the Status text of schtasks is localized, so this works on English Windows alone.
     r = run_hidden([gme_paths.SCHTASKS_EXE, "/Query", "/TN", task_name, "/FO", "LIST"], timeout=6)
     return bool(r and r.returncode == 0 and "Running" in (r.stdout or ""))
 

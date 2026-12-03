@@ -389,7 +389,7 @@ After editing the file by hand, run `gaming-mode reload` so the running daemon p
   - **RTX 5090 Laptop (`GB203`) Note:** Keep `lock_vram_p0: false` — `nvmlDeviceSetMemoryLockedClocks` triggers a mobile driver 125 W TGP fallback (`-50 W`). Disable Lenovo Legion Toolkit's `gpu_oc.json` when using per-game NVAPI VF curves.
   - **Lenovo `83F5` BIOS Note:** `godmode` (`0xFF`) defaults GPU cTGP/DB to `95 W + 15 W`; when Custom EC Power Limits are enabled, `gaming_hw_helper.ps1` unlocks `150 W cTGP + 25 W DB` (`175 W`) + `135 W` cross-power (`0x02040000`) only if the machine type (`Win32_ComputerSystem.Model`) is `83F5`. Other models get only the CPU/temperature limits from the profile.
   - **EC values are restored, not reset:** before writing custom EC limits, the daemon reads the current values and puts exactly those back at exit (while God Mode is still active, before the power mode is restored); a value that cannot be read is not written. `fan_full_speed` only switches the EC fan boost: it no longer forces God Mode or writes any power limit, and a fan that was already at full speed is left on at exit.
-  - **Audio Defaults:** `config.example.json` defaults headphone routing to `"Headphones (Realtek(R) Audio)"` and `"Microphone (Realtek(R) Audio)"` (skipped automatically if unplugged).
+  - **Audio Defaults:** `config.example.json` defaults headphone routing to `"Headphones (Realtek(R) Audio)"` and `"Microphone (Realtek(R) Audio)"` (skipped automatically if unplugged). When no device has that name (for example on non-English Windows, where device names are translated), the helper picks the endpoint whose form factor is Headphones / Microphone instead.
 
 ---
 

@@ -28,11 +28,14 @@ public static class GamingAudioCtl
     private static readonly Guid CLSID_MMDeviceEnumerator = new Guid("BCDE0395-E52F-467C-8E3D-C4579291692E");
     private static readonly Guid CLSID_PolicyConfigClient = new Guid("870AF99C-171D-4F9E-AF0D-E63DF40C2BC9");
     private static readonly PropertyKey PKEY_Device_FriendlyName = new PropertyKey(new Guid("A45C254E-DF1C-4EFD-8020-67D146A850E0"), 14);
+    // EndpointFormFactor (3 = Headphones, 4 = Microphone, 5 = Headset); unlike the friendly name it is not localized.
+    private static readonly PropertyKey PKEY_AudioEndpoint_FormFactor = new PropertyKey(new Guid("1DA5D803-D492-4EDD-8C23-E0C0FFEE7F0E"), 0);
 
     public sealed class EndpointInfo
     {
         public string Id { get; set; }
         public string Name { get; set; }
+        public int FormFactor { get; set; }
     }
 
     public sealed class AudioSnapshot
@@ -69,6 +72,7 @@ public static class GamingAudioCtl
     {
         [FieldOffset(0)] public ushort vt;
         [FieldOffset(8)] public IntPtr p;
+        [FieldOffset(8)] public uint ulVal;
     }
 
     [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -144,6 +148,31 @@ public static class GamingAudioCtl
         return "";
     }
 
+    private static int GetFormFactor(IMMDevice dev)
+    {
+        try
+        {
+            IPropertyStore store;
+            if (dev.OpenPropertyStore(STGM_READ, out store) != 0 || store == null) return -1;
+            try
+            {
+                PropertyKey k = PKEY_AudioEndpoint_FormFactor;
+                PropVariant pv;
+                if (store.GetValue(ref k, out pv) == 0)
+                {
+                    try
+                    {
+                        if (pv.vt == 19) return (int)pv.ulVal;  // VT_UI4
+                    }
+                    finally { PropVariantClear(ref pv); }
+                }
+            }
+            finally { Marshal.ReleaseComObject(store); }
+        }
+        catch { }
+        return -1;
+    }
+
     private static EndpointInfo GetDefault(IMMDeviceEnumerator en, int flow, int role)
     {
         try
@@ -155,13 +184,13 @@ public static class GamingAudioCtl
                 {
                     string id;
                     dev.GetId(out id);
-                    return new EndpointInfo { Id = id ?? "", Name = GetName(dev) };
+                    return new EndpointInfo { Id = id ?? "", Name = GetName(dev), FormFactor = GetFormFactor(dev) };
                 }
                 finally { Marshal.ReleaseComObject(dev); }
             }
         }
         catch { }
-        return new EndpointInfo { Id = "", Name = "" };
+        return new EndpointInfo { Id = "", Name = "", FormFactor = -1 };
     }
 
     private static List<EndpointInfo> ListActive(IMMDeviceEnumerator en, int flow)
@@ -185,7 +214,7 @@ public static class GamingAudioCtl
                             {
                                 string id;
                                 dev.GetId(out id);
-                                list.Add(new EndpointInfo { Id = id ?? "", Name = GetName(dev) });
+                                list.Add(new EndpointInfo { Id = id ?? "", Name = GetName(dev), FormFactor = GetFormFactor(dev) });
                             }
                             finally { Marshal.ReleaseComObject(dev); }
                         }
@@ -298,6 +327,12 @@ function Find-TargetOutput($list, [string]$matchStr) {
         $sub = $list | Where-Object { $_.Name -like "*$matchStr*" } | Select-Object -First 1
         if ($sub) { return $sub }
     }
+    # Fallbacks: the endpoint form factor first (3 = Headphones; not localized, unlike the device name),
+    # then the English name for drivers that report no form factor. "Realtek" is a brand, not localized.
+    $ff = $list | Where-Object { $_.FormFactor -eq 3 -and $_.Name -match 'realtek' } | Select-Object -First 1
+    if ($ff) { return $ff }
+    $ff = $list | Where-Object { $_.FormFactor -eq 3 } | Select-Object -First 1
+    if ($ff) { return $ff }
     $rtk = $list | Where-Object { $_.Name -match 'headphone' -and $_.Name -match 'realtek' } | Select-Object -First 1
     if ($rtk) { return $rtk }
     return ($list | Where-Object { $_.Name -match 'headphone' } | Select-Object -First 1)
@@ -311,6 +346,9 @@ function Find-TargetInput($list, [string]$matchStr) {
         $sub = $list | Where-Object { $_.Name -like "*$matchStr*" -and $_.Name -notmatch 'array' } | Select-Object -First 1
         if ($sub) { return $sub }
     }
+    # Form factor 4 = Microphone (not localized) before the English device name.
+    $ff = $list | Where-Object { $_.FormFactor -eq 4 -and $_.Name -match 'realtek' -and $_.Name -notmatch 'array' } | Select-Object -First 1
+    if ($ff) { return $ff }
     return ($list | Where-Object { $_.Name -match 'microphone' -and $_.Name -match 'realtek' -and $_.Name -notmatch 'array' } | Select-Object -First 1)
 }
 
@@ -332,8 +370,8 @@ if ($Action -eq "inspect") {
         }
         target_output = if ($tOut) { @{ id = $tOut.Id; name = $tOut.Name } } else { $null }
         target_input  = if ($tIn)  { @{ id = $tIn.Id;  name = $tIn.Name } }  else { $null }
-        active_render = @($snap.ActiveRender | ForEach-Object { @{ id = $_.Id; name = $_.Name } })
-        active_capture = @($snap.ActiveCapture | ForEach-Object { @{ id = $_.Id; name = $_.Name } })
+        active_render = @($snap.ActiveRender | ForEach-Object { @{ id = $_.Id; name = $_.Name; form_factor = $_.FormFactor } })
+        active_capture = @($snap.ActiveCapture | ForEach-Object { @{ id = $_.Id; name = $_.Name; form_factor = $_.FormFactor } })
     } | ConvertTo-Json -Depth 5 -Compress
     exit 0
 }
