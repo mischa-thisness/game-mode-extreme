@@ -2070,12 +2070,34 @@ class GmeAgentController:
                     "warnings": warnings,
                 }
             results: Dict[str, Any] = {}
-            if any(k in clean for k in ("gpu_core_offset_mhz", "gpu_mem_offset_mhz", "gpu_volt_cap_mv")) or action == "reset":
-                c_mhz = int(clean.get("gpu_core_offset_mhz", 0))
-                m_mhz = int(clean.get("gpu_mem_offset_mhz", 0))
-                v_cap = int(clean.get("gpu_volt_cap_mv", 0))
+            kept_from_live: Dict[str, int] = {}
+            oc_keys = ("gpu_core_offset_mhz", "gpu_mem_offset_mhz", "gpu_volt_cap_mv")
+            if any(k in clean for k in oc_keys) or action == "reset":
+                # gpu-oc-set always writes all three values: keep the live value of every one not given,
+                # instead of silently resetting it to 0.
+                missing = [k for k in oc_keys if k not in clean]
+                live_vals: Dict[str, int] = {}
+                if missing and action != "reset":
+                    live = self._ipc_or_engine("gpu-oc-get", timeout_ms=8000)
+                    if not (isinstance(live, dict) and live.get("ok")):
+                        return False, {
+                            "ok": False,
+                            "error": "live_oc_state_unavailable",
+                            "message": "The current GPU OC could not be read, so the values not given cannot be kept. "
+                                       "Pass gpu_core_offset_mhz, gpu_mem_offset_mhz and gpu_volt_cap_mv together.",
+                            "missing": missing,
+                            "live": live,
+                        }
+                    for k, src in zip(oc_keys, ("core_mhz", "mem_mhz", "volt_cap_mv")):
+                        try:
+                            live_vals[k] = int(live.get(src) or 0)
+                        except (TypeError, ValueError):
+                            live_vals[k] = 0
+                c_mhz, m_mhz, v_cap = (int(clean[k]) if k in clean else live_vals.get(k, 0) for k in oc_keys)
                 r_oc = self._ipc_or_engine(f"gpu-oc-set {c_mhz} {m_mhz} {v_cap}", timeout_ms=10000)
                 results["gpu_oc"] = r_oc or {"ok": False, "error": "daemon_offline"}
+                if live_vals:
+                    kept_from_live = {k: live_vals[k] for k in missing}
             if "fan_full_speed" in clean:
                 r_fan = self._ipc_or_engine(f"fan-fullspeed {'1' if clean['fan_full_speed'] else '0'}", timeout_ms=8000)
                 results["fan_full_speed"] = r_fan or {"ok": False, "error": "daemon_offline"}
@@ -2083,7 +2105,10 @@ class GmeAgentController:
                 r_p0 = self._ipc_or_engine(f"vram-p0-lock {'1' if clean['lock_vram_p0'] else '0'}", timeout_ms=8000)
                 results["lock_vram_p0"] = r_p0 or {"ok": False, "error": "daemon_offline"}
             all_ok = bool(results) and all(isinstance(v, dict) and v.get("ok") for v in results.values())
-            return all_ok, {"ok": all_ok, "target": "live", "applied": clean, "results": results, "warnings": warnings}
+            out_live = {"ok": all_ok, "target": "live", "applied": clean, "results": results, "warnings": warnings}
+            if kept_from_live:
+                out_live["kept_from_live"] = kept_from_live
+            return all_ok, out_live
 
         if target == "profile":
             if not profile_key:

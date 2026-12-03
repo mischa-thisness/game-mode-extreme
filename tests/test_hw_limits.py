@@ -280,5 +280,79 @@ class AgentGateTests(_PolicyFileMixin, unittest.TestCase):
                 self.assertEqual(res["error"], "human_edit_required")
 
 
+class _FakeEngine:
+    """Stands in for the daemon engine behind GmeAgentController: records pipe commands, never touches hardware."""
+
+    def __init__(self, live_oc):
+        self.cfg = {}
+        self.live_oc = live_oc
+        self.commands = []
+
+    def handle_command(self, cmd):
+        self.commands.append(cmd)
+        if cmd == "gpu-oc-get":
+            return self.live_oc
+        return {"ok": True}
+
+
+class LiveOcMergeTests(_PolicyFileMixin, unittest.TestCase):
+    """gme_oc_profile target=live keeps the live value of every offset it was not given (COR-13)."""
+
+    def setUp(self):
+        super().setUp()
+        env = dict(_AGENT_ENV)
+        env.pop("GME_SKIP_HARDWARE")
+        p = mock.patch.dict(os.environ, env)
+        p.start()
+        self.addCleanup(p.stop)
+        os.environ.pop("GME_SKIP_HARDWARE", None)
+        import gme_agent_server as agent
+        self.agent = agent
+        self.write_policy({"agent_allow_oc": True})
+
+    def call(self, live_oc, **args):
+        eng = _FakeEngine(live_oc)
+        ctrl = self.agent.GmeAgentController(engine=eng)
+        ok, res = ctrl.tool_oc_profile(dict({"action": "set", "target": "live", "confirm": True}, **args))
+        return ok, res, eng.commands
+
+    def test_unspecified_offsets_keep_their_live_values(self):
+        ok, res, cmds = self.call({"ok": True, "core_mhz": 120, "mem_mhz": 800, "volt_cap_mv": 950},
+                                  gpu_core_offset_mhz=150)
+        self.assertTrue(ok, res)
+        self.assertEqual(cmds, ["gpu-oc-get", "gpu-oc-set 150 800 950"])
+        self.assertEqual(res["kept_from_live"], {"gpu_mem_offset_mhz": 800, "gpu_volt_cap_mv": 950})
+
+    def test_all_values_given_needs_no_read(self):
+        ok, _, cmds = self.call(None, gpu_core_offset_mhz=100, gpu_mem_offset_mhz=0, gpu_volt_cap_mv=0)
+        self.assertTrue(ok)
+        self.assertEqual(cmds, ["gpu-oc-set 100 0 0"])
+
+    def test_unreadable_live_state_writes_nothing(self):
+        ok, res, cmds = self.call({"ok": False, "error": "NvAPIWrapper.dll not found"}, gpu_mem_offset_mhz=500)
+        self.assertFalse(ok)
+        self.assertEqual(res["error"], "live_oc_state_unavailable")
+        self.assertEqual(cmds, ["gpu-oc-get"])
+
+    def test_reset_writes_stock_without_reading(self):
+        eng = _FakeEngine(None)
+        ok, _ = self.agent.GmeAgentController(engine=eng).tool_oc_profile(
+            {"action": "reset", "target": "live", "confirm": True})
+        self.assertTrue(ok)
+        self.assertIn("gpu-oc-set 0 0 0", eng.commands)
+        self.assertNotIn("gpu-oc-get", eng.commands)
+
+
+class HelperVfCapTests(unittest.TestCase):
+    def test_no_cap_always_means_an_uncapped_curve(self):
+        ps1 = (REPO / "daemon" / "gaming_hw_helper.ps1").read_text(encoding="utf-8-sig")
+        blk = ps1[ps1.index('if ($Action -eq "gpu-oc-set")'):]
+        # The reset branch must not depend on the offsets being zero (a stale cap would stay active).
+        self.assertNotIn("elseif ($safeCore -eq 0 -and $safeMem -eq 0)", blk)
+        cap_branch = blk.index("} elseif ($safeCap -gt 0) {")
+        self.assertIn("} else {", blk[cap_branch:])
+        self.assertIn("vf_reset = $vfReset", blk)
+
+
 if __name__ == "__main__":
     unittest.main()

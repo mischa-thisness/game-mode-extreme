@@ -395,6 +395,7 @@ if ($Action -eq "gpu-oc-set") {
     $appliedCapMv = 0
     $cappedMaxMhz = 0
     $vfRestored = $false
+    $vfReset = $false
     $wantVf = @()
     if ($VfDeltasKhz.Trim()) {
         $wantVf = @($VfDeltasKhz.Split(',') | ForEach-Object { [int]$_.Trim() })
@@ -443,13 +444,20 @@ if ($Action -eq "gpu-oc-set") {
                 [NvAPIWrapper.Native.GPUApi]::SetClockBoostTable($gpu.Handle, $newTbl, 1)
                 $appliedCapMv = [int]$vfp.Points[$capIdx].VoltageInMilliV
                 $cappedMaxMhz = [int][Math]::Round($targetFreqKHz / 1000.0)
-            } elseif ($safeCore -eq 0 -and $safeMem -eq 0) {
-                # Full clean stock VF curve reset
+            } else {
+                # No cap requested: an uncapped (stock-shaped) VF curve, whatever the offsets. Otherwise the
+                # flattened curve of an earlier cap would stay active while config and UI report no cap.
+                # The P0 offsets set above carry the overclock.
+                $hasDeltas = $false
                 for ($i = $firstIdx; $i -le $lastIdx; $i++) {
+                    if ([int]$curTbl.GPUDeltas[$i].FrequencyDeltaInkHz -ne 0) { $hasDeltas = $true }
                     $deltas[$i] = [NvAPIWrapper.Native.GPU.Structures.PrivateClockBoostTableV1+GPUDelta]::new(0)
                 }
-                $newTbl = [NvAPIWrapper.Native.GPU.Structures.PrivateClockBoostTableV1]::new($deltas)
-                [NvAPIWrapper.Native.GPUApi]::SetClockBoostTable($gpu.Handle, $newTbl, 1)
+                if ($hasDeltas) {
+                    $newTbl = [NvAPIWrapper.Native.GPU.Structures.PrivateClockBoostTableV1]::new($deltas)
+                    [NvAPIWrapper.Native.GPUApi]::SetClockBoostTable($gpu.Handle, $newTbl, 1)
+                    $vfReset = $true
+                }
             }
         }
     } catch {}
@@ -461,6 +469,6 @@ if ($Action -eq "gpu-oc-set") {
         if ($c.DomainId -eq [NvAPIWrapper.Native.GPU.PublicClockDomain]::Graphics) { $rbCore = [int][Math]::Round($c.FrequencyDeltaInkHz.DeltaValue / 1000.0) }
         if ($c.DomainId -eq [NvAPIWrapper.Native.GPU.PublicClockDomain]::Memory)   { $rbMem  = [int][Math]::Round($c.FrequencyDeltaInkHz.DeltaValue / 1000.0) }
     }
-    @{ ok = $true; applied_core_mhz = $rbCore; applied_mem_mhz = $rbMem; applied_volt_cap_mv = $appliedCapMv; capped_max_mhz = $cappedMaxMhz; vf_restored = $vfRestored } | ConvertTo-Json -Compress
+    @{ ok = $true; applied_core_mhz = $rbCore; applied_mem_mhz = $rbMem; applied_volt_cap_mv = $appliedCapMv; capped_max_mhz = $cappedMaxMhz; vf_restored = $vfRestored; vf_reset = $vfReset } | ConvertTo-Json -Compress
     exit 0
 }
