@@ -246,15 +246,9 @@ public partial class MainWindow : Window
 
             // Tuning
             ChkGpuOcEnabled.IsChecked = _cfg.Tuning.GpuOcEnabled;
-            SldGpuCoreOc.Value = Math.Clamp(_cfg.Tuning.GpuCoreOffsetMhz, -200, 450);
-            SldGpuMemOc.Value = Math.Clamp(_cfg.Tuning.GpuMemOffsetMhz, -500, 2000);
+            BindTuningSliders();
             SldGpuVoltCap.Value = _cfg.Tuning.GpuVoltCapMv >= 800 ? Math.Clamp(_cfg.Tuning.GpuVoltCapMv, 800, 1050) : 775;
             ChkCustomPowerLimits.IsChecked = _cfg.Tuning.CustomPowerLimitsEnabled;
-            SldCpuPl2.Value = Math.Clamp(_cfg.Tuning.CpuPl2Watts, 60, 210);
-            SldCpuPl1.Value = Math.Clamp(_cfg.Tuning.CpuPl1Watts, 50, 165);
-            SldCpuCross.Value = Math.Clamp(_cfg.Tuning.CpuCrossLoadWatts, 30, 105);
-            SldCpuTempLim.Value = Math.Clamp(_cfg.Tuning.CpuTempLimitC, 85, 105);
-            SldGpuTempLim.Value = Math.Clamp(_cfg.Tuning.GpuTempLimitC, 75, 87);
             ChkFanFullSpeed.IsChecked = _cfg.Tuning.FanFullSpeed;
             ChkPurgeStandbyRam.IsChecked = _cfg.Tuning.PurgeStandbyRam;
             ChkBoostGamePriority.IsChecked = _cfg.Tuning.BoostGamePriority;
@@ -591,11 +585,55 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>Sizes the OC/EC sliders to HardwareLimits and shows the saved values within them. Runs with
+    /// _suppressSave: narrowing a range coerces the value, which must not be saved as if the user moved it.</summary>
+    private void BindTuningSliders()
+    {
+        bool prev = _suppressSave;
+        _suppressSave = true;
+        try
+        {
+            ApplyHardwareLimitsToSliders();
+            SldGpuCoreOc.Value = HardwareLimits.Clamp("gpu_core_offset_mhz", _cfg.Tuning.GpuCoreOffsetMhz);
+            SldGpuMemOc.Value = HardwareLimits.Clamp("gpu_mem_offset_mhz", _cfg.Tuning.GpuMemOffsetMhz);
+            SldCpuPl2.Value = HardwareLimits.Clamp("cpu_pl2_watts", _cfg.Tuning.CpuPl2Watts);
+            SldCpuPl1.Value = HardwareLimits.Clamp("cpu_pl1_watts", _cfg.Tuning.CpuPl1Watts);
+            SldCpuCross.Value = HardwareLimits.Clamp("cpu_cross_load_watts", _cfg.Tuning.CpuCrossLoadWatts);
+            SldCpuTempLim.Value = HardwareLimits.Clamp("cpu_temp_limit_c", _cfg.Tuning.CpuTempLimitC);
+            SldGpuTempLim.Value = HardwareLimits.Clamp("gpu_temp_limit_c", _cfg.Tuning.GpuTempLimitC);
+        }
+        finally { _suppressSave = prev; }
+    }
+
+    private void ApplyHardwareLimitsToSliders()
+    {
+        void Size(System.Windows.Controls.Slider s, string key)
+        {
+            var (min, max) = HardwareLimits.Get(key);
+            s.Minimum = min;
+            s.Maximum = max;
+        }
+        Size(SldGpuCoreOc, "gpu_core_offset_mhz");
+        Size(SldGpuMemOc, "gpu_mem_offset_mhz");
+        Size(SldCpuPl2, "cpu_pl2_watts");
+        Size(SldCpuPl1, "cpu_pl1_watts");
+        Size(SldCpuCross, "cpu_cross_load_watts");
+        Size(SldCpuTempLim, "cpu_temp_limit_c");
+        Size(SldGpuTempLim, "gpu_temp_limit_c");
+        var (cMin, cMax) = HardwareLimits.Get("gpu_core_offset_mhz");
+        var (mMin, mMax) = HardwareLimits.Get("gpu_mem_offset_mhz");
+        LblGpuCoreRange.Text = $"Hardware limit {cMin:+#;-#;0} to {cMax:+#;-#;0} MHz (narrowed to the driver's range)";
+        LblGpuMemRange.Text = $"Hardware limit {mMin:+#;-#;0} to {mMax:+#;-#;0} MHz (narrowed to the driver's range)";
+    }
+
     private async Task RefreshTelemetryAsync()
     {
         var t = await DaemonClient.GetTelemetryAsync();
         if (t == null || !t.Ok) return;
         _lastTelemetry = t;
+
+        if (HardwareLimits.Update(t.HwLimits))
+            BindTuningSliders();
 
         if (t.Nvml?.Ok == true)
         {

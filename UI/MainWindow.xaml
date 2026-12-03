@@ -585,9 +585,9 @@
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="230"/><ColumnDefinition Width="82"/></Grid.ColumnDefinitions>
                                     <StackPanel Margin="0,0,12,0">
                                         <TextBlock Text="GPU Core Clock Offset" FontSize="13" FontWeight="SemiBold"/>
-                                        <TextBlock Text="Driver range [-1000, +1000] · Safe UI range -200 to +450 MHz" FontSize="11.5" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap"/>
+                                        <TextBlock x:Name="LblGpuCoreRange" Text="Hardware limit -250 to +450 MHz (narrowed to the driver's range)" FontSize="11.5" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap"/>
                                     </StackPanel>
-                                    <Slider x:Name="SldGpuCoreOc" Grid.Column="1" Style="{StaticResource Win11Slider}" Minimum="-200" Maximum="450" TickFrequency="15" IsSnapToTickEnabled="True" ValueChanged="SliderConfigChanged"/>
+                                    <Slider x:Name="SldGpuCoreOc" Grid.Column="1" Style="{StaticResource Win11Slider}" Minimum="-250" Maximum="450" TickFrequency="15" IsSnapToTickEnabled="True" ValueChanged="SliderConfigChanged"/>
                                     <TextBlock x:Name="LblGpuCoreOc" Grid.Column="2" Text="+0 MHz" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                                 </Grid>
 
@@ -595,7 +595,7 @@
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="230"/><ColumnDefinition Width="82"/></Grid.ColumnDefinitions>
                                     <StackPanel Margin="0,0,12,0">
                                         <TextBlock Text="GDDR7 Memory Clock Offset" FontSize="13" FontWeight="SemiBold"/>
-                                        <TextBlock Text="Driver range [-1000, +3000] · Safe UI range -500 to +2000 MHz" FontSize="11.5" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap"/>
+                                        <TextBlock x:Name="LblGpuMemRange" Text="Hardware limit -500 to +2000 MHz (narrowed to the driver's range)" FontSize="11.5" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap"/>
                                     </StackPanel>
                                     <Slider x:Name="SldGpuMemOc" Grid.Column="1" Style="{StaticResource Win11Slider}" Minimum="-500" Maximum="2000" TickFrequency="50" IsSnapToTickEnabled="True" ValueChanged="SliderConfigChanged"/>
                                     <TextBlock x:Name="LblGpuMemOc" Grid.Column="2" Text="+0 MHz" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>

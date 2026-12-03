@@ -2006,6 +2006,7 @@ class GmeAgentController:
                 "ok": True,
                 "agent_allow_oc": ag["agent_allow_oc"],
                 "safety_ceilings": OC_SAFETY_CEILINGS,
+                "effective_limits": hw_limits.effective_limits(live_oc if isinstance(live_oc, dict) else None),
                 "lock_vram_p0_warning": VRAM_P0_WARNING,
                 "global_tuning": dict(cfg.get("tuning") or DEFAULT_TUNING),
                 "live_hardware_oc": live_oc if isinstance(live_oc, dict) else {"ok": False, "note": "unavailable"},

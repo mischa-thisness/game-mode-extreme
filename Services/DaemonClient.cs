@@ -136,6 +136,52 @@ public sealed class GpuOcDto
     [JsonPropertyName("llt_volt_cap_mv")] public int LltVoltCapMv { get; set; }
 }
 
+/// <summary>
+/// Hardware tuning limits the UI offers. Defaults mirror HW_LIMITS in daemon/gme_hw_limits.py (checked by
+/// tests/test_hw_limits.py); telemetry replaces them with the daemon's effective limits. The daemon clamps
+/// to its own table either way, so these only keep the controls honest.
+/// </summary>
+public static class HardwareLimits
+{
+    private static readonly Dictionary<string, (int Min, int Max)> Defaults = new()
+    {
+        ["gpu_core_offset_mhz"] = (-250, 450),
+        ["gpu_mem_offset_mhz"] = (-500, 2000),
+        ["gpu_volt_cap_mv"] = (750, 1050),
+        ["cpu_pl2_watts"] = (60, 210),
+        ["cpu_pl1_watts"] = (50, 165),
+        ["cpu_cross_load_watts"] = (30, 105),
+        ["cpu_temp_limit_c"] = (85, 105),
+        ["gpu_temp_limit_c"] = (75, 87),
+    };
+
+    private static Dictionary<string, (int Min, int Max)> _current = new(Defaults);
+
+    public static (int Min, int Max) Get(string key) => _current.TryGetValue(key, out var r) ? r : Defaults[key];
+
+    public static int Clamp(string key, int value)
+    {
+        var (min, max) = Get(key);
+        return Math.Clamp(value, min, max);
+    }
+
+    /// <summary>Takes the daemon's effective limits; returns true when anything changed.</summary>
+    public static bool Update(Dictionary<string, int[]>? limits)
+    {
+        if (limits == null) return false;
+        var next = new Dictionary<string, (int Min, int Max)>(Defaults);
+        foreach (var (key, def) in Defaults)
+        {
+            if (limits.TryGetValue(key, out var r) && r is { Length: 2 } && r[0] <= r[1]
+                && r[0] >= def.Min && r[1] <= def.Max)
+                next[key] = (r[0], r[1]);
+        }
+        bool changed = next.Count != _current.Count || next.Any(kv => !_current.TryGetValue(kv.Key, out var cur) || cur != kv.Value);
+        _current = next;
+        return changed;
+    }
+}
+
 public sealed class TelemetrySnapshotDto
 {
     [JsonPropertyName("ok")] public bool Ok { get; set; }
@@ -146,6 +192,8 @@ public sealed class TelemetrySnapshotDto
     [JsonPropertyName("cpu_detailed")] public CpuDetailedDto? CpuDetailed { get; set; }
     [JsonPropertyName("cpu_topology")] public CpuTopoDto? CpuTopology { get; set; }
     [JsonPropertyName("gpu_oc")] public GpuOcDto? GpuOc { get; set; }
+    // Effective hardware limits ([min, max] per tuning key), daemon/gme_hw_limits.py narrowed to the driver range.
+    [JsonPropertyName("hw_limits")] public Dictionary<string, int[]>? HwLimits { get; set; }
     [JsonPropertyName("power_mode")] public string PowerMode { get; set; } = "";
     [JsonPropertyName("presentmon_available")] public bool PresentMonAvailable { get; set; }
 }

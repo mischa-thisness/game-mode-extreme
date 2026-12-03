@@ -1394,11 +1394,13 @@ def set_wmi_custom_limits(pl2=-1, pl1=-1, cross=-1, cpu_temp=-1, gpu_temp=-1, fu
     if not types:
         return {"ok": False, "error": "ec_model_not_allowed", "machine_type": "", "applied": {}}
     args = ["-Action", "wmi-custom-set", "-EcMachineTypes", ",".join(types)]
-    if pl2 >= 60: args += ["-CpuPl2", str(int(pl2))]
-    if pl1 >= 50: args += ["-CpuPl1", str(int(pl1))]
-    if cross >= 30: args += ["-CpuCross", str(int(cross))]
-    if cpu_temp >= 85: args += ["-CpuTemp", str(int(cpu_temp))]
-    if gpu_temp >= 75: args += ["-GpuTemp", str(int(gpu_temp))]
+    # Only values inside the shared hardware limits are passed; the helper skips anything not given.
+    for key, param, val in (("cpu_pl2_watts", "-CpuPl2", pl2), ("cpu_pl1_watts", "-CpuPl1", pl1),
+                            ("cpu_cross_load_watts", "-CpuCross", cross), ("cpu_temp_limit_c", "-CpuTemp", cpu_temp),
+                            ("gpu_temp_limit_c", "-GpuTemp", gpu_temp)):
+        iv = hw_limits.clamp(key, val)
+        if iv is not None and iv == val:
+            args += [param, str(iv)]
     if full_speed >= 0: args += ["-FullSpeed", str(int(full_speed))]
     return _call_hw_helper(args, timeout=10)
 

@@ -358,6 +358,20 @@ if ($Action -eq "gpu-oc-set") {
     $safeCap  = if ($VoltCapMv -ge 750 -and $VoltCapMv -le 1050) { $VoltCapMv } else { 0 }
 
     $p0Id   = [NvAPIWrapper.Native.GPU.PerformanceStateId]::P0_3DPerformance
+    # Never ask for more than the P0 delta range the driver reports (gpu-oc-get core_min/core_max, mem_min/mem_max).
+    try {
+        $ps20Cur = [NvAPIWrapper.Native.GPUApi]::GetPerformanceStates20($gpu.Handle)
+        foreach ($c in $ps20Cur.Clocks[$p0Id]) {
+            $dMin = [int][Math]::Round($c.FrequencyDeltaInkHz.DeltaRange.Minimum / 1000.0)
+            $dMax = [int][Math]::Round($c.FrequencyDeltaInkHz.DeltaRange.Maximum / 1000.0)
+            if ($dMin -gt 0 -or $dMax -lt 0) { continue }
+            if ($c.DomainId -eq [NvAPIWrapper.Native.GPU.PublicClockDomain]::Graphics) {
+                $safeCore = [Math]::Max($dMin, [Math]::Min($dMax, $safeCore))
+            } elseif ($c.DomainId -eq [NvAPIWrapper.Native.GPU.PublicClockDomain]::Memory) {
+                $safeMem = [Math]::Max($dMin, [Math]::Min($dMax, $safeMem))
+            }
+        }
+    } catch {}
     $clkGr  = [NvAPIWrapper.Native.GPU.Structures.PerformanceStates20ClockEntryV1]::new(
         [NvAPIWrapper.Native.GPU.PublicClockDomain]::Graphics,
         [NvAPIWrapper.Native.GPU.Structures.PerformanceStates20ParameterDelta]::new($safeCore * 1000)

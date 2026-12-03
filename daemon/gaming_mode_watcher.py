@@ -3223,6 +3223,8 @@ class GamingModeEngine:
                     "cpu_detailed": cpu_det,
                     "cpu_topology": topo,
                     "gpu_oc": oc,
+                    # Shared hardware limits narrowed to the driver's delta range; the UI sizes its controls from it.
+                    "hw_limits": hw_limits.effective_limits(oc),
                     "power_mode": self.fx.get_power_mode(),
                     "presentmon_available": bool(pm_bin),
                     "presentmon_exe": pm_bin,

@@ -170,6 +170,47 @@ class HelperUsesTheSameLimitsTests(unittest.TestCase):
         self.assertEqual(default.split(","), list(hl.DEFAULT_EC_MACHINE_TYPES))
 
 
+class UiUsesTheSameLimitsTests(unittest.TestCase):
+    """The Control Center's defaults (before the first telemetry reply) and slider bounds match HW_LIMITS."""
+
+    def test_csharp_defaults(self):
+        cs = (REPO / "Services" / "DaemonClient.cs").read_text(encoding="utf-8-sig")
+        block = cs[cs.index("public static class HardwareLimits"):]
+        block = block[:block.index("};")]
+        found = {k: (int(lo), int(hi)) for k, lo, hi in re.findall(r'\["(\w+)"\] = \((-?\d+), (-?\d+)\)', block)}
+        self.assertEqual(found, dict(hl.HW_LIMITS))
+
+    def test_xaml_slider_bounds(self):
+        xaml = (REPO / "UI" / "MainWindow.xaml").read_text(encoding="utf-8-sig")
+        for name, key in (("SldGpuCoreOc", "gpu_core_offset_mhz"), ("SldGpuMemOc", "gpu_mem_offset_mhz"),
+                          ("SldCpuPl2", "cpu_pl2_watts"), ("SldCpuPl1", "cpu_pl1_watts"),
+                          ("SldCpuCross", "cpu_cross_load_watts"), ("SldCpuTempLim", "cpu_temp_limit_c"),
+                          ("SldGpuTempLim", "gpu_temp_limit_c")):
+            m = re.search(rf'x:Name="{name}"[^>]*Minimum="(-?\d+)" Maximum="(-?\d+)"', xaml)
+            with self.subTest(slider=name):
+                self.assertIsNotNone(m)
+                self.assertEqual((int(m.group(1)), int(m.group(2))), hl.HW_LIMITS[key])
+
+
+class TelemetryHwArgumentTests(unittest.TestCase):
+    def test_only_in_range_ec_values_reach_the_helper(self):
+        import gaming_telemetry_hw as hw
+        with mock.patch.object(hw, "_call_hw_helper", return_value={"ok": True}) as call:
+            hw.set_wmi_custom_limits(pl2=400, pl1=150, cross=10, cpu_temp=100, gpu_temp=87, ec_machine_types=["83F5", "82WM"])
+        args = call.call_args[0][0]
+        self.assertIn("-CpuPl1", args)
+        self.assertNotIn("-CpuPl2", args)
+        self.assertNotIn("-CpuCross", args)
+        self.assertEqual(args[args.index("-EcMachineTypes") + 1], "83F5,82WM")
+
+    def test_empty_machine_type_list_writes_nothing(self):
+        import gaming_telemetry_hw as hw
+        with mock.patch.object(hw, "_call_hw_helper") as call:
+            res = hw.set_wmi_custom_limits(pl2=150, ec_machine_types=[])
+        call.assert_not_called()
+        self.assertEqual(res["error"], "ec_model_not_allowed")
+
+
 _AGENT_TMP = tempfile.TemporaryDirectory(prefix="gme-hwlimits-agent-")
 _AGENT_ENV = {
     "GME_CONFIG_DIR": str(Path(_AGENT_TMP.name) / "config"),

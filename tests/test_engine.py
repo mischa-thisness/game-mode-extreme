@@ -701,6 +701,13 @@ class HardwareLimitTests(_EngineTestBase):
         self.assertFalse(snap["ec_limits_written"])
         self.assertEqual(snap["prior_ec_limits"], {})
 
+    def test_telemetry_reports_the_effective_limits(self):
+        self.fx.hw.results["get_gpu_oc"] = {"ok": True, "core_min": -200, "core_max": 300, "mem_min": -1000, "mem_max": 3000}
+        res = self.engine().handle_command("telemetry")
+        self.assertEqual(res["hw_limits"]["gpu_core_offset_mhz"], [-200, 300])
+        self.assertEqual(res["hw_limits"]["gpu_mem_offset_mhz"], [-500, 2000])
+        self.assertEqual(res["hw_limits"]["cpu_pl2_watts"], [60, 210])
+
     def test_pipe_gpu_oc_set_is_clamped(self):
         eng = self.engine()
         eng.handle_command("gpu-oc-set 900 3000 1200")
