@@ -26,6 +26,7 @@ import os
 from pathlib import Path
 import queue
 import re
+import socket
 import sys
 import threading
 import time
@@ -55,6 +56,12 @@ DEFAULT_MCP_HOST = "127.0.0.1"
 DEFAULT_MCP_PORT = 18440
 PIPE_NAME = r"\\.\pipe\LegionGamingMode_v2"
 SUPPORTED_PROTOCOLS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25", "2026-01-26"}
+
+# Local denial-of-service bounds for the HTTP server: concurrent connections (each is a thread), live SSE
+# streams, and how long a socket read or write may stall before the connection is dropped.
+MAX_HTTP_CONNECTIONS = 32
+MAX_SSE_SUBSCRIBERS = 8
+HTTP_SOCKET_TIMEOUT_SEC = 10.0
 
 DEFAULT_AGENT_CONFIG: Dict[str, Any] = {
     "agent_mcp_enabled": True,
@@ -420,13 +427,17 @@ def send_named_pipe_command(command: str, timeout_ms: int = 2500) -> Optional[Di
 
 
 class SseEventHub:
-    def __init__(self) -> None:
+    def __init__(self, max_subscribers: int = MAX_SSE_SUBSCRIBERS) -> None:
         self._lock = threading.Lock()
         self._subs: Set[queue.Queue] = set()
+        self.max_subscribers = max_subscribers
 
-    def subscribe(self) -> queue.Queue:
+    def subscribe(self) -> Optional[queue.Queue]:
+        """A new subscriber queue, or None when MAX_SSE_SUBSCRIBERS streams are already open."""
         q: queue.Queue = queue.Queue(maxsize=64)
         with self._lock:
+            if len(self._subs) >= self.max_subscribers:
+                return None
             self._subs.add(q)
         return q
 
@@ -2393,18 +2404,44 @@ class GmeAgentController:
 
 class _GmeThreadingHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
-    allow_reuse_address = True
+    # SO_REUSEADDR on Windows lets a second process bind the same port and steal connections. Bind
+    # exclusively instead, so a second server (another user's daemon, `mcp --http`) fails loudly.
+    allow_reuse_address = False
 
     def __init__(
         self,
         server_address: Tuple[str, int],
         controller: GmeAgentController,
         require_token_on_loopback: bool = False,
+        max_connections: int = MAX_HTTP_CONNECTIONS,
     ) -> None:
         self.controller = controller
         self.require_token_on_loopback = require_token_on_loopback
         self.stop_event = threading.Event()
+        self._conn_slots = threading.BoundedSemaphore(max(1, int(max_connections)))
         super().__init__(server_address, _GmeRequestHandler)
+
+    def server_bind(self) -> None:
+        if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        # One thread per connection, but never more than max_connections at once: the excess is closed.
+        if not self._conn_slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._conn_slots.release()
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._conn_slots.release()
 
     def handle_error(self, request: Any, client_address: Any) -> None:
         exc_type = sys.exc_info()[0]
@@ -2415,6 +2452,9 @@ class _GmeThreadingHTTPServer(ThreadingHTTPServer):
 
 class _GmeRequestHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    # Socket timeout for every read and write: a client that stalls (slow headers or body, an SSE
+    # stream it never reads) is dropped instead of holding a thread forever.
+    timeout = HTTP_SOCKET_TIMEOUT_SEC
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         return  # Keep stdout/stderr spotless (critical for stdio & pythonw.exe)
@@ -2717,6 +2757,16 @@ class _GmeRequestHandler(BaseHTTPRequestHandler):
 
     def _serve_sse(self, once: bool = False) -> None:
         ctrl: GmeAgentController = self.server.controller  # type: ignore[attr-defined]
+        q = ctrl.sse_hub.subscribe()
+        if q is None:
+            self._send_json(503, {"ok": False, "error": "too_many_event_streams"}, {"Retry-After": "10"})
+            return
+        try:
+            self._stream_sse(ctrl, q, once)
+        finally:
+            ctrl.sse_hub.unsubscribe(q)
+
+    def _stream_sse(self, ctrl: "GmeAgentController", q: queue.Queue, once: bool) -> None:
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
@@ -2725,7 +2775,6 @@ class _GmeRequestHandler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
 
-        q = ctrl.sse_hub.subscribe()
         try:
             _, st = ctrl.tool_status({})
             first = f"event: status\ndata: {json.dumps(st, separators=(',', ':'))}\n\n".encode("utf-8")
@@ -2745,8 +2794,6 @@ class _GmeRequestHandler(BaseHTTPRequestHandler):
                     self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             pass
-        finally:
-            ctrl.sse_hub.unsubscribe(q)
 
 
 class GmeAgentHttpServer:

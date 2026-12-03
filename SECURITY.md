@@ -31,6 +31,7 @@
 
 ### Embedded MCP / REST / SSE Security Controls (`127.0.0.1:18440`)
 - **Loopback-Only Default:** Binds strictly to `127.0.0.1` by default and rejects non-loopback peers (`403 loopback_only`).
+- **Exclusive Port & Resource Bounds:** The port is bound with `SO_EXCLUSIVEADDRUSE` (no `SO_REUSEADDR`), so a second server cannot share or steal it. At most 32 connections are served at once (more are closed), at most 8 SSE streams are open (`503 too_many_event_streams`), and every socket read or write times out after 10 s, so a stalled or flooding local client cannot exhaust threads. The per-request security check reads the agent settings without the daemon's engine lock.
 - **Browser CSRF & DNS-Rebinding Defense:** Every HTTP endpoint rejects requests carrying an `Origin:` header (`403 browser_origin_forbidden`) and emits `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
 - **Constant-Time Remote Auth:** Optional remote access requires configuring `agent.agent_remote_token` (or `GME_MCP_TOKEN`) and sending `Authorization: Bearer <token>`, compared with `hmac.compare_digest`.
 - **Master Kill Switch:** Setting `agent.agent_mcp_enabled: false` immediately returns `503 Service Unavailable` for `/mcp` and `/api/v1/*`.
