@@ -11,7 +11,7 @@
 
 Override the port or host for clients via `GME_MCP_PORT`, `GME_MCP_HOST` and `GME_MCP_URL`, or the `"agent"` section in `%USERPROFILE%\.config\gaming-mode\config.json` (the elevated daemon reads only the config file).
 
-**Authentication:** every route except `/.well-known/agent.json`, `/openapi.json` and `/api/v1/auth/proof` requires `Authorization: Bearer <token>`, also on loopback. The daemon generates the per-user token on its first start into `%USERPROFILE%\.config\gaming-mode\agent_token` (owner-only file). Both stdio servers read it themselves; `GME_MCP_TOKEN` overrides it for clients.
+**Authentication:** every route except `/.well-known/agent.json`, `/openapi.json` and `/api/v1/auth/proof` requires `Authorization: Bearer <token>`, also on loopback. The daemon generates the per-user token on its first start into `%USERPROFILE%\.config\gaming-mode\agent_token` (owner-only file). Both stdio servers read it themselves; `GME_MCP_TOKEN` overrides it for clients. Before sending it they ask the server to prove it knows the token (`GET /api/v1/auth/proof?nonce=...` must return `HMAC-SHA256(token, "gme-server-proof:" + nonce)`), so an impostor on the port never receives it, and they never send it over plain `http://` to a non-loopback address.
 
 ---
 
@@ -161,7 +161,7 @@ curl -N -H "$AUTH" http://127.0.0.1:18440/api/v1/events
 ## Self-Test & Standalone HTTP Server
 
 ```powershell
-# Run 38-check isolated verification suite (temp dir only — zero mutation to real config or hardware!)
+# Run 39-check isolated verification suite (temp dir only — zero mutation to real config or hardware!)
 python mcp\game_mode_extreme_mcp.py --self-test
 
 # Run standalone HTTP MCP/REST/SSE server without the elevated daemon

@@ -3,6 +3,7 @@ using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -115,6 +116,9 @@ public static class GameModeAgentCli
         return 2;
     }
 
+    // HTTP clients must send the per-user token; the printed config never contains the secret itself.
+    private const string TokenHeaderPlaceholder = @"Bearer REPLACE_WITH_CONTENTS_OF_%USERPROFILE%\.config\gaming-mode\agent_token";
+
     public static string FormatMcpClientConfig(string target)
     {
         var cfg = GamingModeConfig.Load();
@@ -139,7 +143,8 @@ public static class GameModeAgentCli
                     ["game-mode-extreme"] = new JsonObject
                     {
                         ["type"] = "http",
-                        ["url"] = url
+                        ["url"] = url,
+                        ["headers"] = new JsonObject { ["Authorization"] = TokenHeaderPlaceholder }
                     }
                 }
             };
@@ -184,7 +189,8 @@ public static class GameModeAgentCli
                 {
                     ["game-mode-extreme"] = new JsonObject
                     {
-                        ["url"] = url
+                        ["url"] = url,
+                        ["headers"] = new JsonObject { ["Authorization"] = TokenHeaderPlaceholder }
                     }
                 }
             };
@@ -227,6 +233,57 @@ public static class GameModeAgentCli
         }
     }
 
+    /// <summary>The token only travels over HTTPS or to a loopback address, never in clear text over a network.</summary>
+    private static bool TokenAllowedFor(string baseUrl)
+    {
+        if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri)) return false;
+        if (uri.Scheme == Uri.UriSchemeHttps) return true;
+        return uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback;
+    }
+
+    private enum ServerProof { Ok, Unreachable, Mismatch }
+
+    /// <summary>
+    /// Asks the server for HMAC-SHA256(token, "gme-server-proof:" + nonce) before the token is sent, so a
+    /// process squatting on the port while the daemon is down never receives it (twin of check_server_proof
+    /// in mcp/game_mode_extreme_mcp.py).
+    /// </summary>
+    private static async Task<ServerProof> CheckServerProofAsync(HttpClient http, string baseUrl, string token)
+    {
+        string nonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+        string body;
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            using var resp = await http.GetAsync($"{baseUrl}/api/v1/auth/proof?nonce={nonce}", cts.Token).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) return ServerProof.Mismatch; // something answers, but cannot prove the token
+            body = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+        }
+        catch
+        {
+            return ServerProof.Unreachable;
+        }
+        try
+        {
+            string proof = (JsonNode.Parse(body) as JsonObject)?["proof"]?.GetValue<string>() ?? "";
+            byte[] expected = Encoding.ASCII.GetBytes(Convert.ToHexString(
+                HMACSHA256.HashData(Encoding.UTF8.GetBytes(token), Encoding.UTF8.GetBytes("gme-server-proof:" + nonce))).ToLowerInvariant());
+            return CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(proof), expected) ? ServerProof.Ok : ServerProof.Mismatch;
+        }
+        catch
+        {
+            return ServerProof.Mismatch;
+        }
+    }
+
+    private static readonly HashSet<string> Warned = new(StringComparer.Ordinal);
+
+    private static void WarnOnce(string message)
+    {
+        if (Warned.Add(message))
+            Console.Error.WriteLine($"GameModeExtreme --mcp: {message}");
+    }
+
     private static async Task<int> RunStdioMcpAsync()
     {
         string baseUrl = ResolveMcpBaseUrl();
@@ -256,45 +313,71 @@ public static class GameModeAgentCli
 
             // Fast path: proxy to live daemon embedded HTTP MCP (:18440/mcp)
             bool proxied = false;
-            try
+            bool useHttp = true;
+            // Read the token per request: the daemon creates the file on its first start.
+            string token = ResolveClientToken();
+            string? authToken = null;
+            if (!string.IsNullOrEmpty(token))
             {
-                // Read the token per request: the daemon creates the file on its first start.
-                string token = ResolveClientToken();
-                using var post = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/mcp")
+                if (!TokenAllowedFor(baseUrl))
                 {
-                    Content = new StringContent(line, Utf8NoBom, "application/json")
-                };
-                if (!string.IsNullOrEmpty(token))
-                    post.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
-                using var resp = await http.SendAsync(post).ConfigureAwait(false);
-                if (resp.StatusCode == HttpStatusCode.Accepted)
-                {
-                    proxied = true;
+                    WarnOnce($"not sending the API token to {baseUrl}: use https:// or a loopback address.");
                 }
                 else
                 {
-                    string respText = (await resp.Content.ReadAsStringAsync().ConfigureAwait(false)).Trim();
-                    if (resp.IsSuccessStatusCode)
+                    var proof = await CheckServerProofAsync(http, baseUrl, token).ConfigureAwait(false);
+                    if (proof == ServerProof.Ok)
                     {
-                        if (!string.IsNullOrEmpty(respText))
-                            await stdout.WriteLineAsync(respText).ConfigureAwait(false);
-                        proxied = true;
+                        authToken = token;
                     }
-                    else if (resp.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.ServiceUnavailable)
+                    else
                     {
-                        var idNode = req["id"]?.DeepClone();
-                        if (idNode != null)
-                        {
-                            var wrapped = JsonRpcError(idNode, -32000 - (int)resp.StatusCode, $"MCP server HTTP {(int)resp.StatusCode}: {respText}");
-                            await stdout.WriteLineAsync(wrapped.ToJsonString(CompactJson)).ConfigureAwait(false);
-                        }
-                        proxied = true;
+                        useHttp = false; // daemon offline or an impostor on the port: Named Pipe / offline fallback
+                        if (proof == ServerProof.Mismatch)
+                            WarnOnce($"the server at {baseUrl} could not prove it holds the API token; not sending it there and using the local fallback instead.");
                     }
                 }
             }
-            catch
+            if (useHttp)
             {
-                // Daemon HTTP server unavailable; fall back to Named Pipe IPC + direct config/session handling
+                try
+                {
+                    using var post = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/mcp")
+                    {
+                        Content = new StringContent(line, Utf8NoBom, "application/json")
+                    };
+                    if (authToken != null)
+                        post.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", authToken);
+                    using var resp = await http.SendAsync(post).ConfigureAwait(false);
+                    if (resp.StatusCode == HttpStatusCode.Accepted)
+                    {
+                        proxied = true;
+                    }
+                    else
+                    {
+                        string respText = (await resp.Content.ReadAsStringAsync().ConfigureAwait(false)).Trim();
+                        if (resp.IsSuccessStatusCode)
+                        {
+                            if (!string.IsNullOrEmpty(respText))
+                                await stdout.WriteLineAsync(respText).ConfigureAwait(false);
+                            proxied = true;
+                        }
+                        else if (resp.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.ServiceUnavailable)
+                        {
+                            var idNode = req["id"]?.DeepClone();
+                            if (idNode != null)
+                            {
+                                var wrapped = JsonRpcError(idNode, -32000 - (int)resp.StatusCode, $"MCP server HTTP {(int)resp.StatusCode}: {respText}");
+                                await stdout.WriteLineAsync(wrapped.ToJsonString(CompactJson)).ConfigureAwait(false);
+                            }
+                            proxied = true;
+                        }
+                    }
+                }
+                catch
+                {
+                    // Daemon HTTP server unavailable; fall back to Named Pipe IPC + direct config/session handling
+                }
             }
 
             if (proxied) continue;

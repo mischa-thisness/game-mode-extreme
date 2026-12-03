@@ -23,16 +23,20 @@ Modes:
 from __future__ import annotations
 
 import argparse
+import hmac
 import http.client
+import ipaddress
 import json
 import os
 from pathlib import Path
+import secrets
 import signal
 import sys
 import tempfile
 import time
 from typing import Any, Dict, List, Optional, Tuple
 import urllib.error
+import urllib.parse
 import urllib.request
 
 # Locate sibling daemon/ module (repo checkout) or the installed copy (%ProgramFiles%\GameModeExtreme)
@@ -75,6 +79,56 @@ def _client_token() -> str:
     return os.environ.get("GME_MCP_TOKEN", "").strip() or core.read_local_token()
 
 
+_warned: set = set()
+
+
+def _warn_once(message: str) -> None:
+    if message not in _warned:
+        _warned.add(message)
+        sys.stderr.write(f"game_mode_extreme_mcp: {message}\n")
+        sys.stderr.flush()
+
+
+def token_allowed_for(base_url: str) -> bool:
+    """The token only travels over HTTPS or to a loopback address, never in clear text over a network."""
+    try:
+        parsed = urllib.parse.urlsplit(base_url)
+    except ValueError:
+        return False
+    if parsed.scheme == "https":
+        return True
+    host = (parsed.hostname or "").rstrip(".").lower()
+    if parsed.scheme != "http" or not host:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+PROOF_OK, PROOF_UNREACHABLE, PROOF_MISMATCH = "ok", "unreachable", "mismatch"
+
+
+def check_server_proof(base_url: str, token: str, timeout: float = 5.0) -> str:
+    """Ask the server for HMAC(token, nonce) before the token is sent, so a process squatting on the port
+    while the daemon is down never receives it. Returns PROOF_OK, PROOF_UNREACHABLE or PROOF_MISMATCH."""
+    nonce = secrets.token_hex(16)
+    req = urllib.request.Request(f"{base_url}{core.TOKEN_PROOF_ROUTE}?nonce={nonce}", headers={"Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except urllib.error.HTTPError:
+        return PROOF_MISMATCH  # something answers, but it cannot prove it knows the token
+    except Exception:
+        return PROOF_UNREACHABLE
+    proof = body.get("proof") if isinstance(body, dict) else None
+    if isinstance(proof, str) and hmac.compare_digest(proof.encode("ascii", "replace"), core.server_proof(token, nonce).encode("ascii")):
+        return PROOF_OK
+    return PROOF_MISMATCH
+
+
 def proxy_to_embedded_mcp(raw_line: str) -> Optional[Tuple[int, str]]:
     if os.environ.get("GME_SKIP_PROXY", "").strip() in ("1", "true", "yes"):
         return None
@@ -82,7 +136,19 @@ def proxy_to_embedded_mcp(raw_line: str) -> Optional[Tuple[int, str]]:
     token = _client_token()
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
     if token:
-        headers["Authorization"] = f"Bearer {token}"
+        if not token_allowed_for(base_url):
+            _warn_once(f"not sending the API token to {base_url}: use https:// or a loopback address.")
+        else:
+            proof = check_server_proof(base_url, token)
+            if proof == PROOF_UNREACHABLE:
+                return None  # daemon offline: Named Pipe / offline fallback
+            if proof == PROOF_MISMATCH:
+                _warn_once(
+                    f"the server at {base_url} could not prove it holds the API token; "
+                    "not sending it there and using the local fallback instead."
+                )
+                return None
+            headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(
         f"{base_url}/mcp",
         data=raw_line.encode("utf-8"),
@@ -102,6 +168,10 @@ def proxy_to_embedded_mcp(raw_line: str) -> Optional[Tuple[int, str]]:
         return None
 
 
+# HTTP clients must send the per-user token; the printed config never contains the secret itself.
+TOKEN_HEADER_PLACEHOLDER = {"Authorization": "Bearer REPLACE_WITH_CONTENTS_OF_%USERPROFILE%\\.config\\gaming-mode\\agent_token"}
+
+
 def print_client_config(client: str, host: str = core.DEFAULT_MCP_HOST, port: int = core.DEFAULT_MCP_PORT) -> None:
     script_path = str(_THIS_FILE)
     c = client.lower().strip()
@@ -112,6 +182,7 @@ def print_client_config(client: str, host: str = core.DEFAULT_MCP_HOST, port: in
                 "game-mode-extreme": {
                     "type": "http",
                     "url": url,
+                    "headers": dict(TOKEN_HEADER_PLACEHOLDER),
                 }
             }
         }
@@ -130,6 +201,7 @@ def print_client_config(client: str, host: str = core.DEFAULT_MCP_HOST, port: in
             "mcpServers": {
                 "game-mode-extreme": {
                     "url": url,
+                    "headers": dict(TOKEN_HEADER_PLACEHOLDER),
                 }
             }
         }
@@ -497,6 +569,17 @@ def run_self_test() -> int:
                     sc_p == 200
                     and json.loads(body_p).get("proof") == core.server_proof("test-secret-token-12345", nonce)
                     and "test-secret-token-12345" not in body_p,
+                )
+
+                # Client side: proof accepted from the real server, refused from an impostor, token only to loopback/https
+                base = f"http://127.0.0.1:{port}"
+                check(
+                    "Proxy verifies server proof before sending the token",
+                    check_server_proof(base, "test-secret-token-12345") == PROOF_OK
+                    and check_server_proof(base, "some-other-token-0123456789") == PROOF_MISMATCH
+                    and token_allowed_for(base)
+                    and token_allowed_for("https://gaming-pc.example:18440")
+                    and not token_allowed_for("http://192.0.2.10:18440"),
                 )
 
                 # Discovery manifest & OpenAPI 3.1 (served without a token)
