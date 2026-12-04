@@ -2,6 +2,13 @@
 
 All notable changes to **Game Mode Extreme** are documented in this file.
 
+## [Unreleased]
+
+### Fixed & Hardened
+- **Arrow Lake Parent-Launcher Affinity Protection & Game Affinity Guard (`daemon/gaming_mode_watcher.py`, `daemon/gaming_telemetry_hw.py`):** Restricted E-core pinning strictly to background web/service helper processes (`steamwebhelper.exe`, `epicwebhelper.exe`, `epiconlineserviceshost.exe`, `epiconlineservicesuserhelper.exe`) instead of parent launcher EXEs (`steam.exe`, `epicgameslauncher.exe`, `eosbootstrapper.exe`) so child games never inherit an E-core-only CPU affinity mask via `CreateProcess`, and added an active `ensure_pids_full_affinity` repair guard restoring full P+E affinity for running game PIDs.
+- **Live Mid-Session GPU TDR Safety Net (`daemon/gaming_mode_watcher.py`, `daemon/gaming_telemetry_hw.py`):** Periodically monitors `nvlddmkm` (Event 13/14/153) and Display TDR (Event 4101) during active OC sessions and automatically pulls GPU OC offsets back to stock (`0/0/0`) if a driver reset fires mid-game.
+- **False-Positive Detection Exclusion (`46e3866`):** Ignored Epic Online Services (`EOSOverlayRenderer`), EOS helpers, and redistributable installers during automatic game detection and classification (37/37 self-test checks passing).
+
 ## [v3.2.0] — 2026-11-30
 
 ### Added

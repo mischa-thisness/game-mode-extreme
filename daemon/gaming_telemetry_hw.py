@@ -33,6 +33,7 @@ BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
 HIGH_PRIORITY_CLASS = 0x00000080
 NORMAL_PRIORITY_CLASS = 0x00000020
 PROCESS_SET_INFORMATION = 0x0200
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 
 PRESENTMON_CANDIDATES = [
     r"C:\Program Files (x86)\RivaTuner Statistics Server\Plugins\Client\PresentMonDataProvider\PresentMon-2.3.1-x64.exe",
@@ -148,6 +149,12 @@ kernel32.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
 kernel32.SetPriorityClass.restype = wintypes.BOOL
 kernel32.SetProcessAffinityMask.argtypes = [wintypes.HANDLE, ctypes.c_size_t]
 kernel32.SetProcessAffinityMask.restype = wintypes.BOOL
+kernel32.GetProcessAffinityMask.argtypes = [
+    wintypes.HANDLE,
+    ctypes.POINTER(ctypes.c_size_t),
+    ctypes.POINTER(ctypes.c_size_t),
+]
+kernel32.GetProcessAffinityMask.restype = wintypes.BOOL
 kernel32.GetLogicalProcessorInformationEx.argtypes = [wintypes.INT, ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD)]
 kernel32.GetLogicalProcessorInformationEx.restype = wintypes.BOOL
 kernel32.GetSystemTimes.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
@@ -426,6 +433,30 @@ def pin_pids_to_mask(pids: list, mask: int) -> list:
             finally:
                 kernel32.CloseHandle(h)
     return pinned
+
+
+def ensure_pids_full_affinity(pids: list, all_mask: int = 0) -> list:
+    """
+    Ensures game PIDs are NOT trapped on a restricted subset of cores (e.g. inherited
+    E-core-only affinity from a parent launcher). Returns the list of repaired PIDs.
+    """
+    repaired = []
+    access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION
+    for pid in pids:
+        h = kernel32.OpenProcess(access, False, int(pid))
+        if not h:
+            continue
+        try:
+            proc_mask = ctypes.c_size_t(0)
+            sys_mask = ctypes.c_size_t(0)
+            if kernel32.GetProcessAffinityMask(h, ctypes.byref(proc_mask), ctypes.byref(sys_mask)):
+                target = int(all_mask) if all_mask else int(sys_mask.value)
+                if target and int(proc_mask.value) != target:
+                    if kernel32.SetProcessAffinityMask(h, ctypes.c_size_t(target)):
+                        repaired.append(int(pid))
+        finally:
+            kernel32.CloseHandle(h)
+    return repaired
 
 
 # ---------------------------------------------------------------------------
@@ -1183,11 +1214,10 @@ class PresentMonCollector:
 # Zero-Runtime-Cost Post-Session Driver & Hardware Error Audit (wevtutil)
 # ---------------------------------------------------------------------------
 
-def query_session_driver_errors(started_at_iso: str, ended_at_iso: str = "") -> dict:
+def query_session_driver_errors(started_at_iso: str, ended_at_iso: str = "", include_whea: bool = True) -> dict:
     """
-    Runs ONCE at session save/checkpoint (~40 ms, 0 ms during gaming) to count
-    NVIDIA nvlddmkm (Event 13/14/153), Display TDR (4101), and WHEA hardware errors
-    strictly inside the session time window.
+    Counts NVIDIA nvlddmkm (Event 13/14/153), Display TDR (4101), and optionally WHEA
+    hardware errors strictly inside the specified time window (~20-40 ms via wevtutil).
     """
     if not started_at_iso:
         return {"nvlddmkm_errors": 0, "tdr_resets": 0, "whea_errors": 0}
@@ -1217,14 +1247,15 @@ def query_session_driver_errors(started_at_iso: str, ended_at_iso: str = "") -> 
             nv_cnt = len(re.findall(r"Name='nvlddmkm'", xml))
             tdr_cnt = len(re.findall(r"Name='Display'", xml))
 
-        q_whea = (
-            f"*[System[Provider[@Name='Microsoft-Windows-WHEA-Logger'] and (Level=1 or Level=2 or Level=3) "
-            f"and TimeCreated[@SystemTime>='{start_utc}' and @SystemTime<='{end_utc}']]]"
-        )
-        r_wh = _run_hidden(["wevtutil.exe", "qe", "System", f"/q:{q_whea}", "/f:xml"], timeout=5)
         whea_cnt = 0
-        if r_wh and r_wh.returncode == 0 and r_wh.stdout:
-            whea_cnt = len(re.findall(r"<Event ", r_wh.stdout))
+        if include_whea:
+            q_whea = (
+                f"*[System[Provider[@Name='Microsoft-Windows-WHEA-Logger'] and (Level=1 or Level=2 or Level=3) "
+                f"and TimeCreated[@SystemTime>='{start_utc}' and @SystemTime<='{end_utc}']]]"
+            )
+            r_wh = _run_hidden(["wevtutil.exe", "qe", "System", f"/q:{q_whea}", "/f:xml"], timeout=5)
+            if r_wh and r_wh.returncode == 0 and r_wh.stdout:
+                whea_cnt = len(re.findall(r"<Event ", r_wh.stdout))
 
         return {
             "nvlddmkm_errors": int(nv_cnt),

@@ -1383,6 +1383,8 @@ class GamingModeEngine:
         self.last_seen_lockdown_game_ts = 0.0
         self.lockdown_upgrade_first_seen_ts = 0.0
         self.last_display_guard_ts = 0.0
+        self.last_tdr_guard_ts = 0.0
+        self.active_game_pids = set()
         self.nvml = hw.NvmlMonitor()
         self.cpu_sampler = hw.CpuUtilSampler()
         self.cpu_sampler.sample_pct()
@@ -1729,6 +1731,8 @@ class GamingModeEngine:
             "audio_target_input": "",
             "prior_audio": {},
             "gpu_oc_applied": False,
+            "gpu_oc_applied_at": "",
+            "gpu_oc_tripped_tdr": False,
             "prior_gpu_core_mhz": 0,
             "prior_gpu_mem_mhz": 0,
             "vram_p0_locked": False,
@@ -1796,6 +1800,8 @@ class GamingModeEngine:
                 res_oc = hw.set_gpu_oc(core_off, mem_off, volt_cap)
                 if res_oc.get("ok"):
                     rec["gpu_oc_applied"] = True
+                    rec["gpu_oc_applied_at"] = datetime.now().isoformat()
+                    rec["gpu_oc_tripped_tdr"] = False
                     rec["prior_gpu_core_mhz"] = 0
                     rec["prior_gpu_mem_mhz"] = 0
                     log(
@@ -1953,22 +1959,30 @@ class GamingModeEngine:
                     {"antigravity.exe"}, procs_now, graceful_close=True, wait_sec=2.5
                 )
 
-        # 9. CPU & RAM Optimizations (Arrow Lake E-core launcher offload + Game High Priority + 1-shot Standby RAM purge)
+        # 9. CPU & RAM Optimizations (Arrow Lake E-core helper offload + Game Affinity/Priority Guard + 1-shot Standby RAM purge)
         procs_after = snapshot_processes()
         topo = hw.get_core_topology()
+        # Only pin background web/service helper processes -- NEVER parent launcher EXEs
+        # (steam.exe / epicgameslauncher.exe / eosbootstrapper.exe), because Windows CreateProcess
+        # inherits the parent CPU affinity mask and would trap relaunched/child games on E-cores only!
         if tun.get("pin_launchers_to_ecores", True) and topo.get("e_mask"):
             launcher_pids = list(pids_by_name(procs_after, {
-                "steam.exe", "steamwebhelper.exe", "epicgameslauncher.exe", "epicwebhelper.exe",
-                "epiconlineserviceshost.exe", "epiconlineservicesuserhelper.exe", "eosbootstrapper.exe",
+                "steamwebhelper.exe", "epicwebhelper.exe",
+                "epiconlineserviceshost.exe", "epiconlineservicesuserhelper.exe",
             }))
             if launcher_pids:
                 rec["ecore_pinned_pids"] = hw.pin_pids_to_mask(launcher_pids, topo["e_mask"])
 
-        if tun.get("boost_game_priority", True):
-            game_exes = {g.split(":", 1)[-1].lower() for g in games if g.startswith(("path:", "exe:"))}
-            if game_exes:
-                gpids = list(pids_by_name(procs_after, game_exes))
-                rec["boosted_game_pids"] = hw.set_process_priority_high(gpids)
+        game_exes = {g.split(":", 1)[-1].lower() for g in games if g.startswith(("path:", "exe:"))}
+        gpids = list(pids_by_name(procs_after, game_exes)) if game_exes else []
+        if gpids and topo.get("all_mask"):
+            repaired_aff = hw.ensure_pids_full_affinity(gpids, topo["all_mask"])
+            if repaired_aff:
+                log(f"Game affinity guard: restored full P+E core affinity for game PID(s) {repaired_aff}")
+        if tun.get("boost_game_priority", True) and gpids:
+            rec["boosted_game_pids"] = hw.set_process_priority_high(gpids)
+        self.active_game_pids = set(gpids)
+        self.last_tdr_guard_ts = time.monotonic()
 
         if tun.get("purge_standby_ram", True):
             p_res = hw.purge_standby_ram()
@@ -2061,6 +2075,7 @@ class GamingModeEngine:
         self.state["source"] = ""
         self.state["trigger_games"] = []
         self.state["snapshot"] = {}
+        self.active_game_pids = set()
         self._save_state()
 
         restored = []
@@ -2194,6 +2209,41 @@ class GamingModeEngine:
                 self.on_state_change("mode_changed")
             except Exception:
                 pass
+
+    def _check_mid_session_gpu_tdr(self, force: bool = False) -> bool:
+        """
+        Live GPU stability safety net: if an nvlddmkm (13/14/153) or Display TDR (4101)
+        event fires while an OC is applied during active lockdown, immediately pull back
+        GPU OC to stock (0/0/0) so neither the running session nor a quick relaunch hits
+        the same unstable OC on a post-TDR driver.
+        """
+        if not self.state.get("active"):
+            return False
+        snap = self.state.get("snapshot") or {}
+        if not snap.get("gpu_oc_applied") or snap.get("gpu_oc_tripped_tdr"):
+            return False
+        now = time.monotonic()
+        min_interval = 1.5 if force else 8.0
+        if (now - self.last_tdr_guard_ts) < min_interval:
+            return False
+        self.last_tdr_guard_ts = now
+        since_iso = snap.get("gpu_oc_applied_at") or snap.get("enabled_at") or ""
+        if not since_iso:
+            return False
+        errs = hw.query_session_driver_errors(since_iso, include_whea=False)
+        nv_cnt = int(errs.get("nvlddmkm_errors", 0))
+        tdr_cnt = int(errs.get("tdr_resets", 0))
+        if (nv_cnt + tdr_cnt) > 0:
+            res = hw.set_gpu_oc(0, 0, 0)
+            snap["gpu_oc_applied"] = False
+            snap["gpu_oc_tripped_tdr"] = True
+            self._save_state()
+            log(
+                f"GPU OC SAFETY PULLBACK: Detected {nv_cnt} nvlddmkm / {tdr_cnt} Display TDR error(s) "
+                f"mid-lockdown -- reset GPU OC to stock (0/0/0, ok={res.get('ok')})"
+            )
+            return True
+        return False
 
     def _delayed_lockdown(self, games: list, source: str, delay_sec: float, game_paths: dict = None, force_full_lockdown: bool = False):
         time.sleep(delay_sec)
@@ -2592,8 +2642,9 @@ class GamingModeEngine:
             if self.manual_suppressed:
                 return
 
-            # Respect explicit manual lockdown until toggled off by user
+            # Respect explicit manual lockdown until toggled off by user (still guard against GPU TDRs)
             if source == "manual" and is_active:
+                self._check_mid_session_gpu_tdr(force=False)
                 return
 
             game_confirm = float(self.cfg.get("game_start_confirm_sec", 2.0))
@@ -2634,6 +2685,33 @@ class GamingModeEngine:
                         {g.split(":", 1)[-1].lower() for g in trigger_games if g.startswith(("path:", "exe:"))}
                     )
 
+                # Active-Lockdown Game PID Affinity/Priority Guard & Live GPU TDR OC Safety Pullback:
+                # Handles crash-and-relaunch inside exit debounce or child game spawns so new game PIDs
+                # always get full P+E CPU affinity, priority boost, and immediate stock GPU fallback after a TDR.
+                if not is_multitask_active:
+                    cur_game_exes = {g.split(":", 1)[-1].lower() for g in trigger_games if g.startswith(("path:", "exe:"))}
+                    cur_gpids = pids_by_name(procs, cur_game_exes) if cur_game_exes else set()
+                    new_gpids = cur_gpids - self.active_game_pids
+                    if new_gpids:
+                        topo = hw.get_core_topology()
+                        if topo.get("all_mask"):
+                            repaired_aff = hw.ensure_pids_full_affinity(list(new_gpids), topo["all_mask"])
+                            if repaired_aff:
+                                log(f"Game affinity guard (mid-lockdown): restored full P+E core affinity for PID(s) {repaired_aff}")
+                        tun_now = (resolved or {}).get("tuning") or (self.cfg.get("tuning") or {})
+                        if tun_now.get("boost_game_priority", True):
+                            newly_boosted = hw.set_process_priority_high(list(new_gpids))
+                            if newly_boosted:
+                                prev_b = list(snap.get("boosted_game_pids") or [])
+                                snap["boosted_game_pids"] = sorted(set(prev_b) | set(newly_boosted))
+                                self._save_state()
+                        self.active_game_pids = set(cur_gpids)
+                        self._check_mid_session_gpu_tdr(force=True)
+                    else:
+                        if cur_gpids != self.active_game_pids:
+                            self.active_game_pids = set(cur_gpids)
+                        self._check_mid_session_gpu_tdr(force=False)
+
                 # Active-Lockdown Display Isolation Guard:
                 # If exclusive-fullscreen exit (e.g. 3DMark/DX12) or a GPU driver reset wakes the
                 # built-in OLED mid-session, automatically re-isolate PG32UCDP within 4s.
@@ -2649,6 +2727,10 @@ class GamingModeEngine:
 
             # No triggerable game running -- auto-restore after exit debounce
             if is_active and source == "auto":
+                if self.active_game_pids:
+                    self.active_game_pids = set()
+                    # Check immediately when a game exits/crashes so a TDR resets OC before quick relaunch
+                    self._check_mid_session_gpu_tdr(force=True)
                 if self.last_seen_game_ts == 0.0:
                     self.last_seen_game_ts = now
                 elif (now - self.last_seen_game_ts) >= game_debounce:
