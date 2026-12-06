@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Changed
+- **OLED × Google Neon Visual Rebrand & Technical Copy Polish (`README.md`, `docs/assets/`, `llms.txt`, `SECURITY.md`, `mcp/README.md`, `skills/`):** Regenerated hero banner, GitHub social preview, luminous vector icon, architecture blueprint, and showcase frames in true `#000000` OLED Neon styling, and refined repo descriptions, badges, and docs to focus on concrete engineering specifications and technical differentiators.
 - **Documentation Alignment (`2026-12-05`):** Updated `README.md` (`v3.2.1`) to sync the "How It Works" hardware-tuning bullet with `v3.2.1` Arrow Lake helper-only E-core offloading and live GPU TDR OC pullback, and added the Keep a Changelog 1.1.0 header to `CHANGELOG.md`.
 
 ## [v3.2.1] — 2026-12-04

@@ -1,8 +1,8 @@
-<!-- sovereign-studio:hero:start -->
+<!-- oled-neon:hero:start -->
 <p align="center">
   <img src="docs/assets/hero-banner.png" alt="Game Mode Extreme — WINDOWS 11 PERFORMANCE DAEMON" width="100%" />
 </p>
-<!-- sovereign-studio:hero:end -->
+<!-- oled-neon:hero:end -->
 
 # Game Mode Extreme (v3.2.1)
 
@@ -11,7 +11,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2011%20x64-0078D4?style=flat-square)](#quick-start)
 [![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP%20%26%20Stdio-6E56CF?style=flat-square)](#ai-agent--mcp-integration)
-[![Zero Cloud](https://img.shields.io/badge/Cloud-Zero%20Cloud%20Local-16A34A?style=flat-square)](#safety--security-model)
+[![Telemetry](https://img.shields.io/badge/Telemetry-PresentMon_ETW_Zero--Inject-FF2442?style=flat-square)](#highlights)
 
 **Windows 11 game-only lockdown daemon, Light Multitask Mode, 3-Layer Auto-Classifier, zero-injection PresentMon ETW FPS/latency Flight Recorder, NVAPI VF-curve overclocking, Lenovo EC power/fan control, native Fluent/Mica WPF Control Center, and an embedded Streamable HTTP + stdio MCP / REST v1 / OpenAPI 3.1 / SSE AI agent server.**
 
@@ -23,7 +23,7 @@ Unlike Windows' built-in Game Mode (which defers updates and gives OS scheduling
 
 ---
 
-<!-- sovereign-studio:showcase:start -->
+<!-- oled-neon:showcase:start -->
 ## Visual Showcase
 
 <p align="center">
@@ -37,7 +37,7 @@ Unlike Windows' built-in Game Mode (which defers updates and gives OS scheduling
   <img src="docs/assets/showcase-telemetry.png" alt="Overclocking and Telemetry Control Center Tabs" width="100%" />
 </p>
 </details>
-<!-- sovereign-studio:showcase:end -->
+<!-- oled-neon:showcase:end -->
 
 ---
 
@@ -201,13 +201,13 @@ See [mcp/README.md](mcp/README.md) for full schemas, remote Bearer auth, and sel
 
 ---
 
-<!-- sovereign-studio:arch:start -->
+<!-- oled-neon:arch:start -->
 ## Architecture & Signal Flow
 
 <p align="center">
   <img src="docs/assets/architecture.png" alt="Game Mode Extreme Architecture & Signal Flow" width="100%" />
 </p>
-<!-- sovereign-studio:arch:end -->
+<!-- oled-neon:arch:end -->
 
 ---
 
@@ -344,7 +344,7 @@ All user settings live outside the repo at `%USERPROFILE%\.config\gaming-mode\co
 
 ## Safety & Security Model
 
-- **Zero Cloud & Strict Local Boundary:** All lockdown control, telemetry, Named Pipe IPC, and MCP/REST/SSE traffic stays strictly local (optional Layer 2 metadata fetches only public Steam `appdetails` and can be turned off via `"fetch_steam_metadata": false`).
+- **Strict Loopback & Named-Pipe Boundary:** All lockdown control, telemetry, Named Pipe IPC, and MCP/REST/SSE traffic stays strictly local (optional Layer 2 metadata fetches only public Steam `appdetails` and can be turned off via `"fetch_steam_metadata": false`).
 - **Browser CSRF / DNS-Rebinding Defense:** Every HTTP endpoint on `:18440` rejects requests containing an `Origin:` header (`403 browser_origin_forbidden`) and emits `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
 - **Anti-Escalation & Secret Redaction:** `gme://config`, `gme_config`, and `GET /api/v1/config` automatically redact `agent_remote_token`, and agents cannot self-enable `agent_allow_oc` via `gme_config`.
 - **Hardware Overclocking & EC Disclaimers:**

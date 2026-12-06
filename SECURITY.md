@@ -2,7 +2,7 @@
 
 ## Architecture & Threat Model
 
-**Game Mode Extreme** is a zero-cloud, local-first Windows 11 system utility. It does not phone home to any proprietary backend (the optional Layer 2 auto-classifier queries only Steam's public unauthenticated `store.steampowered.com/api/appdetails` endpoint and can be disabled via `"fetch_steam_metadata": false`).
+**Game Mode Extreme** is a standalone native Windows 11 daemon with loopback-bound MCP and local Named Pipe IPC. It does not phone home to any proprietary backend (the optional Layer 2 auto-classifier queries only Steam's public unauthenticated `store.steampowered.com/api/appdetails` endpoint and can be disabled via `"fetch_steam_metadata": false`).
 
 ### Privilege Boundaries
 - **Elevated Background Daemon (`\LegionGamingModeWatcher`):** Runs with `InteractiveToken` + `HighestAvailable` because Win32 `SetDisplayConfig`, Windows services (`WSearch`, `ApolloService`), Kernel ETW PresentMon, Standby RAM purge (`SeProfileSingleProcessPrivilege`), and Lenovo EC WMI require elevation.
