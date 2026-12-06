@@ -2,7 +2,12 @@
 
 All notable changes to **Game Mode Extreme** are documented in this file.
 
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
 ## [Unreleased]
+
+### Changed
+- **Documentation Alignment (`2026-12-05`):** Updated `README.md` (`v3.2.1`) to sync the "How It Works" hardware-tuning bullet with `v3.2.1` Arrow Lake helper-only E-core offloading and live GPU TDR OC pullback, and added the Keep a Changelog 1.1.0 header to `CHANGELOG.md`.
 
 ## [v3.2.1] — 2026-12-04
 

@@ -4,7 +4,7 @@
 </p>
 <!-- sovereign-studio:hero:end -->
 
-# Game Mode Extreme (v3.2.0)
+# Game Mode Extreme (v3.2.1)
 
 [![Release](https://img.shields.io/github/v/release/mischa-thisness/game-mode-extreme?style=flat-square)](https://github.com/mischa-thisness/game-mode-extreme/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/mischa-thisness/game-mode-extreme/ci.yml?style=flat-square&label=CI)](https://github.com/mischa-thisness/game-mode-extreme/actions/workflows/ci.yml)
@@ -176,7 +176,7 @@ See [mcp/README.md](mcp/README.md) for full schemas, remote Bearer auth, and sel
   - **Display Isolation:** Snapshots your exact active Win32 CCD display topology (`QueryDisplayConfig`), isolates your primary external physical monitor (disabling built-in laptop panels and idle virtual displays), guards against mid-session display wakeups, and restores the exact multi-monitor layout on exit. Automatically skipped when undocked or when Apollo/Sunshine is actively streaming (verified via live UDP/RTSP socket ownership).
   - **App & Service Pause + Medium-Integrity Restore:** Gracefully shuts down selected desktop apps and services—Chrome (via Windows Restart Manager `WM_QUERYENDSESSION`/`WM_ENDSESSION` so tabs restore with `--restore-last-session`), PowerToys, Raycast, 1Password, Beeper Desktop, Windows Search (`WSearch`), `adb.exe`, `CrossDeviceResume.exe`, Apollo (`ApolloService`), Tailscale exit node, plus optional companion tray utilities (`Antigravity`, `Hex`, `BeamWin`, `WarpKMWin`, `KeySightWin`, `DeskLuxWin`, `PixelWin`, `SpaceWin`). Any app not running/installed is skipped, and stopped desktop apps relaunch at **Medium Integrity** on exit via `explorer.exe`'s primary token (`CreateProcessWithTokenW`).
   - **CoreAudio Routing:** Switches `Console`, `Multimedia`, and `Communications` roles to your configured headset/mic (skipped if unplugged) and restores exact per-role defaults on exit.
-  - **Hardware & OS Tuning:** Optional Lenovo Legion Toolkit power mode (`extreme` / `godmode` / `performance` / `balance` / `quiet`), Lenovo WMI custom CPU power limits & triple-fan boost, NVIDIA NVAPI P0 core/VRAM OC + flat VF-curve voltage cap, Windows key & touchpad locks, one-shot Standby RAM purge (`NtSetSystemInformation`), game `HIGH_PRIORITY_CLASS`, and pinning Steam/Epic launcher processes to hybrid CPU Efficiency Cores.
+  - **Hardware & OS Tuning:** Optional Lenovo Legion Toolkit power mode (`extreme` / `godmode` / `performance` / `balance` / `quiet`), Lenovo WMI custom CPU power limits & triple-fan boost, NVIDIA NVAPI P0 core/VRAM OC + flat VF-curve voltage cap (with live mid-session GPU TDR `nvlddmkm`/Display-4101 automatic pullback to stock clocks), Windows key & touchpad locks, one-shot Standby RAM purge (`NtSetSystemInformation`), game `HIGH_PRIORITY_CLASS` + active full P+E affinity guard, and offloading background web/service helpers (`steamwebhelper.exe`, `epicwebhelper.exe`, EOS helpers) to hybrid CPU Efficiency Cores without pinning parent launcher EXEs.
 - **Light Multitask Mode (`multitask_mode: true`):**
   - Starts from a clean non-disruptive base (`LIGHT_MULTITASK_ACTIONS` / `LIGHT_MULTITASK_TUNING`) that keeps **all desktop apps, Chrome, dual displays, desktop audio, Tailscale exit node, Windows key, touchpad, and `GameModeExtreme.exe` 100% open and untouched**, with no GPU OC, standby RAM purge, or priority changes.
   - Applies your configured quiet power mode (default `balance`, restoring prior mode on quit) and records full 1 Hz NVML + PresentMon ETW telemetry.
@@ -216,7 +216,7 @@ See [mcp/README.md](mcp/README.md) for full schemas, remote Bearer auth, and sel
 ```text
 game-mode-extreme/
 ├── App.xaml / App.xaml.cs          # WPF entry point + native --mcp / --mcp-config CLI dispatch
-├── GameModeExtremeWin.csproj       # .NET 8 (net8.0-windows) Win11 Fluent/Mica WPF app (v3.2.0)
+├── GameModeExtremeWin.csproj       # .NET 8 (net8.0-windows) Win11 Fluent/Mica WPF Control Center
 ├── Models/
 │   └── GamingModeConfig.cs         # Typed config schema (actions, tuning, telemetry, auto_classify, agent, profiles)
 ├── Services/
