@@ -2452,18 +2452,51 @@ class _GmeRequestHandler(BaseHTTPRequestHandler):
         except Exception as e:
             return False, f"invalid_json: {e}"
 
+    def _is_allowed_host_header(self, is_loopback: bool) -> bool:
+        host_vals = self.headers.get_all("Host") or []
+        if len(host_vals) > 1:
+            return False
+        if not host_vals:
+            return True
+        raw = host_vals[0].strip().lower()
+        if not raw:
+            return False
+        if raw.startswith("["):
+            end = raw.find("]")
+            if end < 0:
+                return False
+            host_only = raw[1:end]
+        else:
+            host_only = raw.split(":", 1)[0]
+        host_only = host_only.rstrip(".")
+        if host_only in ("127.0.0.1", "localhost", "::1"):
+            return True
+        if not is_loopback:
+            if host_only.endswith(".ts.net"):
+                return True
+            try:
+                ipaddress.ip_address(host_only)
+                return True
+            except ValueError:
+                return False
+        return False
+
     def _check_security(self, route: str) -> bool:
-        # 1. Strict Browser CSRF / DNS-Rebinding Guard: reject any Origin header
+        # 1. Strict Browser CSRF / DNS-Rebinding Guard: reject any Origin header or untrusted Host header
         if self.headers.get("Origin") is not None:
             self._send_json(403, {"ok": False, "error": "browser_origin_forbidden"})
+            return False
+
+        remote_ip = self.client_address[0]
+        is_loopback = _is_loopback_ip(remote_ip)
+        if not self._is_allowed_host_header(is_loopback):
+            self._send_json(403, {"ok": False, "error": "invalid_host_header"})
             return False
 
         # 2. Loopback + constant-time Bearer Token Authorization
         cfg = self.server.controller._load_cfg()  # type: ignore[attr-defined]
         ag = get_agent_cfg(cfg)
         token = ag["agent_remote_token"]
-        remote_ip = self.client_address[0]
-        is_loopback = _is_loopback_ip(remote_ip)
 
         auth_hdr = (self.headers.get("Authorization") or "").strip()
         provided = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
