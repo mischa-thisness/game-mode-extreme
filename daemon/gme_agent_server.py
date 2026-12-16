@@ -1,5 +1,5 @@
 """
-Game Mode Extreme v3.2 — Embedded Streamable HTTP MCP, REST API v1, OpenAPI 3.1,
+Game Mode Extreme v3.2.2 — Embedded Streamable HTTP MCP, REST API v1, OpenAPI 3.1,
 Agent Discovery Manifest & Live SSE Server (pure Python 3.9+ stdlib, zero pip deps).
 
 Runs cleanly in two modes:
@@ -8,7 +8,7 @@ Runs cleanly in two modes:
 
 Security guardrails:
   - Loopback-only (127.0.0.1) by default (override host via agent_mcp_host / GME_MCP_HOST)
-  - Browser Origin: CSRF rejection (403) + Cache-Control: no-store on every response
+  - Browser Origin: CSRF rejection (403) + strict Host: DNS-rebinding allowlist (403) + Cache-Control: no-store on every response
   - Optional constant-time Bearer token auth (agent_remote_token / GME_MCP_TOKEN)
   - Master kill switch (agent_mcp_enabled -> 503 on /mcp & /api/v1/*)
   - Strict agent_allow_oc: false default + confirm: true + hard hardware safety ceilings
@@ -50,7 +50,7 @@ except Exception:
     _hw_mod = None
 
 SERVER_NAME = "game-mode-extreme"
-SERVER_VERSION = "3.2.0"
+SERVER_VERSION = "3.2.2"
 DEFAULT_MCP_HOST = "127.0.0.1"
 DEFAULT_MCP_PORT = 18440
 PIPE_NAME = r"\\.\pipe\LegionGamingMode_v2"
@@ -2309,7 +2309,7 @@ class GmeAgentController:
                 "title": "Game Mode Extreme Local Agent & REST API",
                 "version": SERVER_VERSION,
                 "description": (
-                    "Zero-cloud local REST API v1, Streamable HTTP MCP, and live SSE interface "
+                    "Direct loopback REST API v1, Streamable HTTP MCP, and live SSE interface "
                     "for Game Mode Extreme on Windows 11."
                 ),
                 "license": {"name": "MIT", "url": "https://opensource.org/licenses/MIT"},

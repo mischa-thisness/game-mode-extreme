@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 game_mode_extreme_mcp.py — Universal Zero-Dependency Stdio & HTTP MCP Server
-for Game Mode Extreme v3.2 (pure Python 3.9+ stdlib, zero pip packages).
+for Game Mode Extreme v3.2.2 (pure Python 3.9+ stdlib, zero pip packages).
 
 Modes:
   1. Default (stdio MCP):

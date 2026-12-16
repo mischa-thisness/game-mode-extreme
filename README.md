@@ -4,7 +4,7 @@
 </p>
 <!-- oled-neon:hero:end -->
 
-# Game Mode Extreme (v3.2.1)
+# Game Mode Extreme (v3.2.2)
 
 [![Release](https://img.shields.io/github/v/release/mischa-thisness/game-mode-extreme?style=flat-square)](https://github.com/mischa-thisness/game-mode-extreme/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/mischa-thisness/game-mode-extreme/ci.yml?style=flat-square&label=CI)](https://github.com/mischa-thisness/game-mode-extreme/actions/workflows/ci.yml)
@@ -48,7 +48,7 @@ Unlike Windows' built-in Game Mode (which defers updates and gives OS scheduling
   - **Universal Stdio & Standalone HTTP MCP (`mcp/game_mode_extreme_mcp.py`):** Zero-dependency Python 3.9+ stdlib server with full Named Pipe & offline fallback (`config.json`, live/historical sessions, and real 3-Layer Auto-Classifier), `--http`, `--print-config`, and isolated 37-check `--self-test` — PLUS native zero-Python `GameModeExtreme.exe --mcp` & `--mcp-config` on Windows.
   - **10 Read & Write Tools + 4 Live Resources + 3 Prompts:** Inspect live PresentMon ETW FPS/1%-lows/flip health & NVML/EC telemetry, switch modes (`full` / `light_multitask` / `bypass` / `disengage`), manage per-game profiles, classify executables through the real 3-Layer Auto-Classifier, customize service pause policies, and audit `nvlddmkm` / Display-4101 TDR / WHEA driver stability.
   - **Local REST API v1 + OpenAPI 3.1 + Live SSE + AI Discovery:** `/api/v1/*`, `/openapi.json`, `/.well-known/agent.json`, `/api/v1/events` SSE stream, repo-root [llms.txt](llms.txt), [AGENTS.md](AGENTS.md), and portable [skills/game-mode-extreme/SKILL.md](skills/game-mode-extreme/SKILL.md).
-  - **Defense-in-Depth Hardware Safety Guardrails:** Loopback-only (`127.0.0.1`) default, browser `Origin:` CSRF rejection (`403`), `Cache-Control: no-store`, constant-time Bearer token auth, master kill switch (`agent_mcp_enabled` -> `503`), automatic secret redaction, and strict `agent_allow_oc: false` default + `confirm: true` + hard clock/voltage/wattage ceilings.
+  - **Defense-in-Depth Hardware Safety Guardrails:** Loopback-only (`127.0.0.1`) default, browser `Origin:` CSRF rejection (`403 browser_origin_forbidden`), strict `Host:` header DNS-rebinding allowlist (`403 invalid_host_header`), `Cache-Control: no-store`, constant-time Bearer token auth, master kill switch (`agent_mcp_enabled` -> `503`), automatic secret redaction, and strict `agent_allow_oc: false` default + `confirm: true` + hard clock/voltage/wattage ceilings.
 - **3 Per-Game Execution Tiers & Automatic Multi-Game Precedence:**
   - **Full Extreme Lockdown** (AAA / Competitive / Heavy 3D): Win32 CCD single-external display isolation (with exact multi-monitor restore and Apollo active-stream guard), graceful Chrome Restart Manager session save + Medium-Integrity app restore (`CreateProcessWithTokenW`), CoreAudio multi-role headset switching, Lenovo EC / NVAPI VF-curve tuning with **live mid-session GPU TDR (`nvlddmkm` 13/14/153 & Display 4101) auto-rollback to stock clocks**, Standby RAM purge, game `HIGH_PRIORITY_CLASS` + full P+E core affinity repair guard, and Arrow Lake E-core offload restricted strictly to background web/service helpers (never parent launcher EXEs, preventing inherited E-core affinity traps) while ignoring Epic Online Services overlays and redist helpers.
   - **Light Multitask Mode** (`multitask_mode: true`): Keeps Chrome, dual monitors, desktop audio, VPN, Win-key, touchpad, and desktop apps 100% open while setting quiet power mode (`balance`) and recording full 1 Hz NVML + PresentMon ETW telemetry.
@@ -345,7 +345,7 @@ All user settings live outside the repo at `%USERPROFILE%\.config\gaming-mode\co
 ## Safety & Security Model
 
 - **Strict Loopback & Named-Pipe Boundary:** All lockdown control, telemetry, Named Pipe IPC, and MCP/REST/SSE traffic stays strictly local (optional Layer 2 metadata fetches only public Steam `appdetails` and can be turned off via `"fetch_steam_metadata": false`).
-- **Browser CSRF / DNS-Rebinding Defense:** Every HTTP endpoint on `:18440` rejects requests containing an `Origin:` header (`403 browser_origin_forbidden`) and emits `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
+- **Browser CSRF / DNS-Rebinding Defense:** Every HTTP endpoint on `:18440` rejects requests containing an `Origin:` header (`403 browser_origin_forbidden`), enforces a strict `Host:` header allowlist (`127.0.0.1`, `localhost`, `::1` on loopback; IP literals / `*.ts.net` on authenticated remote peers) rejecting duplicate or untrusted `Host:` headers (`403 invalid_host_header`), and emits `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
 - **Anti-Escalation & Secret Redaction:** `gme://config`, `gme_config`, and `GET /api/v1/config` automatically redact `agent_remote_token`, and agents cannot self-enable `agent_allow_oc` via `gme_config`.
 - **Hardware Overclocking & EC Disclaimers:**
   - `gpu_oc_enabled`, `custom_power_limits_enabled`, and `agent_allow_oc` are **all `false` by default** in `config.example.json`. Silicon and BIOS IDs vary—test incrementally and monitor `gme_health_audit` (`nvlddmkm` / Display-4101 TDR / WHEA).

@@ -6,12 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v3.2.2] — 2026-12-16
+
 ### Security
 - **Localhost DNS-Rebinding Guard (`89bdc91`, `daemon/gme_agent_server.py`):** Enforced strict `Host` header allowlist validation (`127.0.0.1`, `localhost`, `::1` on loopback; IP literals / `*.ts.net` on authenticated remote peers) and duplicate-`Host` header rejection (`403 invalid_host_header`) alongside existing browser `Origin:` rejection.
 
 ### Changed
 - **OLED × Google Neon Visual Rebrand & Technical Copy Polish (`README.md`, `docs/assets/`, `llms.txt`, `SECURITY.md`, `mcp/README.md`, `skills/`):** Regenerated hero banner, GitHub social preview, luminous vector icon, architecture blueprint, and showcase frames in true `#000000` OLED Neon styling, and refined repo descriptions, badges, and docs to focus on concrete engineering specifications and technical differentiators.
-- **Documentation Alignment (`2026-12-05`):** Updated `README.md` (`v3.2.1`) to sync the "How It Works" hardware-tuning bullet with `v3.2.1` Arrow Lake helper-only E-core offloading and live GPU TDR OC pullback, and added the Keep a Changelog 1.1.0 header to `CHANGELOG.md`.
+- **Documentation & MCP Metadata Parity (`README.md`, `SECURITY.md`, `mcp/README.md`, `llms.txt`, `AGENTS.md`, `daemon/gme_agent_server.py`, `mcp/game_mode_extreme_mcp.py`):** Documented the `Host` header DNS-rebinding allowlist alongside `Origin:` CSRF rejection, synced `llms.txt`, `AGENTS.md`, `mcp/README.md`, and `SERVER_VERSION` to `v3.2.2` (covering parent-launcher affinity protection, live mid-session GPU TDR OC pullback, and EOS overlay exclusion), and updated `README.md` with `v3.2.1`–`v3.2.2` hardening details.
 
 ## [v3.2.1] — 2026-12-04
 
@@ -53,7 +55,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 - **Light Multitask Mode (`multitask_mode: true`)**: First-class per-game mode for lightweight indie, roguelike, deckbuilder, puzzle, and tactics games. Keeps Chrome, Antigravity, voice dictation, Beeper, 1Password, Raycast, PowerToys, dual monitors, desktop audio, Tailscale exit node, Windows key, and touchpad completely untouched while applying a quiet power mode (`balance`, restored on quit) and recording 1 Hz NVML + E-core PresentMon ETW telemetry.
 - **Bypass Completely Mode (`skip_lockdown: true`)**: Optional per-game bypass that ignores a title completely (no power switch, no lockdown, no telemetry) while still allowing heavy titles launched alongside it to engage Full Lockdown.
-- **3-Layer Sovereign Auto-Classifier (`daemon/gaming_auto_classifier.py`)**:
+- **3-Layer Auto-Classifier (`daemon/gaming_auto_classifier.py`)**:
   - **Layer 1 (Instant Offline Fingerprint, < 5 ms):** Evaluates install size (`SizeOnDisk`) and exact binary/engine signatures (DLSS, FSR, XeSS, Ray Tracing, Unreal shipping builds, Anti-Cheat, DirectStorage vs LÖVE2D, Godot, GameMaker, RPG Maker, Ren'Py, Unity) on Day 1 launch.
   - **Layer 2 (Async Background Steam Store Metadata Cache):** Fetches and caches minimum GPU tier, minimum RAM, and genres/categories from Steam Store `appdetails` in the background without ever blocking launch.
   - **Layer 3 (Closed-Loop Post-Session Telemetry + Windows 11 Toast):** After ≥ 45s of active play, automatically promotes or verifies auto-classified profiles for the next launch (`Full Extreme`, `CPU Sim Boost`, or `Light Multitask`) and sends a non-intrusive Windows 11 Toast notification. Manual user overrides (`auto_classified: false`) are permanently locked and never overwritten.

@@ -1,4 +1,4 @@
-# MCP & AI Agent Integration (`game-mode-extreme` v3.2.0)
+# MCP & AI Agent Integration (`game-mode-extreme` v3.2.2)
 
 **Game Mode Extreme** ships with an embedded **Streamable HTTP MCP, REST v1, OpenAPI 3.1, and SSE telemetry & lockdown control server** (`127.0.0.1:18440`). Whenever the background daemon (`\LegionGamingModeWatcher`) or standalone HTTP bridge is running, it exposes:
 
@@ -139,7 +139,7 @@ curl -N http://127.0.0.1:18440/api/v1/events
 ## Security & Hardware Safety Guardrails
 
 1. **Loopback-Only by Default (`127.0.0.1:18440`):** Non-loopback requests are rejected (`403 loopback_only`) unless you explicitly configure `agent.agent_remote_token` (or `GME_MCP_TOKEN`) and bind a non-loopback host, in which case requests must pass constant-time `Authorization: Bearer <token>`.
-2. **Browser CSRF / DNS-Rebinding Protection:** Every HTTP endpoint rejects requests carrying a browser `Origin:` header (`403 browser_origin_forbidden`) and returns `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
+2. **Browser CSRF / DNS-Rebinding Protection:** Every HTTP endpoint rejects requests carrying a browser `Origin:` header (`403 browser_origin_forbidden`), enforces a strict `Host:` header allowlist (`127.0.0.1`, `localhost`, `::1` on loopback; IP literals / `*.ts.net` on authenticated remote peers) rejecting duplicate or untrusted `Host:` headers (`403 invalid_host_header`), and returns `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
 3. **Master Kill Switch (`agent_mcp_enabled`):** Setting `"agent_mcp_enabled": false` immediately disables `/mcp` and `/api/v1/*` with `503 Service Unavailable` (while leaving `/.well-known/agent.json` readable with `"mcp_enabled": false`).
 4. **Hardware OC Double-Gate (`agent_allow_oc: false` by Default):**
    - Any OC/EC mutation via `gme_oc_profile` OR OC tuning keys inside `gme_profiles` is blocked (`agent_oc_disabled`) unless the human explicitly edits `config.json` to set `"agent_allow_oc": true`.
@@ -153,7 +153,7 @@ curl -N http://127.0.0.1:18440/api/v1/events
 ## Self-Test & Standalone HTTP Server
 
 ```powershell
-# Run 34-check isolated verification suite (temp dir only — zero mutation to real config or hardware!)
+# Run isolated verification suite (temp dir only — zero mutation to real config or hardware!)
 python mcp\game_mode_extreme_mcp.py --self-test
 
 # Run standalone HTTP MCP/REST/SSE server without the elevated daemon

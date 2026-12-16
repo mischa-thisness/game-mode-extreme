@@ -1,6 +1,6 @@
-# Game Mode Extreme (v3.2.0)
+# Game Mode Extreme (v3.2.2)
 
-> Windows 11 game-only lockdown daemon, Light Multitask Mode, 3-Layer Auto-Classifier, zero-injection PresentMon ETW FPS/latency Flight Recorder, NVAPI VF-curve overclocking, Lenovo EC power/fan control, native Fluent WPF Control Center, and embedded Streamable HTTP + stdio MCP / REST v1 / OpenAPI 3.1 / SSE AI agent server.
+> Windows 11 game-only lockdown daemon, Light Multitask Mode, 3-Layer Auto-Classifier, zero-injection PresentMon ETW FPS/latency Flight Recorder, NVAPI VF-curve overclocking with live mid-session GPU TDR OC pullback, Arrow Lake helper-only E-core offloading with parent-launcher affinity protection, EOS overlay/redist exclusion, Lenovo EC power/fan control, native Fluent WPF Control Center, and embedded Streamable HTTP + stdio MCP / REST v1 / OpenAPI 3.1 / SSE AI agent server (`127.0.0.1:18440`, browser `Origin:` + strict `Host:` header DNS-rebinding allowlist).
 
 ## Quick AI Agent Connection
 

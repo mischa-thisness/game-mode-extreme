@@ -11,7 +11,7 @@
 
 ### Embedded MCP / REST / SSE Security Controls (`127.0.0.1:18440`)
 - **Loopback-Only Default:** Binds strictly to `127.0.0.1` by default and rejects non-loopback peers (`403 loopback_only`).
-- **Browser CSRF & DNS-Rebinding Defense:** Every HTTP endpoint rejects requests carrying an `Origin:` header (`403 browser_origin_forbidden`) and emits `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
+- **Browser CSRF & DNS-Rebinding Defense:** Every HTTP endpoint rejects requests carrying an `Origin:` header (`403 browser_origin_forbidden`), enforces a strict `Host:` header allowlist (`127.0.0.1`, `localhost`, `::1` on loopback; IP literals / `*.ts.net` on authenticated remote peers) rejecting duplicate or untrusted `Host:` headers (`403 invalid_host_header`), and emits `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
 - **Constant-Time Remote Auth:** Optional remote access requires configuring `agent.agent_remote_token` (or `GME_MCP_TOKEN`) and sending `Authorization: Bearer <token>`, compared with `hmac.compare_digest`.
 - **Master Kill Switch:** Setting `agent.agent_mcp_enabled: false` immediately returns `503 Service Unavailable` for `/mcp` and `/api/v1/*`.
 - **Anti-Escalation & Hardware OC Guardrails:**
